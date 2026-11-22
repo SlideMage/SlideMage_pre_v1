@@ -10,7 +10,8 @@ of its own, where the files the scan found can be ticked before anything moves, 
 descriptions no slide references (they go to the alt-text archive; those whose file is gone are ticked, the others
 may belong to a new image and are not); the move runs on a thread that the sheet waits for when it closes. A file
 whose name archive/ already holds with other content stays unticked, and "Compare with the archived copy" (or a double
-click on its row) opens a third page with the difference of the two. Update previews is a long compile: the sheet closes
+click on its row) opens a third page with the difference of the two, where one of them can be kept in archive/ (the
+other goes to the Recycle Bin, unused_content.settle_archived_copy()) or both left as they are. Update previews is a long compile: the sheet closes
 and the caller starts it (`update_previews`). The sheet opens at once: its rows say "Counting…" while one worker scans.
 """
 from __future__ import annotations
@@ -92,6 +93,8 @@ class HousekeepingSheet(ModalSheet):
         self._unused: tuple[list, list, list] = ([], [], [])     # media, slides, image descriptions
         self._described: set[str] = set()      # unused media files (project-relative) whose description goes along
         self._differ: set = set()              # listed files whose name archive/ holds with other content
+        self._comparing = None                 # the file the diff page shows
+        self._stale = False                    # a file was settled on the diff page: the list page's counts are old
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_list())
         self.pages.addWidget(self._build_archive())
@@ -102,6 +105,10 @@ class HousekeepingSheet(ModalSheet):
         self.back_button.clicked.connect(self._on_back)
         self.archive_button = self.add_button("Archive", kind="primary")
         self.archive_button.clicked.connect(self._on_archive)
+        self.keep_archived_button = self.add_button("Keep the archived copy")
+        self.keep_archived_button.clicked.connect(lambda: self._on_keep(unused_content.KEEP_ARCHIVED))
+        self.keep_file_button = self.add_button("Keep this file")
+        self.keep_file_button.clicked.connect(lambda: self._on_keep(unused_content.KEEP_FILE))
         self.refresh()
         self._show_page(page)
 
@@ -135,6 +142,10 @@ class HousekeepingSheet(ModalSheet):
         self.archive_intro = QLabel()
         self.archive_intro.setWordWrap(True)
         layout.addWidget(self.archive_intro)
+        self.archive_result = caption()
+        self.archive_result.setWordWrap(True)
+        self.archive_result.hide()
+        layout.addWidget(self.archive_result)
         note = caption("A file is listed because nothing \\includegraphics{}s it (media/), or no deck "
                        "-- archived decks included -- uses it as a slide (slides/). Archived files can be "
                        "moved back by hand.")
@@ -251,14 +262,25 @@ class HousekeepingSheet(ModalSheet):
             page, "Maintenance tasks"))
         self.close_button.setVisible(page == LIST_PAGE)
         self.back_button.setVisible(page != LIST_PAGE)
-        self.back_button.setText("Back" if page == DIFF_PAGE else "Cancel")
+        self.back_button.setText("Change nothing" if page == DIFF_PAGE else "Cancel")
         self.archive_button.setVisible(archive)
+        self.keep_archived_button.setVisible(page == DIFF_PAGE)
+        self.keep_file_button.setVisible(page == DIFF_PAGE)
+        if page != ARCHIVE_PAGE:
+            self.archive_result.hide()
         if archive and fill:
             self._fill_archive()
 
     def _on_back(self) -> None:
-        """Back from the diff keeps the ticks of the review; Cancel on the review goes to the list."""
-        self._show_page(ARCHIVE_PAGE if self.pages.currentIndex() == DIFF_PAGE else LIST_PAGE, fill=False)
+        """Back from the diff keeps the ticks of the review; Cancel on the review goes to the list, which counts
+        again when a file was settled on the diff page."""
+        if self.pages.currentIndex() == DIFF_PAGE:
+            self._show_page(ARCHIVE_PAGE, fill=False)
+            return
+        self._show_page(LIST_PAGE)
+        if self._stale:
+            self._stale = False
+            self.refresh()
 
     # -- the jobs --------------------------------------------------------------------------
 
@@ -350,7 +372,12 @@ class HousekeepingSheet(ModalSheet):
         """The archived copy (−) against the file (+), or, for files that are not text, their sizes."""
         archived = path.parent / "archive" / path.name
         folder = path.parent.name
+        self._comparing = path
         self.diff_title.setText(f"<b>{path.name}</b>")
+        self.keep_file_button.setText(f"Keep the one from {folder}/")
+        busy = self._worker is not None or self.app.compiling
+        self.keep_archived_button.setEnabled(not busy)
+        self.keep_file_button.setEnabled(not busy)
         layout = self.diff_lines.layout()
         clear_layout(layout)
         try:
@@ -367,8 +394,8 @@ class HousekeepingSheet(ModalSheet):
             self.diff_lines.hide()
             return
         self.diff_note.setText(f"− lines only in the copy in {folder}/archive/ · + lines only in the file "
-                               f"in {folder}/ · the file stays where it is until one of the two is removed "
-                               "or renamed")
+                               f"in {folder}/. Keep one of the two in {folder}/archive/: the other goes to the "
+                               "Recycle Bin. Or change nothing: the file stays where it is.")
         for kind, line in rows:
             label = QLabel(DIFF_SIGNS[kind] + line)
             label.setObjectName(q.CHAT_DIFF_LINE)
@@ -380,6 +407,35 @@ class HousekeepingSheet(ModalSheet):
             layout.addWidget(label)
         layout.addStretch(1)
         self.diff_lines.show()
+
+    def _on_keep(self, keep: str) -> None:
+        """Keep one of the two copies in archive/; the file's row leaves the review, whose other ticks stay."""
+        path = self._comparing
+        if path is None or self._worker is not None or self.app.compiling:
+            return
+        problem = unused_content.settle_archived_copy(self.app.project, path, keep, self.app.log)
+        if problem is not None:
+            self.diff_note.setText(problem)
+            return
+        for i in range(self.files.count()):
+            if self.files.item(i).data(Qt.ItemDataRole.UserRole)[1] == path:
+                self.files.takeItem(i)
+                break
+        for paths in self._unused[:2]:
+            if path in paths:
+                paths.remove(path)
+        self._differ.discard(path)
+        self._comparing = None
+        self._stale = True
+        folder = path.parent.name
+        self._show_page(ARCHIVE_PAGE, fill=False)
+        self.archive_result.setText(
+            f"{path.name}: kept the copy that was in {folder}/archive/, the one from {folder}/ is in the Recycle Bin"
+            if keep == unused_content.KEEP_ARCHIVED else
+            f"{path.name}: moved into {folder}/archive/, the copy that was there is in the Recycle Bin")
+        self.archive_result.show()
+        self._update_archive_button()
+        self._update_compare_button()
 
     def _on_archive(self) -> None:
         """A move inside a synced folder can be slow: archive off the GUI thread."""

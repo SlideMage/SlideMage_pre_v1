@@ -291,6 +291,43 @@ def _archive_alt_text(ctx: ProjectContext, media: list[Path], slides: list[Path]
             f"{len(result.images) + len(archived)} image description(s)")
 
 
+def _after_archiving(ctx: ProjectContext, media: list[Path], slides: list[Path], log: LogCallback) -> None:
+    """What follows the files of these lists that have left their folder: their slides count as reviewed, their
+    image descriptions go to the alt-text archive."""
+    ai_review.mark_reviewed(ctx, [p for p in slides if not p.exists()])
+    _archive_alt_text(ctx, [p for p in media if not p.exists()], [p for p in slides if not p.exists()], log)
+
+
+KEEP_ARCHIVED = "archived"     # settle_archived_copy(): the copy in archive/ stays, the file goes
+KEEP_FILE = "file"             # the file replaces the copy in archive/
+
+
+def settle_archived_copy(ctx: ProjectContext, path: Path, keep: str, log: LogCallback,
+                         trash: Callable[[Path], bool] | None = None) -> str | None:
+    """For a file whose name archive/ holds with other content (COPY_DIFFERS): keep one of the two in archive/. The
+    other goes to the Recycle Bin (`trash`, default deck_snapshot.move_to_trash), never deleted for good; when it
+    can't, nothing changes. KEEP_FILE then archives the file as usual; KEEP_ARCHIVED leaves the archived copy, and
+    the file counts as archived (review marks, image descriptions). Returns the problem, or None when it is done."""
+    if trash is None:
+        from .deck_snapshot import move_to_trash as trash
+    archive_dir = path.parent / "archive"
+    archived = archive_dir / path.name
+    if not path.is_file() or not archived.is_file():
+        return f"{path.name} or its copy in {path.parent.name}/archive/ is gone"
+    loser = archived if keep == KEEP_FILE else path
+    if not trash(loser):
+        return f"Couldn't move {loser.relative_to(ctx.root).as_posix()} to the Recycle Bin; nothing was changed"
+    media, slides = ([path], []) if path.parent == ctx.media_dir else ([], [path])
+    if keep == KEEP_FILE:
+        log(f"Moved the archived copy of {path.name} to the Recycle Bin")
+        archive_files(ctx, media, slides, log)
+    else:
+        log(f"Kept the archived copy of {path.name}; moved {path.relative_to(ctx.root).as_posix()} "
+            "to the Recycle Bin")
+        _after_archiving(ctx, media, slides, log)
+    return None
+
+
 def archive_files(ctx: ProjectContext, media: list[Path], slides: list[Path], log: LogCallback,
                   on_progress: Callable[[Progress], None] | None = None) -> tuple[int, int]:
     """Move these media/ files into media/archive/ and these slides/ files into slides/archive/.
@@ -305,8 +342,7 @@ def archive_files(ctx: ProjectContext, media: list[Path], slides: list[Path], lo
 
     media_moved = _archive_files(media, ctx.media_dir / "archive", "media file", log, step)
     slides_moved = _archive_files(slides, ctx.slides_dir / "archive", "slide", log, step)
-    ai_review.mark_reviewed(ctx, [p for p in slides if not p.exists()])
-    _archive_alt_text(ctx, [p for p in media if not p.exists()], [p for p in slides if not p.exists()], log)
+    _after_archiving(ctx, media, slides, log)
     log(
         f"==== Archive unused content done: {media_moved} media file(s), "
         f"{slides_moved} slide(s) moved ===="
