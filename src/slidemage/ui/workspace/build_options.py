@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compile -> "Build options…": the checkboxes the compile flows (compile_actions.py) and the
+"""Compile -> "Build settings…": the checkboxes the compile flows (compile_actions.py) and the
 editor tabs read."""
 from __future__ import annotations
 
@@ -12,12 +12,12 @@ from .state import WorkspaceState
 
 class BuildOptionsDialog(QDialog):
     """The four checkboxes that sat in the old window's bottom row, now behind
-    Compile -> "Build options…". The checkboxes keep their state while the
+    Compile -> "Build settings…". The checkboxes keep their state while the
     dialog is closed, which is what the compile code reads."""
 
     def __init__(self, parent: QWidget, state: WorkspaceState) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Build options")
+        self.setWindowTitle("Build settings")
         layout = QVBoxLayout(self)
 
         self.appendix_toc_checkbox = QCheckBox("Generate appendix TOC")

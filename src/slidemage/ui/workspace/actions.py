@@ -283,7 +283,7 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
         meta="Markdown + HTML, both versions", enabled=_has_deck, visible=_versioned)
     add("stop", "Stop compilation", VIEW_AND_BUILD, compile_actions.ask_to_stop, tone="danger", icon="stop",
         enabled=lambda w: w.compiling)
-    add("build_options", "Build options…", VIEW_AND_BUILD, lambda w: w.build_options.exec())
+    add("build_options", "Build settings…", VIEW_AND_BUILD, lambda w: w.build_options.exec())
     add("log", "Log", VIEW_AND_BUILD, lambda w: w.compile_display.drawer.toggle(), icon="terminal", shortcut="Ctrl+L")
     # Keys the window and the Source view bind themselves (window.py, source_file.py): the commands only show them.
     add("render_buffer", "Render editor buffer", VIEW_AND_BUILD, lambda w: w.centre.render_buffer(), icon="preview",

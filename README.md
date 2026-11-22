@@ -973,7 +973,7 @@ as in the whole deck. It builds on the version's last whole-deck compile (`src/s
   chapter agendas, citations and links of the whole deck;
 - the deck is compiled without the other slide calls, with the frame and page counters
   set before each kept slide, in two single passes;
-- with **Pages replace theirs in the full PDF** (Build options, on by default) the new pages
+- with **Pages replace theirs in the full PDF** (Build settings, on by default) the new pages
   are drawn onto the old ones in that PDF -- bookmarks and links into them keep working,
   links on them are re-targeted. Otherwise they go to `<pdf>-pages-<numbers>.pdf`.
 
@@ -2989,7 +2989,7 @@ and a link lands on whichever occurrence is *last* in the document —
 inherent to any permanent-id-based target scheme, not something to design
 around.
 
-**"Generate appendix TOC"** (SlideMage's Build options) adds a clickable appendix to every whole-deck
+**"Generate appendix TOC"** (SlideMage's Build settings) adds a clickable appendix to every whole-deck
 compile — Presenter, Instructor, During-course and After-course (since
 v5.5.0; before, the Instructor/version-less and Presenter compiles only) —
 but not to a per-chapter compile, whose PDF holds one chapter only. Each
@@ -3048,7 +3048,7 @@ link):
   subsection's first slide.
 - **`\deckappendixtoc`** (deck preamble, inert for LaTeX like `\decktags`)
   makes SlideMage generate the appendix for that deck on every whole-deck
-  compile, whatever the Build options checkbox says -- so the "Slide previews"
+  compile, whatever the Build settings checkbox says -- so the "Slide previews"
   link always has a target.
 
 The grid's own size isn't a fixed cm value — it's computed in LaTeX from

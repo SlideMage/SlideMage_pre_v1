@@ -61,7 +61,7 @@ deck switcher offers the rest). From top to bottom and left to right:
   every version the old deck table's checkboxes made (Instructor, During course, After
   course, *All views*, *After course, one PDF per chapter*, *Presenter*), the pages of the
   selected slides, *Pages by number…*, *Several decks…*, *All decks except archive*, the
-  accessible transcripts, *Stop compilation* and *Build options…* (appendix TOC, pages replace theirs, auto-open). Runs show as a floating **card** (one
+  accessible transcripts, *Stop compilation* and *Build settings…* (appendix TOC, pages replace theirs, auto-open). Runs show as a floating **card** (one
   line per job with its state, a progress bar, Stop, *Retry failed*, *Open PDFs*); the
   **log drawer** (Ctrl+L) streams the `latexmk` output and opens by itself on a failure,
   with *Open in Source* on the failed line. Compiles still run on background threads, one job
