@@ -473,3 +473,35 @@ def test_segment_badge_shows_a_count_and_hides_at_zero(theme):
     control.set_badge("s", 0)
     assert badge.isHidden() and control._buttons["s"].property("badge") is False
     assert control.current() == "p"          # a badge is not a click
+
+
+def test_a_flyout_folds_when_the_pointer_rests_on_another_row_of_the_menu(theme, monkeypatch):
+    from slidemage.ui.kit import widgets
+
+    menu, _ = submenu_pair(x=100)
+    try:
+        click_row(menu, "sub")
+        flyout = menu._flyout
+        assert flyout is not None and menu._flyout_watch.isActive()
+        row_a = menu._rows[0]
+        monkeypatch.setattr(widgets.QCursor, "pos", staticmethod(lambda: row_a.mapToGlobal(row_a.rect().center())))
+        menu._watch_flyout()
+        assert menu._flyout is None and not flyout.isVisible() and not menu._flyout_watch.isActive()
+    finally:
+        menu.close()
+
+
+def test_the_pointer_on_the_flyout_or_on_its_own_row_keeps_it_open(theme, monkeypatch):
+    from slidemage.ui.kit import widgets
+
+    menu, _ = submenu_pair(x=100)
+    try:
+        click_row(menu, "sub")
+        flyout = menu._flyout
+        row = menu._rows[1]
+        for target in (flyout.rect().center() + flyout.pos(), row.mapToGlobal(row.rect().center())):
+            monkeypatch.setattr(widgets.QCursor, "pos", staticmethod(lambda t=target: t))
+            menu._watch_flyout()
+            assert menu._flyout is flyout and flyout.isVisible()
+    finally:
+        menu.close()

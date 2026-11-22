@@ -19,7 +19,7 @@ import time
 
 import shiboken6
 from PySide6.QtCore import QEvent, QObject, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QAccessible, QColor, QFont, QGuiApplication, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPixmap,
+from PySide6.QtGui import (QAccessible, QColor, QCursor, QFont, QGuiApplication, QIcon, QImage, QKeyEvent, QMouseEvent, QPainter, QPixmap,
                            QRegion)
 
 try:                    # Qt 6.8 and later; older Qt has no live announcements
@@ -1130,6 +1130,11 @@ class PopoverMenu(Popover):
         self._flyout_timer.setSingleShot(True)
         self._flyout_timer.timeout.connect(self._on_flyout_timer)
         self._flyout_todo: tuple[str, str] = ("", "")     # ("open" | "close", the row key)
+        # While a flyout is open it holds the mouse grab, so the rows of this menu hear no hover: this timer looks
+        # where the pointer is instead, to fold the flyout or swap it for another one.
+        self._flyout_watch = QTimer(self)
+        self._flyout_watch.setInterval(120)
+        self._flyout_watch.timeout.connect(self._watch_flyout)
 
     def add_item(self, key: str, text: str, *, meta: str = "", icon: str = "",
                  tone: str = "", enabled: bool = True, swatch: str = "", detail: str = "") -> None:
@@ -1272,6 +1277,25 @@ class PopoverMenu(Popover):
         else:
             self._flyout_timer.stop()
 
+    def _watch_flyout(self) -> None:
+        """The pointer is on another row of this menu (not on the flyout): fold the flyout, or open that row's."""
+        if self._flyout is None:
+            self._flyout_watch.stop()
+            return
+        pos = QCursor.pos()
+        if self._flyout.geometry().contains(pos) or not self.geometry().contains(pos):
+            return
+        row = self.childAt(self.mapFromGlobal(pos))
+        while row is not None and not isinstance(row, MenuRow):
+            row = row.parentWidget()
+        if row is None or row.key == self._flyout_key:
+            return
+        if row.key in self._submenus and row.isEnabled():
+            self._toggle_flyout(row.key)
+        else:
+            self._close_flyout()
+            self._flyout_key = ""
+
     def _on_flyout_timer(self) -> None:
         what, key = self._flyout_todo
         if what == "open" and self._flyout_key != key and key in self._submenus:
@@ -1307,6 +1331,7 @@ class PopoverMenu(Popover):
         if screen is not None and x + flyout.width() > screen.availableGeometry().right():
             x = left - flyout.width() + 2
         self._flyout, self._flyout_key = flyout, key
+        self._flyout_watch.start()
         flyout._show_at(QPoint(x, row.mapToGlobal(QPoint(0, 0)).y()))
 
     def _close_flyout(self) -> None:
@@ -1315,6 +1340,7 @@ class PopoverMenu(Popover):
 
     def _on_flyout_closed(self) -> None:
         flyout, self._flyout = self._flyout, None
+        self._flyout_watch.stop()
         if flyout is not None:
             flyout.deleteLater()
         if not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:
