@@ -8,7 +8,9 @@ says what there is to do and has one button; the buttons run the window's own ac
 (ui/workspace/maintenance.py), which ask before they delete. "Archive unused content" has a page
 of its own, where the files the scan found can be ticked before anything moves, and, below them, the image
 descriptions no slide references (they go to the alt-text archive; those whose file is gone are ticked, the others
-may belong to a new image and are not); the move runs on a thread that the sheet waits for when it closes. Update previews is a long compile: the sheet closes
+may belong to a new image and are not); the move runs on a thread that the sheet waits for when it closes. A file
+whose name archive/ already holds with other content stays unticked, and "Compare with the archived copy" (or a double
+click on its row) opens a third page with the difference of the two. Update previews is a long compile: the sheet closes
 and the caller starts it (`update_previews`). The sheet opens at once: its rows say "Counting…" while one worker scans.
 """
 from __future__ import annotations
@@ -22,6 +24,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QScrollArea,
+    QSizePolicy,
     QStackedWidget,
     QVBoxLayout,
     QWidget,
@@ -32,10 +36,13 @@ from ...progress import Progress
 from .. import background
 from ..kit import kit_qss as q
 from ..kit.tokens import SPACE
-from ..kit.widgets import BusyIndicator, Button, ModalSheet, Surface, caption
+from ..kit.widgets import BusyIndicator, Button, ModalSheet, Surface, caption, clear_layout
 from ..text import plural
+from ..workspace.chat.format import diff_rows
 
-LIST_PAGE, ARCHIVE_PAGE = 0, 1
+LIST_PAGE, ARCHIVE_PAGE, DIFF_PAGE = 0, 1, 2
+DIFF_CONTEXT = 3           # unchanged lines shown around a change on the diff page
+DIFF_SIGNS = {"add": "+ ", "del": "− ", "ctx": "  ", "gap": "⋯"}
 WORKER_WAIT_MS = 10000
 BUSY_NOTE = "A compile run is in progress."
 
@@ -88,10 +95,11 @@ class HousekeepingSheet(ModalSheet):
         self.pages = QStackedWidget()
         self.pages.addWidget(self._build_list())
         self.pages.addWidget(self._build_archive())
+        self.pages.addWidget(self._build_diff())
         self.add_tab("", self.pages)
         self.close_button = self.add_button("Close", kind="primary", role="accept")
         self.back_button = self.add_button("Cancel")
-        self.back_button.clicked.connect(lambda: self._show_page(LIST_PAGE))
+        self.back_button.clicked.connect(self._on_back)
         self.archive_button = self.add_button("Archive", kind="primary")
         self.archive_button.clicked.connect(self._on_archive)
         self.refresh()
@@ -145,9 +153,40 @@ class HousekeepingSheet(ModalSheet):
         self.files = QListWidget()
         self.files.setFixedHeight(220)
         self.files.itemChanged.connect(lambda _item: self._update_archive_button())
+        self.files.currentItemChanged.connect(lambda _item, _previous: self._update_compare_button())
+        self.files.itemDoubleClicked.connect(self._on_compare)
         layout.addWidget(self.files)
+        self.compare_button = Button("Compare with the archived copy", "ghost", compact=True)
+        self.compare_button.setToolTip("For a file whose name archive/ already holds with other content: "
+                                       "what differs between the two")
+        self.compare_button.clicked.connect(lambda: self._on_compare())
+        layout.addWidget(self.compare_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.busy = BusyIndicator()
         layout.addWidget(self.busy)
+        return page
+
+    def _build_diff(self) -> QWidget:
+        page = Surface()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE.md)
+        self.diff_title = QLabel()
+        self.diff_title.setWordWrap(True)
+        layout.addWidget(self.diff_title)
+        self.diff_note = caption()
+        self.diff_note.setWordWrap(True)
+        layout.addWidget(self.diff_note)
+        self.diff_lines = QFrame()
+        self.diff_lines.setObjectName(q.CHAT_DIFF)
+        lines = QVBoxLayout(self.diff_lines)
+        lines.setContentsMargins(0, SPACE.md, 0, SPACE.md)
+        lines.setSpacing(0)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.Shape.NoFrame)
+        area.setWidget(self.diff_lines)
+        area.setMinimumHeight(320)
+        layout.addWidget(area, 1)
         return page
 
     # -- what there is to do ----------------------------------------------------------------
@@ -205,15 +244,21 @@ class HousekeepingSheet(ModalSheet):
         if self.pages.currentIndex() == ARCHIVE_PAGE:
             self._fill_archive()
 
-    def _show_page(self, page: int) -> None:
+    def _show_page(self, page: int, fill: bool = True) -> None:
         self.pages.setCurrentIndex(page)
         archive = page == ARCHIVE_PAGE
-        self.set_title("Archive unused content" if archive else "Maintenance tasks")
-        self.close_button.setVisible(not archive)
-        self.back_button.setVisible(archive)
+        self.set_title({ARCHIVE_PAGE: "Archive unused content", DIFF_PAGE: "Compare with the archived copy"}.get(
+            page, "Maintenance tasks"))
+        self.close_button.setVisible(page == LIST_PAGE)
+        self.back_button.setVisible(page != LIST_PAGE)
+        self.back_button.setText("Back" if page == DIFF_PAGE else "Cancel")
         self.archive_button.setVisible(archive)
-        if archive:
+        if archive and fill:
             self._fill_archive()
+
+    def _on_back(self) -> None:
+        """Back from the diff keeps the ticks of the review; Cancel on the review goes to the list."""
+        self._show_page(ARCHIVE_PAGE if self.pages.currentIndex() == DIFF_PAGE else LIST_PAGE, fill=False)
 
     # -- the jobs --------------------------------------------------------------------------
 
@@ -257,6 +302,7 @@ class HousekeepingSheet(ModalSheet):
             self.files.addItem(item)
         self.files.blockSignals(False)
         self._update_archive_button()
+        self._update_compare_button()
 
     def _checked(self) -> list[tuple[str, object]]:
         return [self.files.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.files.count())
@@ -281,6 +327,59 @@ class HousekeepingSheet(ModalSheet):
             else "Counting…" if self._scan is not None else "No unused slides or media files.")
         self.archive_button.setText(f"Archive {plural(count, noun)}")
         self.archive_button.setEnabled(count > 0 and self._worker is None and not self.app.compiling)
+
+    # -- the archived copy of a file ------------------------------------------------------------
+
+    def _differing(self, item: QListWidgetItem | None = None) -> object | None:
+        """The path of `item` (default: the current row) when archive/ holds a different file of its name."""
+        item = item or self.files.currentItem()
+        data = item.data(Qt.ItemDataRole.UserRole) if item is not None else None
+        return data[1] if data and data[0] in ("media", "slide") and data[1] in self._differ else None
+
+    def _update_compare_button(self) -> None:
+        self.compare_button.setEnabled(self._differing() is not None)
+
+    def _on_compare(self, item: QListWidgetItem | None = None) -> None:
+        path = self._differing(item)
+        if path is None:
+            return
+        self._show_diff(path)
+        self._show_page(DIFF_PAGE)
+
+    def _show_diff(self, path) -> None:
+        """The archived copy (−) against the file (+), or, for files that are not text, their sizes."""
+        archived = path.parent / "archive" / path.name
+        folder = path.parent.name
+        self.diff_title.setText(f"<b>{path.name}</b>")
+        layout = self.diff_lines.layout()
+        clear_layout(layout)
+        try:
+            old, new = archived.read_bytes(), path.read_bytes()
+            rows = diff_rows(old.decode("utf-8"), new.decode("utf-8"), DIFF_CONTEXT)
+        except UnicodeDecodeError:
+            self.diff_note.setText(
+                f"Not a text file, so there are no lines to compare. The copy in {folder}/archive/ has "
+                f"{deck_snapshot.format_size(len(old))}, the one in {folder}/ {deck_snapshot.format_size(len(new))}.")
+            self.diff_lines.hide()
+            return
+        except OSError as exc:
+            self.diff_note.setText(f"Couldn't read the two files: {exc}")
+            self.diff_lines.hide()
+            return
+        self.diff_note.setText(f"− lines only in the copy in {folder}/archive/ · + lines only in the file "
+                               f"in {folder}/ · the file stays where it is until one of the two is removed "
+                               "or renamed")
+        for kind, line in rows:
+            label = QLabel(DIFF_SIGNS[kind] + line)
+            label.setObjectName(q.CHAT_DIFF_LINE)
+            label.setProperty("kind", kind)
+            label.setTextFormat(Qt.TextFormat.PlainText)
+            label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+            label.setWordWrap(True)
+            label.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Minimum)
+            layout.addWidget(label)
+        layout.addStretch(1)
+        self.diff_lines.show()
 
     def _on_archive(self) -> None:
         """A move inside a synced folder can be slow: archive off the GUI thread."""
