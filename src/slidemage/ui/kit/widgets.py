@@ -1199,8 +1199,9 @@ class PopoverMenu(Popover):
         self._layout.setContentsMargins(margin, margin, margin, margin)
         # An icon slot is reserved for every row once any row has an icon.
         slot = any(e[0] == "item" and e[4] for e in self._entries)
-        # Under section headings the rows are set in, as in the View menu of the menu bar.
-        indent = q.MENU_INDENT if any(e[0] == "header" for e in self._entries) else 0
+        # The rows of a section with a heading are set in under it, as in the View menu of the menu bar; the rows
+        # of a section without one (and the first rows, before any heading) are not. A separator ends a section.
+        under_heading = False
         group, target, across, boxes = 0, self._layout, QHBoxLayout(), []
         if columns:
             across.setSpacing(SPACE.xs)
@@ -1209,13 +1210,16 @@ class PopoverMenu(Popover):
             boxes.append(target)
         for entry in self._entries:
             if entry[0] == "column":
+                under_heading = False
                 group += 1
                 target = self._add_box(across, QVBoxLayout, q.MENU_COLUMN, divided=True)
                 boxes.append(target)
             elif entry[0] == "footer":
+                under_heading = False
                 group += 1
                 target = self._add_box(self._layout, QHBoxLayout, q.MENU_FOOTER)
             elif entry[0] == "header":
+                under_heading = len(entry) < 3 or entry[2]      # a flyout's own title is no section heading
                 header = QLabel(entry[1])
                 header.setObjectName(q.MENU_HEADER)
                 header.setIndent(0)   # the QSS padding is the whole inset, so the text lines up with the rows
@@ -1231,6 +1235,7 @@ class PopoverMenu(Popover):
                 target.addStretch(1)
                 target.addWidget(note)
             elif entry[0] == "sep":
+                under_heading = False
                 sep = QFrame()
                 sep.setObjectName(q.MENU_SEPARATOR)
                 sep.setFixedHeight(1)
@@ -1239,7 +1244,7 @@ class PopoverMenu(Popover):
                 target.addSpacing(5)
             else:
                 _, key, text, meta, icon, tone, enabled, swatch, detail = entry
-                row = MenuRow(key, text, meta, icon, tone, slot, swatch, detail, indent)
+                row = MenuRow(key, text, meta, icon, tone, slot, swatch, detail, q.MENU_INDENT if under_heading else 0)
                 row.setEnabled(enabled)
                 row.setProperty("off", not enabled)
                 row.activated.connect(self._on_activated)
@@ -1322,7 +1327,7 @@ class PopoverMenu(Popover):
             return
         title, build = self._submenus[key]
         flyout = build(self)
-        flyout._entries.insert(0, ("header", title))
+        flyout._entries.insert(0, ("header", title, False))
         flyout.triggered.connect(self._on_activated)    # an item of the flyout is one of this menu
         flyout.closed.connect(self._on_flyout_closed)
         flyout._prepare()

@@ -507,16 +507,28 @@ def test_the_pointer_on_the_flyout_or_on_its_own_row_keeps_it_open(theme, monkey
         menu.close()
 
 
-def test_rows_under_section_headings_are_set_in_and_other_rows_are_not(theme):
-    plain = PopoverMenu()
-    plain.add_item("a", "A")
-    headed = PopoverMenu()
-    headed.add_header("Section")
-    headed.add_item("a", "A")
-    for menu in (plain, headed):
-        menu.popup_at(QPoint(100, 100))
+def test_only_the_rows_of_a_section_with_a_heading_are_set_in(theme):
+    menu = PopoverMenu()
+    menu.add_item("first", "First")                 # before any heading
+    menu.add_header("Section")
+    menu.add_item("under", "Under")
+    menu.add_separator()
+    menu.add_item("after", "After")                 # a new section without a heading
+    menu.popup_at(QPoint(100, 100))
     try:
-        assert headed._rows[0].layout().contentsMargins().left() == plain._rows[0].layout().contentsMargins().left() + kit_qss.MENU_INDENT
+        left = {r.key: r.layout().contentsMargins().left() for r in menu._rows}
+        assert left["under"] == left["first"] + kit_qss.MENU_INDENT
+        assert left["after"] == left["first"]
     finally:
-        plain.close()
-        headed.close()
+        menu.close()
+
+
+def test_a_flyouts_own_title_does_not_set_its_rows_in(theme):
+    menu, _ = submenu_pair(x=100)
+    try:
+        click_row(menu, "sub")
+        flyout = menu._flyout
+        plain = menu._rows[0].layout().contentsMargins().left()
+        assert [r.layout().contentsMargins().left() for r in flyout._rows] == [plain, plain]
+    finally:
+        menu.close()
