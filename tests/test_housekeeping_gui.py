@@ -220,3 +220,33 @@ def test_closing_the_sheet_lets_a_running_move_finish(folders, qapp, ctx):
     assert sheet._worker is None
     QApplication.processEvents()
     assert (Path(folders) / "media" / "archive" / "gone.png").is_file()
+
+
+def test_a_file_whose_archived_copy_differs_can_be_compared(folders, qapp, ctx):
+    """The row stays unticked; Compare shows the archived copy's lines against the file's, Back keeps the ticks."""
+    archive = folders / "slides" / "archive"
+    archive.mkdir()
+    (folders / "slides" / "abd-EN-Gone-current.tex").write_text("one\ntwo\nthree\n", encoding="utf-8")
+    (archive / "abd-EN-Gone-current.tex").write_text("one\nTWO\nthree\n", encoding="utf-8")
+    (folders / "media" / "archive").mkdir()
+    (folders / "media" / "archive" / "gone.png").write_bytes(b"\xff\xfe\x00 other picture")
+    sheet = open_sheet(Window(ctx), page=ARCHIVE_PAGE)
+    rows = {sheet.files.item(i).text().split()[0]: sheet.files.item(i) for i in range(sheet.files.count())}
+    slide, media = rows["slide"], rows["media"]
+    assert slide.checkState() == media.checkState() == Qt.CheckState.Unchecked
+    assert not sheet.compare_button.isEnabled()              # no row is current yet
+    slide.setCheckState(Qt.CheckState.Checked)
+    sheet.files.setCurrentItem(slide)
+    assert sheet.compare_button.isEnabled()
+    sheet.compare_button.click()
+    assert sheet.pages.currentIndex() == sheet_module.DIFF_PAGE
+    assert sheet.windowTitle() == "Compare with the archived copy" and sheet.back_button.text() == "Back"
+    assert not sheet.archive_button.isVisible() and "abd-EN-Gone-current.tex" in sheet.diff_title.text()
+    lines = [label.text() for label in sheet.diff_lines.findChildren(sheet_module.QLabel)]
+    assert lines == ["  one", "− TWO", "+ two", "  three"]
+    sheet.back_button.click()
+    assert sheet.pages.currentIndex() == ARCHIVE_PAGE and sheet.back_button.text() == "Cancel"
+    assert slide.checkState() == Qt.CheckState.Checked        # the review was not refilled
+    sheet.files.itemDoubleClicked.emit(media)                 # a double click compares the row clicked
+    assert sheet.pages.currentIndex() == sheet_module.DIFF_PAGE
+    assert sheet.diff_note.text().startswith("Not a text file") and sheet.diff_lines.isHidden()
