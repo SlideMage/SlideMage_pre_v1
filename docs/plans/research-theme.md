@@ -1,8 +1,8 @@
 # Plan: a research-presentation theme (the look of the IHS3 talks)
 
-Status: **plan complete 2026-11-23, waiting for the user's go; nothing built.** Decisions D1–D6 answered; four small
-choices C1–C4 left, each with a recommendation (section 7). Seal finished (v4b4, section 2). Theme key
-`stefanpalan-research`. Steps: section 6.
+Status: **building, 2026-11-23** (the user's go with a second round of answers, section 7): everything on the
+separate branch `feat/research-theme-hooks`, not merged (section 6). Seal finished (v4b4, section 2). Theme key
+`stefanpalan-research`. Example deck: Waseda.
 
 Request (2026-11-22): "create a SlideMage template for my research presentations that looks like the pdfs in
 `D:\uniCLOUD\#CurrentWork\IHS3 - Intervention\Presentations\`, for example `2026-10-15_Cluj_Keynote_60min_EN.pdf`.
@@ -128,7 +128,7 @@ the `[standout]` fill (role `standout_fill`). A deck hides footer parts with `\S
 | G6 Title and paper-title frame | `\titleframe{title}{subtitle}` in a coloured box, `\Huge`/`\Large` hard-coded | a plain style with author, affiliation, logo row, venue/journal |
 | G7 Divider frame | `sectionframe` = coloured bar + body | plain style: centred big title, body under it, full seal |
 | G8 Fonts in themes | a theme may ship only its template, layout profile and `schemes/`; fonts are found by file name in the TeX distribution | `fonts/` in a theme package, found by every compile, preview, snapshot and export |
-| G9 Outlined text boxes | blocks always have a coloured title bar | see choice C4 |
+| G9 Outlined text boxes | blocks always have a coloured title bar | deferred (C4) |
 
 Out of scope (D5): the coloured progress outline.
 
@@ -233,22 +233,28 @@ Proposed: `sideimageframe`'s image stops at the border's inside edge; `\quotefra
   (`preview_build.py` ~71/261/331 list the env keys it records), and the render digest includes the font files, so a
   font update renders again. **Deck snapshots** copy the fonts (they compile without theme folders). **Export LaTeX**
   copies them, with a working path in the exported folder.
-- **Math fonts** need `unicode-math` in the profile (today every profile uses `no-math` and
-  `\usefonttheme[onlymath]{serif}`): only in the new profiles, never silently in `fira`.
-- **Candidates** (D2), each a text family with a matching OpenType math font, all under the SIL Open Font Licence or
-  the GUST Font Licence (redistribution allowed with the licence text; check each at download): Fira Sans + Fira Math;
-  Lato + Lete Sans Math; Noto Sans + Noto Sans Math; IBM Plex Sans + IBM Plex Math; Libertinus Sans + Libertinus Math;
-  NewComputerModern Sans + NewCM Sans Math. Source Sans 3 has no matching math font, so it is dropped unless paired
-  with another family's math font.
-- **Existing themes** (user, 2026-11-23: "add the fonts to the existing themes as well"): choice C2.
+- **Maths stays as in Uni Graz** (user, 2026-11-23): every trial profile keeps the `fira` profile's maths block
+  unchanged: `no-math`, `\usefonttheme[onlymath]{serif}` (Latin Modern / Computer Modern maths) and `\text{}` in upright
+  Computer Modern. No `unicode-math`, no maths fonts to ship. Only the **text** font (and the code font, if wanted) is
+  compared.
+- **Candidates** (text families with Greek, free licences that allow shipping them with the licence text — SIL Open
+  Font Licence; check each at download): Fira Sans (the default, nothing to ship); **Carlito** (metric-compatible with
+  Calibri, the Word decks' font); Lato; Noto Sans; IBM Plex Sans; Source Sans 3; Open Sans.
+- **Fira stays the framework's default** (C2, user, 2026-11-23): it comes from the TeX distribution (MiKTeX's `fira`
+  package, installed on demand: `kpsewhich FiraSans-Light.otf` finds
+  `…\MiKTeX\fonts\opentype\public\fira\`), not from SlideMage's installer as `SlideMage_setup.tex` (~line 42) claims;
+  that comment is corrected in F1. A theme ships fonts **only when it deviates** from Fira, so uni-graz needs nothing.
 
 ## 6. Steps
 
-Three SlideMage pull requests (against `develop`, each with a `changes/` fragment; the release sets the version) and the
-theme repository. **Nothing is built before the user's go on this plan.**
+**Branch policy (user, 2026-11-23): "Build everything on a separate branch for the time being, so the main app remains
+untouched."** All SlideMage work (F1, F2, F3) goes onto the one branch `feat/research-theme-hooks` (worktree
+`.claude/worktrees/research-theme`), pushed but **not merged and without a PR to `develop`** until the user says so.
+The theme only works with a SlideMage run from that branch (`PYTHONPATH=<worktree>/src` with the venv, or the worktree's
+`latex/` as `$SLIDEMAGE_LATEX`). Each step still gets its `changes/` fragment, so a later merge needs no rework.
+Go given 2026-11-23.
 
-**F1. SlideMage: title, border, footer and background hooks** (5.1–5.3, 5.6, and C4 if chosen). Branch
-`feat/research-theme-hooks` (exists, holds this plan). Tests: the defaults change nothing (`tools/framework_regression.py`:
+**F1. SlideMage: title, border, footer and background hooks** (5.1–5.3, 5.6). Tests: the defaults change nothing (`tools/framework_regression.py`:
 the manual and the design handbook under `slidemage` and `grayscale`, plus uni-graz, byte-identical); each hook has an
 effect (small decks compiled in the test suite: plain title left and centred, no logo, border on and off per kind,
 footer `none` and italic, a background per kind with the watermark on top, the seal embedded once); the Top Margin and
@@ -268,24 +274,31 @@ at 0.99 paper height, for kind `content` at ≈ 2.25 paper height centred on the
 profile `fira` for now. `README.md` (private: the seal is the University's), `LICENSE`, `CHANGELOG.md`, `help.toml`,
 `preview.png`.
 
-**T2. Representative slide, then a sample deck.** First one representative slide (Cluj p. 13: left title, bullets on two
-levels, an outlined text box, plus inline and display math with Greek letters), then the first 20 pages of the Cluj
-keynote rebuilt (title, paper title, centred and left titles, a picture with its source, a regression table, a study
-divider, references), compiled and set side by side with the Word PDF; the differences listed and fixed.
+**T2. Representative slide, then a sample deck — from the Waseda deck** (user, 2026-11-23: "use the Waseda deck, not
+Cluj"). Source: `D:\uniCLOUD\#CurrentWork\IHS3 - Intervention\Presentations\2026-11-24_Lecture_Waseda_60min_EN.docx`
+(only a .docx exists; a PDF was exported read-only through Word into the session scratchpad for the inventory —
+export it again for the side-by-side, never next to the user's file). 120 pages, the same look as Cluj: title (p. 1,
+78), paper titles (p. 7, 20, 36), outlines (5, 6, 19, 35, 62), centred and left titles, pictures with sources, text
+boxes, regression tables, study dividers (81, 88, 105) and a divider without citation (97, "Prestudy"), an appendix
+with links (80), blank pages (53, 79, 87). First one representative slide (Waseda p. 12: left title, bullets on two
+levels, text boxes, plus inline and display maths with Greek letters), then the first 20 pages rebuilt and set side by
+side with the Word PDF; the differences listed and fixed.
 
 **F3. SlideMage: fonts in themes** (5.7). The spike first; then the package rules, `build_env`, previews, snapshots,
 export and `docs/THEME_PACKAGE.md`. Tests: a test theme with a font in `fonts/` compiles, previews, snapshots and
-exports with that font embedded; a `fonts/` without a licence is refused. Independent of F1/F2, so it can run in
-parallel with them.
+exports with that font embedded; a `fonts/` without a licence is refused. Needed only if the chosen text font is not
+Fira (T3); the trial profiles for the comparison can load fonts from a local folder before F3 exists.
 
-**T3. Font comparison** (D2). Uncalibrated trial profiles in the theme, one per candidate; the representative slide
-rendered in each and shown side by side. Only the chosen one is calibrated (`tools/calibrate_font_profile.py`) and
-becomes the theme's profile, with its fonts in `fonts/`.
+**T3. Font comparison** (D2). Uncalibrated trial profiles, one per candidate text font, each with Uni Graz's maths
+block; the representative slide rendered in each and shown side by side. Only the chosen one is calibrated
+(`tools/calibrate_font_profile.py`) and becomes the theme's profile, with its fonts in `fonts/` (or `fira`, with no
+fonts to ship).
 
-**T4. Release** `v1.0.0` with `tools/make_theme_package.py`; install from GitHub; check in the real app (template
-picker, previews, Present, a deck snapshot, Export LaTeX).
+**T4. Release** `v1.0.0` with `tools/make_theme_package.py` (`requires_slidemage` naming the version that will carry
+F1–F3, once merged); until then installed by hand from the folder; check in the real app run from the branch
+(template picker, previews, Present, a deck snapshot, Export LaTeX).
 
-**U1. Fonts for the existing themes** (C2): uni-graz (and any other theme package) gets its fonts, in new releases.
+U1 (fonts for existing themes) is dropped: Fira stays the framework's default (C2), so uni-graz needs no fonts.
 
 ## 7. Decisions
 
@@ -300,19 +313,26 @@ picker, previews, Present, a deck snapshot, Export LaTeX).
 - **D5: the paper-title slide is built; no progress outline** (done by hand with `\textcolor`).
 - **D6: footer content unchanged** (slide id and version stay); only its look changes.
 
-**Small choices left (recommendation first; each can be settled at the step named):**
+**2026-11-23, second round:**
+
+- **D2 revised: the research theme uses the same maths font as Uni Graz** (Latin Modern / Computer Modern through
+  the `fira` profile's maths block); only the text font is compared (5.7, T3).
+- **Example deck: Waseda, not Cluj** (T2).
+- **C1 (frames touching the page edge):** not answered; taken as recommended in 5.6.
+- **C2: Fira stays in the framework as the default; a theme carries fonts only if it deviates.** U1 dropped.
+- **C3 (dark mode):** not answered; taken as recommended: none at first.
+- **C4 (outlined text boxes): not now.** Deferred; slides draw them by hand meanwhile.
+- **Branch policy:** everything on the separate branch `feat/research-theme-hooks`, the main app untouched (section 6).
+
+The choices as asked:
 
 - **C1 (F1) Frames that touch the page edge in a bordered theme:** as proposed in 5.6.
-- **C2 (U1) Fonts for themes on SlideMage's own `fira` profile (uni-graz):** (a) the framework ships the fonts of its
-  bundled profiles once (Fira Sans and Fira Mono; Latin Modern comes with every TeX), so every theme on those profiles
-  has them; or (b) each such theme ships Fira in its own `fonts/`, as asked literally. Recommended: (a), since one copy
-  serves all themes and cannot drift between them. Either way, check that the shipped Fira has the same metrics as the
-  TeX distribution's (otherwise the regression shows shifts).
+- **C2 Fonts for themes on SlideMage's own `fira` profile (uni-graz):** (a) the framework provides the fonts of its
+  bundled profiles once; or (b) each such theme ships Fira in its own `fonts/`.
 - **C3 (T1) Dark mode for the research theme:** none at first (the Word decks are light); a later mode would use a
   white seal.
-- **C4 (F1) The outlined text boxes of the Word decks** (thin black outline, white fill, bold first line; Cluj p. 7 and
-  13, used often): (a) a framework block style `\SMBlockStyle{filled|outlined}` that the theme switches on, so `block`,
-  `infoblock`, … get that look; or (b) slides draw them by hand. Recommended: (a), a small hook in F1.
+- **C4 The outlined text boxes of the Word decks** (thin black outline, white fill, bold first line): (a) a framework
+  block style `\SMBlockStyle{filled|outlined}`; or (b) slides draw them by hand.
 
 ## 8. Risks
 
@@ -320,8 +340,8 @@ picker, previews, Present, a deck snapshot, Export LaTeX).
   titles, subtitles and `[c]` frames in F1, not just a single slide.
 - **Fonts through kpathsea on MiKTeX:** not tried yet (the reason for the spike in F3). If neither (A) nor (B) works
   reliably, the fallback is the theme installer copying the fonts into a SlideMage-owned folder that is on the font path.
-- **unicode-math** changes how some math commands behave (`\mathbf`, `\boldsymbol`, …); slides with math need a check
-  in the chosen profile.
+- **Text font vs. Computer Modern maths:** with a text font other than Fira, the maths keeps Uni Graz's Latin Modern;
+  check that the two sit well together (x-height, weight) on the representative slide.
 - **Transparency** (`opacity`) on every page: check printing and older PDF viewers. The fallback is the `grey07` seal
   drawn without opacity, which looks the same on a white page.
 - **File size and preview time:** the seal is embedded once per PDF (5.3); previews draw the background on every slide.
