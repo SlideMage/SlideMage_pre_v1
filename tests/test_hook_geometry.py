@@ -87,6 +87,7 @@ NOT_READ_BACK = {
     "SMPageBorderInsetTop": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
     "SMPageBorderInsetLeft": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
     "SMPageBorderInsetRight": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
+    "SMTitleframeLogoHeight": "the logos of \\titleframe's logos key, which the stress deck does not use; measured by tests/test_research_hooks.py",
 }
 
 

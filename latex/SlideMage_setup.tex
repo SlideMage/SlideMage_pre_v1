@@ -677,6 +677,21 @@
 \setlength{\SMTitleframeBottomPad}{8.505pt}     % the space from the bottom of the last subtitle line's box (its baseline plus its depth: the strut's, or the deepest glyph's if that reaches lower) to the title box's bottom edge, as it
                                                 % reads. The text box is placed against that edge from the page's corner, not through the frame's flow (until v10.10.0 the
                                                 % hook was the space plus beamer's offset at the top of a frame body, 41pt for what is 8.505pt now)
+% \titleframe[author=..., affiliation=..., logos={a.pdf,b.png}, logoheight=..., venue=...]{title}{subtitle}: the
+% keys are optional lines under the subtitle (author, affiliation, a row of logos, the venue or a journal line).
+\newcommand{\SMTitleframeStyle}{box}            % box: the title box of \SMTitleBoxColor with the logo (as always); plain: no box and no logo, every line
+                                                % centred on the slide's background in \SMTitleTextColor, spread over the page between the border's top
+                                                % (\SMPageBorderInsetTop) and the footer box, the logos and the venue lower down
+\newcommand{\SMTitleframeTitleFont}{\Huge\bfseries}   % the fonts of the title frame's lines
+\newcommand{\SMTitleframeSubtitleFont}{\Large}
+\newcommand{\SMTitleframeAuthorFont}{\large\itshape}
+\newcommand{\SMTitleframeAffiliationFont}{\small}
+\newcommand{\SMTitleframeVenueFont}{\large}
+\newlength{\SMTitleframeLogoHeight}
+\setlength{\SMTitleframeLogoHeight}{1cm}        % the height of the logos in the row (the key logoheight changes it for one frame)
+\newcommand{\SMSectionframeStyle}{bar}          % bar: the title on a tall bar, the body under it (as always); plain: no bar, the title (in
+                                                % \SMSectionframeTitleFont) and the body centred on the slide, the footer kept
+\newcommand{\SMSectionframeTitleFont}{\huge\bfseries}
 \newlength{\SMSectionframeBoxHeight}
 \setlength{\SMSectionframeBoxHeight}{85.34pt}   % \sectionframe: height of the bar (85.02bp, as drawn since v5.28.0)
 \newcommand{\SMSectionframeTitleGap}{0.5436em}  % the space from under the title's last line (its strut's depth) to the bar's bottom edge, in em of the title font

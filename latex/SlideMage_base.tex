@@ -4961,7 +4961,30 @@
 % old text positions (8.505pt under the last line's box).
 \newbox\SMTitleframeBox
 \makeatletter
-\newcommand{\titleframe}[2]{%
+% \titleframe[keys]{title}{subtitle} (the keys since the research theme hooks, docs/plans/research-theme.md step F2;
+% without them a call is what it always was). The keys are lines under the subtitle: author, affiliation, a row of
+% logos (logos={a.pdf,b.png}, each logoheight high, \SMTitleframeLogoHeight by default) and the venue (or a journal
+% line). \SMTitleframeStyle picks the layout: box (as always) or plain (\SM@titleframeplain, below).
+\pgfkeys{/SM/titleframe/.is family, /SM/titleframe,
+	author/.store in=\SM@tf@author, affiliation/.store in=\SM@tf@affiliation, logos/.store in=\SM@tf@logos,
+	logoheight/.store in=\SM@tf@logoheight, venue/.store in=\SM@tf@venue}
+\NewDocumentCommand{\titleframe}{O{} m m}{%
+	\begingroup
+	\pgfkeys{/SM/titleframe, author=, affiliation=, logos=, venue=, logoheight=\SMTitleframeLogoHeight, #1}%
+	\ifdefstring{\SMTitleframeStyle}{plain}{\SM@titleframeplain{#2}{#3}}{\SM@titleframebox{#2}{#3}}%
+	\endgroup}
+% The keys' lines, in the title frame's text box: nothing at all when no key is given (the box's text is then
+% exactly what it always was). In the box style they sit under the subtitle, left-aligned like it.
+\newcommand{\SM@tf@onelogo}[1]{\includegraphics[height=\SM@tf@logoheight]{#1}\hfil}
+% The row is a line of its paragraph, so it is as wide as the line between the skips; equal gaps around the logos.
+\newcommand{\SM@tf@logorow}{%
+	\hbox to\dimexpr\hsize-\leftskip-\rightskip\relax{\hfil\expandafter\forcsvlist\expandafter\SM@tf@onelogo\expandafter{\SM@tf@logos}}}
+\newcommand{\SM@titleframekeylines}{%
+	\ifdefempty{\SM@tf@author}{}{\vskip\SMTitleframeTextSep\noindent{\SMTitleframeAuthorFont\SM@tf@author\par}}%
+	\ifdefempty{\SM@tf@affiliation}{}{\vskip0.5\SMTitleframeTextSep\noindent{\SMTitleframeAffiliationFont\SM@tf@affiliation\par}}%
+	\ifdefempty{\SM@tf@logos}{}{\vskip\SMTitleframeTextSep\noindent\SM@tf@logorow\par}%
+	\ifdefempty{\SM@tf@venue}{}{\vskip\SMTitleframeTextSep\noindent{\SMTitleframeVenueFont\SM@tf@venue\par}}}
+\newcommand{\SM@titleframebox}[2]{%
 	% No noframenumbering (2026-08-11, direct instruction): this frame has
 	% no footer at all ("plain"), so removing it has no visible effect on
 	% the title slide itself -- but it does mean the title slide now
@@ -5056,11 +5079,12 @@
 		% been mis-tokenized as "\@" followed by four ordinary-text letters.)
 		\let\\\@normalcr
 		\vskip\SMTitleframeTextSep
-		\noindent{\Huge\bfseries #1\par}%
+		\noindent{\SMTitleframeTitleFont #1\par}%
 		\vskip\SMTitleframeTextSep
 		\vskip\SMTitleframeBandGap
 		\vskip\SMTitleframeTextSep
-		\noindent{\Large #2\par}%
+		\noindent{\SMTitleframeSubtitleFont #2\par}%
+		\SM@titleframekeylines
 		% \SMTitleframeBottomPad (v10.10.0): the space from the bottom of the last line's box (its baseline
 		% and the depth of its strut, the font's nominal descent, whatever size the last line is set in)
 		% to the box's bottom edge. The vbox ends there, so its bottom is the pad under that line.
@@ -5083,6 +5107,44 @@
 	% here first turned out to be a silent no-op, since nothing draws after
 	% it within this same frame to actually force the color operator to be
 	% emitted).
+	\end{frame}%
+}
+% The plain title frame (\SMTitleframeStyle{plain}): no box and no logo. Every line centred in \SMTitleTextColor, in a
+% text box that fills the page between the border's top (\SMPageBorderInsetTop, plus the text sep) and the footer box
+% (likewise): the title block (title, subtitle, author, affiliation) in its upper part, the logos and the venue
+% lower down, the free space shared out by fill glue (2 : 2 : 1 : 1 above the title, between the blocks, under the
+% venue). Placed from the page's corner like the box style's text, so beamer's frame offsets play no part.
+\newcommand{\SM@titleframeplain}[2]{%
+	\SMOpenFrame{[plain,t]}%
+	\SMBackgroundKind{title}% its background is the title kind's (\SMSetBackground)
+	\SMInvisibleSlideIDStamp%
+	\setbox\SMTitleframeBox=\vbox to\dimexpr\paperheight-\SMPageBorderInsetTop-\SMFooterBoxHeight-2\SMTitleframeTextSep\relax{%
+		\hsize=\dimexpr\paperwidth-\SMTextMarginLeft-\SMTextMarginRight\relax
+		\parindent=0pt
+		\centering
+		\color{\SMTitleTextColor}%
+		% \centering's own line break (beamer's \\ cannot run in a raw \vbox, see the box style; plain LaTeX's
+		% \@normalcr would fill the line on the right, so a broken line would not be centred)
+		\let\\\@centercr
+		\vskip 0pt plus 2fill
+		{\SMTitleframeTitleFont #1\par}%
+		\if\relax\detokenize{#2}\relax\else
+			\vskip\SMTitleframeTextSep
+			{\SMTitleframeSubtitleFont #2\par}%
+		\fi
+		\ifdefempty{\SM@tf@author}{}{\vskip\SMTitleframeTextSep{\SMTitleframeAuthorFont\SM@tf@author\par}}%
+		\ifdefempty{\SM@tf@affiliation}{}{\vskip0.5\SMTitleframeTextSep{\SMTitleframeAffiliationFont\SM@tf@affiliation\par}}%
+		\vskip 0pt plus 2fill
+		\ifdefempty{\SM@tf@logos}{}{\noindent\SM@tf@logorow\par\vskip 0pt plus 1fill}%
+		\ifdefempty{\SM@tf@venue}{}{{\SMTitleframeVenueFont\SM@tf@venue\par}}%
+		\vskip 0pt plus 1fill
+	}%
+	\vbox to 0pt{\vss
+	\begin{tikzpicture}[overlay, remember picture]
+		\node[anchor=north west, inner sep=0pt, outer sep=0pt]
+			at ($(current page.north west)+(\SMTextMarginLeft,-\SMPageBorderInsetTop-\SMTitleframeTextSep)$) {\copy\SMTitleframeBox};
+	\end{tikzpicture}%
+	}%
 	\end{frame}%
 }
 \makeatother
@@ -5465,7 +5527,26 @@
 		\end{beamercolorbox}}%
 	\setlength{\SMFrametitleTopPadding}{\dimexpr2\SMSectionframeBoxHeight-\ht\SM@sectionprobe-\dp\SM@sectionprobe\relax}}
 \makeatother
-\newenvironment{sectionframe}[2][t]{%
+% The plain style (\SMSectionframeStyle{plain}): no bar. A frame without a title bar, its content centred on the
+% page (beamer's [c]): the title in \SMSectionframeTitleFont, then the body, both centred; the footer stays and
+% the background is the section kind's. #1 (the frame options) is not used: the frame is [c].
+% Which of the two is sectionframe is decided once, after the template (it sets \SMSectionframeStyle before this
+% file is read), by \let below: beamer finds a frame's end by expanding the end code of the environment it sits in
+% and looking for a literal \end{...} there, so the end code must not choose at run time.
+\newenvironment{SMSectionframePlain}[2][t]{%
+	\begingroup
+	\hyphenpenalty=10000
+	\exhyphenpenalty=10000
+	\begin{standardframe}[c]{}%
+	\SMBackgroundKind{section}%
+	\centering
+	{\SMSectionframeTitleFont #2\par}%
+	\vskip\SMTitleframeTextSep
+}{%
+	\end{standardframe}%
+	\endgroup
+}
+\newenvironment{SMSectionframeBar}[2][t]{%
 	\begingroup
 	\SMManualTopMargin% own title-bar geometry: no automatic Top Margin
 	\global\csname SM@topsectiontrue\endcsname% its taller bar: not counted for \SMContentTopShift
@@ -5502,6 +5583,10 @@
 	\SMSectionframeRestoreSideFootnotes
 	\endgroup
 }
+% sectionframe is one of the two, by the template's \SMSectionframeStyle (see above).
+\ifdefstring{\SMSectionframeStyle}{plain}%
+	{\let\sectionframe\SMSectionframePlain\let\endsectionframe\endSMSectionframePlain}%
+	{\let\sectionframe\SMSectionframeBar\let\endsectionframe\endSMSectionframeBar}
 
 % \sectionfigure[includegraphics keys]{image} -- a sectionframe's side image
 % (2026-10-01, direct instruction: bij's image should "fit snugly between
