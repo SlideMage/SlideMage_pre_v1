@@ -1105,9 +1105,12 @@ class PopoverMenu(Popover):
     right-hand add_note()); then the menu is the compact columns layout, ↑/↓ move within a column or the
     footer and ←/→ switch between them. `focus_first` opens it with the first enabled item current.
 
-    add_submenu() is a row that opens a flyout, a second popup menu left of this one (right if the screen has no
-    room), top aligned with the row; one at a time, and an item of it is `triggered` here. Opening it by
-    keyboard (▸/Enter, ◂/Esc) is not supported yet. Hovering another row leaves an open flyout alone."""
+    add_title() is the first row of a context menu, on the shade of the page so it stands apart from the items.
+
+    add_submenu() is a row that opens a flyout, a second popup menu right of this one (left if the screen has no
+    room), top aligned with the row, like the submenus of the menu bar: it unfolds when the mouse rests on the row
+    (a click opens it at once, and closes it when it is open) and folds again when the mouse moves on to another row; an item of it is
+    `triggered` here. Opening it by keyboard (▸/Enter, ◂/Esc) is not supported yet."""
 
     triggered = Signal(str)
 
@@ -1123,6 +1126,10 @@ class PopoverMenu(Popover):
         self._submenus: dict[str, tuple[str, Callable[[PopoverMenu], PopoverMenu]]] = {}   # key -> (title, build)
         self._flyout: PopoverMenu | None = None
         self._flyout_key = ""             # the row whose flyout is open, or was just closed by a mouse press on it
+        self._flyout_timer = QTimer(self)     # the pause before a hovered row opens its flyout (or a flyout folds)
+        self._flyout_timer.setSingleShot(True)
+        self._flyout_timer.timeout.connect(self._on_flyout_timer)
+        self._flyout_todo: tuple[str, str] = ("", "")     # ("open" | "close", the row key)
 
     def add_item(self, key: str, text: str, *, meta: str = "", icon: str = "",
                  tone: str = "", enabled: bool = True, swatch: str = "", detail: str = "") -> None:
@@ -1139,6 +1146,10 @@ class PopoverMenu(Popover):
 
     def add_header(self, text: str) -> None:
         self._entries.append(("header", text))
+
+    def add_title(self, text: str) -> None:
+        """What the menu is about (a slide's id and title): shown on the page shade, above the sections."""
+        self._entries.append(("title", text))
 
     def add_separator(self) -> None:
         self._entries.append(("sep",))
@@ -1202,6 +1213,11 @@ class PopoverMenu(Popover):
                 header.setObjectName(q.MENU_HEADER)
                 header.setIndent(0)   # the QSS padding is the whole inset, so the text lines up with the rows
                 target.addWidget(header)
+            elif entry[0] == "title":
+                title = QLabel(entry[1])
+                title.setObjectName(q.MENU_TITLE)
+                title.setIndent(0)
+                target.addWidget(title)
             elif entry[0] == "note":
                 note = QLabel(entry[1])
                 note.setObjectName(q.MENU_NOTE)
@@ -1220,7 +1236,7 @@ class PopoverMenu(Popover):
                 row.setEnabled(enabled)
                 row.setProperty("off", not enabled)
                 row.activated.connect(self._on_activated)
-                row.hovered.connect(lambda r: self._set_current(self._rows.index(r)))
+                row.hovered.connect(self._on_row_hovered)
                 target.addWidget(row)
                 self._rows.append(row)
                 self._row_group.append(group)
@@ -1239,6 +1255,30 @@ class PopoverMenu(Popover):
         box.setSpacing(0)
         parent.addWidget(frame, 1 if kind is QVBoxLayout else 0)
         return box
+
+    def _on_row_hovered(self, row: MenuRow) -> None:
+        """The mouse is on `row`: a submenu row opens its flyout after a short rest, any other row folds an open
+        flyout (unless the mouse is on the flyout by then), as the submenus of the menu bar do."""
+        self._set_current(self._rows.index(row))
+        if row.key in self._submenus and row.isEnabled():
+            if self._flyout_key != row.key:
+                self._flyout_todo = ("open", row.key)
+                self._flyout_timer.start(150)
+            else:
+                self._flyout_timer.stop()
+        elif self._flyout is not None:
+            self._flyout_todo = ("close", row.key)
+            self._flyout_timer.start(300)
+        else:
+            self._flyout_timer.stop()
+
+    def _on_flyout_timer(self) -> None:
+        what, key = self._flyout_todo
+        if what == "open" and self._flyout_key != key and key in self._submenus:
+            self._toggle_flyout(key)
+        elif what == "close" and self._flyout is not None and not self._flyout.underMouse():
+            self._close_flyout()
+            self._flyout_key = ""
 
     def _on_activated(self, key: str) -> None:
         if key in self._submenus:
@@ -1263,9 +1303,9 @@ class PopoverMenu(Popover):
         row = next(r for r in self._rows if r.key == key)
         left = self.mapToGlobal(QPoint(0, 0)).x()
         screen = QGuiApplication.screenAt(self.pos()) or QGuiApplication.primaryScreen()
-        x = left - flyout.width()
-        if screen is not None and x < screen.availableGeometry().left():
-            x = left + self.width()
+        x = left + self.width() - 2
+        if screen is not None and x + flyout.width() > screen.availableGeometry().right():
+            x = left - flyout.width() + 2
         self._flyout, self._flyout_key = flyout, key
         flyout._show_at(QPoint(x, row.mapToGlobal(QPoint(0, 0)).y()))
 

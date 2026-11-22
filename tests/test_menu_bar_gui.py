@@ -67,7 +67,8 @@ def test_every_command_is_in_the_menu_bar_once_per_place_and_every_listed_id_exi
     assert [i for i in ids if i not in registry] == []
     # Deck → Switch deck is the submenu of the decks; the rest is left to the palette and the right-click menus.
     assert {c.id for c in registry} - set(ids) == {"switch_deck", "compile:mode", "compile:slides", "compile:everything",
-                                                   "add_slide", "deck_tags", "slide:open_tab"}
+                                                   "add_slide", "deck_tags", "slide:open_tab", "empty_pdf", "remove_temp",
+                                                   "archive_unused", "update_previews", "sync_links"}
     assert [i for i in ids if ids.count(i) > 1] == []
 
 
@@ -86,8 +87,7 @@ def test_the_file_project_present_and_help_menus(qapp):
     assert names(filled_menu(ctx, "File")) == [
         "open_project", "new_deck", "import_presentation", "|", "save", "autosave", "|", "settings", "|", "exit"]
     assert names(filled_menu(ctx, "Project")) == [
-        "images", "library", "log", "|", "edit_bib", "edit_test_slides", "|", "housekeeping", "|", "#Cleanup",
-        "empty_pdf", "remove_temp", "archive_unused", "|", "#Updating", "update_previews", "sync_links"]
+        "images", "library", "log", "|", "edit_bib", "edit_test_slides", "|", "housekeeping"]
     assert names(filled_menu(ctx, "Present")) == ["present", "present_here"]
     assert names(filled_menu(ctx, "Help")) == [
         "open_manual", "shortcuts", "|", "version_history", "check_updates", "plugins", "project_compat", "|",
@@ -285,3 +285,27 @@ def test_changes_of_deck_view_and_language_are_in_the_debug_log(window, caplog):
     window.state.set_view(other)
     said = [r.getMessage() for r in caplog.records if r.name == "slidemage.ui"]
     assert any(s.startswith("language language=") for s in said) and f"view view={other}" in said
+
+
+def test_an_item_that_destroys_something_is_red_in_the_menu_bar_and_still_runs(qapp):
+    from PySide6.QtWidgets import QWidgetAction
+
+    from slidemage.ui.kit import kit_qss
+
+    ran = []
+    ctx = command_context(COURSE, decks=[COURSE])
+    ctx.commands._commands["archive_deck"] = replace(ctx.commands["archive_deck"], run=lambda _ctx: ran.append("archive"))
+    action = menu_actions(filled_menu(ctx, "Deck"))["archive_deck"]
+    assert isinstance(action, QWidgetAction) and action.text() == "Archive deck…"
+    label = action.defaultWidget()
+    assert label.objectName() == kit_qss.MENU_DANGER and label.text() == "Archive deck…"
+    action.trigger()                                                 # Enter on the highlighted item
+    assert ran == ["archive"]
+    label.clicked.emit()                                             # a click
+    assert ran == ["archive", "archive"]
+
+
+def test_the_review_mark_is_in_the_slide_menus_review_section(qapp):
+    slide = next(sections for title, sections in MENU_BAR if title == "&Slide")
+    review = next(entries for header, entries in slide if header == "Review")
+    assert review == ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")

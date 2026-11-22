@@ -9,3 +9,5 @@ NEW: The menus are shorter and grouped under headings, so the common actions are
 - The slide list's right-click menus have headings and fold Visibility and Move to section into sub-menus.
 - Right-clicking a tab offers Duplicate tab.
 - The preview menu is shorter; rendering a selection as a frame or element and showing a single reveal step were removed.
+- The first row of a slide's right-click menu has its own shade, sub-menus unfold when the mouse rests on them, "Remove from the deck" is red in the Slide menu too, and "Mark reviewed" only shows for a slide that still waits for its review.
+- "Housekeeping" is now "Maintenance tasks…" and the Project menu has just that one entry for its jobs; "AI setup…" is "AI settings…" at the end of the AI menu.

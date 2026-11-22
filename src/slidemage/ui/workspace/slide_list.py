@@ -892,13 +892,13 @@ class SlideList(QWidget):
         call = row.deck_call
         editable = call.editable
         menu = self._new_menu(280)
-        menu.add_header(f"{row.call.id} · {row.title}")
+        menu.add_title(f"{row.call.id} · {row.title}")
         add_commands(menu, self.app, ["slide:open", "slide:preview", "slide:open_tab", "slide:images"], "View")
         if not editable:
             menu.add_header(f"Read-only here: {call.readonly_reason}")
         menu.add_separator()
         menu.add_header("Review")
-        add_commands(menu, self.app, ["slide:reviewed", "slide:compare"])
+        add_commands(menu, self.app, ["slide:reviewed", "slide:compare", "slide:review_mark"])
         self._add_review_items(menu, [row])
         menu.add_separator()
         menu.add_submenu("submenu:visibility", "Visibility", lambda parent: self._visibility_flyout(parent, row))
@@ -906,7 +906,7 @@ class SlideList(QWidget):
         add_commands(menu, self.app, ["slide:before", "slide:after", "slide:section_before", "slide:section_after",
                                       "slide:duplicate", "slide:translate"], "Add")
         menu.add_separator()
-        self._add_move_items(menu, editable)
+        self._add_move_items(menu, editable, "Move slide to section")
         menu.add_separator()
         add_commands(menu, self.app, ["slide:remove"])
         return menu
@@ -934,30 +934,28 @@ class SlideList(QWidget):
     def _bulk_menu(self) -> PopoverMenu:
         rows = self.targets()
         menu = self._new_menu(260)
-        menu.add_header(f"{len(rows)} slides selected")
+        menu.add_title(f"{len(rows)} slides selected")
         add_commands(menu, self.app, [f"slide:visible:{view}" for view in VIEWS], "Visibility")
         menu.add_separator()
         menu.add_header("Review")
-        add_commands(menu, self.app, ["slide:reviewed"])
+        add_commands(menu, self.app, ["slide:reviewed", "slide:review_mark"])
         self._add_review_items(menu, rows)
         menu.add_separator()
         add_commands(menu, self.app, ["slide:update_versions", "compile:slides"])
-        self._add_move_items(menu, all(r.call.editable for r in rows))
+        self._add_move_items(menu, all(r.call.editable for r in rows), "Move slides to section")
         menu.add_separator()
         add_commands(menu, self.app, ["slide:clear", "slide:remove"])
         return menu
 
     def _add_review_items(self, menu: PopoverMenu, rows: list[SlideRow]) -> None:
-        """The deck's own "under review" mark (\\SMReview{...}): a watermark on the previews, not in the PDF."""
+        """The note of the deck's own "under review" mark (\\SMReview{...}, the mark itself is the command
+        slide:review_mark): a watermark on the previews, not in the PDF."""
         editable = all(r.deck_call.editable for r in rows)
-        marked = all(r.review for r in rows)
-        menu.add_item("review:toggle", "Clear review mark" if marked else "Mark for review in this deck",
-                      meta="\\SMReview", enabled=editable, icon="check" if marked else "")
         menu.add_item("review:note", "Review note…", enabled=editable)
 
-    def _add_move_items(self, menu: PopoverMenu, enabled: bool) -> None:
-        """"Move to section" as a flyout with a row per section."""
-        menu.add_submenu("submenu:move", "Move to section", lambda parent: self._move_flyout(parent, enabled),
+    def _add_move_items(self, menu: PopoverMenu, enabled: bool, title: str = "Move slide to section") -> None:
+        """"Move slide to section" as a flyout with a row per section."""
+        menu.add_submenu("submenu:move", title, lambda parent: self._move_flyout(parent, enabled),
                          enabled=enabled and bool(self._outline))
 
     def _move_flyout(self, parent: PopoverMenu, enabled: bool) -> PopoverMenu:

@@ -68,7 +68,7 @@ def test_the_command_is_a_deck_command_in_the_palette_and_needs_a_deck(window):
 def test_the_command_is_in_the_deck_menu_and_update_previews_in_the_project_menu(qapp):
     context = command_context(COURSE)
     assert menu_actions(filled_menu(context, "Deck"))["rerender_deck_previews"].isEnabled()
-    assert "update_previews" in menu_actions(filled_menu(context, "Project"))
+    assert "housekeeping" in menu_actions(filled_menu(context, "Project"))        # Render all previews now is in its sheet and the palette
 
 
 # -- the action ----------------------------------------------------------------------

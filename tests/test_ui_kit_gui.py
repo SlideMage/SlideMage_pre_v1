@@ -198,22 +198,55 @@ def test_submenu_row_shows_an_arrow_and_opens_the_flyout_instead_of_triggering(t
         menu.close()
 
 
-def test_flyout_is_left_of_the_menu_with_its_top_at_the_row(theme):
-    menu, _ = submenu_pair()
+def test_flyout_is_right_of_the_menu_with_its_top_at_the_row(theme):
+    menu, _ = submenu_pair(x=100)
     try:
         click_row(menu, "sub")
         flyout = menu._flyout
-        assert flyout.geometry().right() < menu.geometry().left()
+        assert flyout.geometry().left() >= menu.geometry().right() - 3
         assert flyout.y() == menu._rows[1].mapToGlobal(QPoint(0, 0)).y()
     finally:
         menu.close()
 
 
-def test_flyout_goes_right_when_the_screen_has_no_room_on_the_left(theme):
-    menu, _ = submenu_pair(x=100)           # 100 px from the left edge, the flyout is 280 wide
+def test_flyout_goes_left_when_the_screen_has_no_room_on_the_right(theme):
+    from PySide6.QtGui import QGuiApplication
+
+    edge = QGuiApplication.primaryScreen().availableGeometry().right()
+    menu, _ = submenu_pair(x=edge - 230)    # the flyout is 280 wide
     try:
         click_row(menu, "sub")
-        assert menu._flyout.x() >= menu.geometry().right()
+        assert menu._flyout.geometry().right() <= menu.geometry().left() + 3
+    finally:
+        menu.close()
+
+
+def test_hovering_a_submenu_row_opens_its_flyout_and_hovering_another_row_folds_it(theme):
+    menu, _ = submenu_pair(x=100)
+    try:
+        menu._on_row_hovered(menu._rows[1])
+        assert menu._flyout is None and menu._flyout_timer.isActive()      # it opens after a short rest
+        menu._on_flyout_timer()
+        flyout = menu._flyout
+        assert flyout is not None and flyout.isVisible()
+        menu._on_row_hovered(menu._rows[1])                                # the same row again: stays
+        assert not menu._flyout_timer.isActive() and flyout.isVisible()
+        menu._on_row_hovered(menu._rows[0])                                # another row: folds after a pause
+        assert menu._flyout_timer.isActive()
+        menu._on_flyout_timer()
+        assert menu._flyout is None and not flyout.isVisible() and menu.isVisible()
+    finally:
+        menu.close()
+
+
+def test_a_title_row_is_a_label_of_its_own_above_the_sections(theme):
+    menu = PopoverMenu()
+    menu.add_title("1 · abc")
+    menu.add_header("View")
+    menu.add_item("a", "A")
+    menu.popup_at(QPoint(100, 100))
+    try:
+        assert [l.text() for l in menu.findChildren(QLabel, kit_qss.MENU_TITLE)] == ["1 · abc"]
     finally:
         menu.close()
 
@@ -232,7 +265,7 @@ def test_one_flyout_at_a_time_and_the_same_row_again_closes_it(theme):
         assert not first.isVisible() and menu._flyout.isVisible() and menu._flyout is not first
         second = menu._flyout
         click_row(menu, "two")
-        assert not second.isVisible() and menu.isVisible() and seen == []
+        assert not second.isVisible() and menu.isVisible() and seen == []        # the press closes the open flyout
         click_row(menu, "two")
         assert menu._flyout.isVisible()
     finally:

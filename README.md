@@ -815,7 +815,7 @@ shows them all on.
   first, to sort/glob-match by slide before institution), refreshed as
   a side effect of any compile that touches that slide, for one deck via
   **Deck settings → General → Maintenance → Rerender all**, or for the whole project via
-  SlideMage's "Update slide previews" (Project → *Housekeeping…*). A best-effort cache for
+  SlideMage's "Update slide previews" (Project → *Maintenance tasks…*). A best-effort cache for
   SlideMage's own Preview view and slide-list thumbnails, not a
   guaranteed-fresh one. Never synced with the project; an older `.previews/` is moved there when the project opens.
 - `.previews/render-results/` — verified per-view/group preview artifacts, dependency
@@ -1749,7 +1749,7 @@ also one made from another translation. In SlideMage:
   slide into a language its group lacks, right after it in the open deck, and writes both header comments. If an AI
   route is set up, a model translates the body from one project language into another (a starting point: a model
   does not know LaTeX, so review it).
-- **Reestablish broken translation links** (Project → *Housekeeping…*) rewrites every header comment from the
+- **Reestablish broken translation links** (Project → *Maintenance tasks…*) rewrites every header comment from the
   files on disk, turns a chain of translations into a group around one original, and reports links that point at each
   other.
 
@@ -3516,7 +3516,7 @@ unsaved (or even a saved but never recompiled) edit. **Render ▾ → Render the
 always compiles your current text directly and is unaffected by any of this.
 
 To refresh every slide's preview in one pass (e.g. after a preamble/theme
-change), choose **Update slide previews** (Project → *Housekeeping…*) and confirm — no
+change), choose **Update slide previews** (Project → *Maintenance tasks…*) and confirm — no
 institution to pick any more: it scans every deck (active and archived)
 for which slides it actually uses under which template, compiles one
 throwaway deck per template containing exactly that template's own

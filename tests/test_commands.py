@@ -88,7 +88,7 @@ def test_every_action_of_the_former_menu_bar_and_deck_row_is_in_the_registry():
 
 
 PALETTE_ONLY = {"switch_deck", "compile:mode", "compile:slides", "compile:everything", "add_slide", "deck_tags",
-                "slide:open_tab"}
+                "slide:open_tab", "empty_pdf", "remove_temp", "archive_unused", "update_previews", "sync_links"}
 
 
 def test_every_command_a_menu_lists_exists_and_every_command_is_in_a_menu_or_the_palette(qapp):

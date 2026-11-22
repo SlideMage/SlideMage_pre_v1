@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 from typing import NamedTuple, Optional
 
+from PySide6.QtCore import Signal
 from PySide6.QtGui import QAction, QActionGroup
 from PySide6.QtWidgets import QLabel, QMenu, QMenuBar, QWidget, QWidgetAction
 
@@ -23,7 +24,7 @@ from ...deck_scan import Deck
 from ...transcript import STUDENT_VERSIONS
 from ..commands import Context
 from ..kit import kit_qss as q
-from ..kit.widgets import PopoverMenu
+from ..kit.widgets import PopoverMenu, set_property
 
 VIEW_LABELS = {
     "instructor": "Instructor",
@@ -170,8 +171,7 @@ MENU_BAR = (
                ("SlideMage layout", ("column:left", "column:right", Submenu("Side panel", ("panel:*",)))),
                ("Tabs", ("tab:*",)))),
     ("&Project", (("", ("images", "library", "log")), ("", ("edit_bib", "edit_test_slides")),
-                  ("", ("housekeeping",)), ("Cleanup", ("empty_pdf", "remove_temp", "archive_unused")),
-                  ("Updating", ("update_previews", "sync_links")))),
+                  ("", ("housekeeping",)))),
     ("&Deck", (("Open", (Item("open_pdf", "Latest PDF"), "deck_source")),
                ("Switch decks", (DECKS, "archived_decks")),
                ("Deck operations", ("update_deck_versions", "duplicate_deck",
@@ -183,7 +183,7 @@ MENU_BAR = (
                 ("Add", ("slide:before", "slide:after", "slide:section_before", "slide:section_after",
                          "slide:duplicate", "slide:translate")),
                 ("Visibility", ("slide:visible:*", "slide:update_versions")),
-                ("Review", ("slide:reviewed", "slides:unreviewed", "slide:compare")),
+                ("Review", ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")),
                 ("", ("slide:readability",)),
                 ("", (Submenu("Section", ("section:*",)),)),
                 ("", ("slide:remove",)))),
@@ -192,8 +192,9 @@ MENU_BAR = (
                 ("Accessible transcript", TRANSCRIPTS),
                 ("Render", ("render_buffer", "preview:all-buffer", "preview:all-saved", "preview:force")),
                 ("", ("stop", "build_options")))),
-    ("&AI", (("", ("ai:local", "ai:cloud", "ai:setup")),
-             ("", (Submenu("This slide", ("slide:readable", "task:slide:*")), Submenu("This deck", ("task:deck:*",)))))),
+    ("&AI", (("", ("ai:local", "ai:cloud")),
+             ("", (Submenu("This slide", ("slide:readable", "task:slide:*")), Submenu("This deck", ("task:deck:*",)))),
+             ("", ("ai:setup",)))),
     ("&Help", (("", ("open_manual", "shortcuts")),
                ("", ("version_history", "check_updates", "plugins", "project_compat")),
                ("", (Submenu("Debug", ("debug_log", "debug_report", "open_logs")),)))),
@@ -294,10 +295,65 @@ def _add_header(menu: QMenu, text: str) -> None:
     menu.addAction(header)
 
 
+class _DangerItem(QLabel):
+    """A menu-bar item in the error color. A QMenu item cannot be colored by itself (the style sheet draws every
+    item alike), so these are widgets that look like items: the hover wash, a click runs the action and closes the
+    menus; the arrow keys and Enter reach the action itself."""
+
+    clicked = Signal()
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.setObjectName(q.MENU_DANGER)
+        self.setMouseTracking(True)
+
+    def _hot(self, on: bool) -> None:
+        set_property(self, "hot", on and self.isEnabled())
+
+    def enterEvent(self, event) -> None:
+        self._hot(True)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._hot(False)
+        super().leaveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self.isEnabled() and self.rect().contains(event.position().toPoint()):
+            self.clicked.emit()
+        super().mouseReleaseEvent(event)
+
+
+def _add_danger_command(menu: QMenu, ctx: Context, command, title: str) -> QAction:
+    item = _DangerItem(title)
+    action = QWidgetAction(menu)
+    action.setDefaultWidget(item)
+    action.setText(title)
+    action.setObjectName(command.id)
+    enabled = command.enabled(ctx)
+    action.setEnabled(enabled)
+    item.setEnabled(enabled)
+    run = lambda _checked=False, cid=command.id: ctx.commands.run(cid, ctx)    # noqa: E731
+
+    def clicked() -> None:
+        top = menu
+        while isinstance(top.parent(), QMenu):
+            top = top.parent()
+        top.close()
+        run()
+
+    item.clicked.connect(clicked)
+    action.triggered.connect(run)           # Enter on the highlighted action
+    menu.addAction(action)
+    return action
+
+
 def _add_command(menu: QMenu, ctx: Context, command, title: Optional[str] = None) -> QAction:
     """A command as an item: its title, its key after a tab (shown only; the window binds the shortcuts, a second
     binding on the action would make the key ambiguous), enabled and, for a radio item, checked as now."""
     title = (title if title is not None else command.title(ctx)).replace("&", "&&")
+    if command.tone == "danger" and not command.key_text():
+        return _add_danger_command(menu, ctx, command, title.replace("&&", "&"))
     key = command.key_text()
     action = menu.addAction(f"{title}\t{key}" if key else title)
     action.setObjectName(command.id)

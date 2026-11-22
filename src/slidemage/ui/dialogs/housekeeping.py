@@ -76,7 +76,7 @@ class HousekeepingSheet(ModalSheet):
     def __init__(self, app, jobs: HousekeepingJobs, page: int = LIST_PAGE) -> None:
         """`app` is the window; `jobs` are the actions it runs for the list. `page` is the one to open on
         (ARCHIVE_PAGE for the archive review)."""
-        super().__init__("Housekeeping", app, width=640)
+        super().__init__("Maintenance tasks", app, width=640)
         self.app = app
         self.jobs = jobs
         self.update_previews = False
@@ -208,7 +208,7 @@ class HousekeepingSheet(ModalSheet):
     def _show_page(self, page: int) -> None:
         self.pages.setCurrentIndex(page)
         archive = page == ARCHIVE_PAGE
-        self.set_title("Archive unused content" if archive else "Housekeeping")
+        self.set_title("Archive unused content" if archive else "Maintenance tasks")
         self.close_button.setVisible(not archive)
         self.back_button.setVisible(archive)
         self.archive_button.setVisible(archive)

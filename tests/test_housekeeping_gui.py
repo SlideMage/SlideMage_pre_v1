@@ -199,7 +199,7 @@ def test_archive_review_lists_the_files_and_moves_the_ticked_ones(folders, qapp,
     next(b for b in sheet.findChildren(QPushButton) if b.text() == "Select none").click()
     assert not sheet.archive_button.isEnabled() and sheet.archive_button.text() == "Archive 0 files"
     sheet.back_button.click()
-    assert sheet.pages.currentIndex() == sheet_module.LIST_PAGE and sheet.windowTitle() == "Housekeeping"
+    assert sheet.pages.currentIndex() == sheet_module.LIST_PAGE and sheet.windowTitle() == "Maintenance tasks"
     sheet.archive.button.click()
     slide_item = next(sheet.files.item(i) for i in range(2) if sheet.files.item(i).text().startswith("slide"))
     slide_item.setCheckState(Qt.CheckState.Unchecked)

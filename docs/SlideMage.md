@@ -610,7 +610,7 @@ What matters when touching *this code*:
   bare ID no longer resolves to a `-current.tex` file, same as
   `alt_images.SyncReport.missing`. Wired in three places: automatically
   after a rename, automatically after the Add slide sheet's "Translate"
-  flow, and as **Project → Housekeeping… → Reestablish broken translation
+  flow, and as **Project → Maintenance tasks… → Reestablish broken translation
   links** (a plain toolbar button until 2026-08-25) for running by hand
   any time.
 - [`translation_prompts.py`](../src/slidemage/translation_prompts.py) -- per-(model, source

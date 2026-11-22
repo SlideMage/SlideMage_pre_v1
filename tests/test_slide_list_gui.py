@@ -642,7 +642,7 @@ def test_the_slide_menu_offers_every_way_to_call_a_slide(make_list, monkeypatch,
     focus(slide_list, "aaa")
     menu = slide_list._slide_menu()
     expected = [
-        "slide:open", "slide:preview", "slide:open_tab", "slide:images", "slide:reviewed", "review:toggle",
+        "slide:open", "slide:preview", "slide:open_tab", "slide:images", "slide:review_mark",
         "review:note", "submenu:visibility", "slide:before", "slide:after", "slide:section_before",
         "slide:section_after", "slide:duplicate", "submenu:move", "slide:remove"]
     if with_route:
@@ -709,7 +709,7 @@ def test_the_bulk_menu_moves_slides_into_a_section(make_list):
     menu = slide_list._bulk_menu()
     assert keys_of(menu) == [
         "slide:visible:instructor", "slide:visible:during-course", "slide:visible:after-course",
-        "slide:reviewed", "review:toggle", "review:note", "slide:update_versions", "compile:slides", "submenu:move",
+        "slide:review_mark", "review:note", "slide:update_versions", "compile:slides", "submenu:move",
         "slide:clear", "slide:remove"]
     assert keys_of(flyout(menu, "submenu:move")) == ["move:0", "move:1", "move:2", "move:3"]
     assert _entry(menu, "compile:slides")[2] == "Compile PDF of selected slides"
@@ -1239,25 +1239,25 @@ def test_the_placeholder_offers_open_in_each_deck_that_uses_the_slide(make_list)
 def test_a_slide_is_marked_for_review_in_its_deck_from_the_menu(make_list, monkeypatch):
     slide_list, window, path = make_list("\\slide{aaa-EN-One}\n\\omitslide{bbb-EN-Two}\n\\slide{ccc-EN-Three}\n")
     focus(slide_list, "aaa")
-    assert _entry(slide_list._slide_menu(), "review:toggle")[2] == "Mark for review in this deck"
-    slide_list._on_menu_chosen("review:toggle")
+    assert _entry(slide_list._slide_menu(), "slide:review_mark")[2] == "Mark for review in this deck"
+    slide_list._on_menu_chosen("slide:review_mark")
     assert read(path).splitlines()[2] == "\\SMReview{\\slide{aaa-EN-One}}"
     row = slide_list.tree.data_of(item_of(slide_list, "aaa"))
     assert row.review and "review" in meta_text(row, "EN") and window.edits[-1].startswith("Marked aaa-EN-One for review")
     slide_list.tree.grab()                              # the thumbnail's watermark paints
     focus(slide_list, "aaa")
-    assert _entry(slide_list._slide_menu(), "review:toggle")[2] == "Clear review mark"
+    assert _entry(slide_list._slide_menu(), "slide:review_mark")[2] == "Clear review mark"
 
     monkeypatch.setattr(slide_list_module.QInputDialog, "getText", lambda *a, **k: ("ask Anna", True))
     select(slide_list, "aaa", "bbb")
-    assert _entry(slide_list._bulk_menu(), "review:toggle")[2] == "Mark for review in this deck"   # not all are marked
+    assert _entry(slide_list._bulk_menu(), "slide:review_mark")[2] == "Mark for review in this deck"   # not all are marked
     slide_list._on_menu_chosen("review:note")
     assert read(path).splitlines()[2:4] == ["\\SMReview[ask Anna]{\\slide{aaa-EN-One}}",
                                             "\\SMReview[ask Anna]{\\omitslide{bbb-EN-Two}}"]
     assert slide_list.tree.data_of(item_of(slide_list, "bbb")).review_note == "ask Anna"
 
     select(slide_list, "aaa", "bbb")
-    slide_list._on_menu_chosen("review:toggle")
+    slide_list._on_menu_chosen("slide:review_mark")
     assert "SMReview" not in read(path)
     monkeypatch.setattr(slide_list_module.QInputDialog, "getText", lambda *a, **k: ("50% sure", True))
     focus(slide_list, "ccc")
