@@ -906,7 +906,10 @@
 % logo and redraws it (\SMFrametitleHookCode), \chapterlogo and the template without the inline
 % logo (SMNoInlineLogo) are the theme's (beamerthemeSlideMage.sty). The logo width, which the
 % hook uses to size the white patch, is measured here from the template's logo path and height.
-\settowidth{\SMLogoWidth}{\includegraphics[height=\SMLogoHeight]{\SMInstituteLogoPath}}
+% No logo (\SMInstituteLogoPath empty): no width.
+\makeatletter
+\SM@iflogo{\settowidth{\SMLogoWidth}{\includegraphics[height=\SMLogoHeight]{\SMInstituteLogoPath}}}{\setlength{\SMLogoWidth}{0pt}}
+\makeatother
 
 
 
@@ -2591,6 +2594,7 @@
 
 \newif\ifSMNavigationBar % \SMNavigationBar, see "Navigation for readers" at the end
 \setbeamertemplate{frame footer}{%
+	\SMFooterTextFont% the catalog's font switch for the whole line (empty by default)
 	\csname SM@footertextdrop\endcsname%
 	\vspace*{\SMFooterTextDrop}%
 	\ifSMHideFooterText
@@ -4969,6 +4973,7 @@
 	% only equals the real compiled frame number when every \slide{}-family
 	% call -- including this one -- consumes exactly one framenumber step).
 	\SMOpenFrame{[plain,t]}%
+	\SMBackgroundKind{title}% its background is the title kind's (\SMSetBackground)
 	% This frame has no footer to carry the usual "(slide id: ...)" marker
 	% -- see \SMInvisibleSlideIDStamp's own comment above for why that
 	% breaks SlideMage's compile-time preview snapshot, and what this
@@ -5110,6 +5115,7 @@
 	% (same reasoning, same 2026-08-11 change: this frame has no footer
 	% either, so nothing here changes visibly, only later slides' numbers).
 	\SMOpenFrame{[plain,t]}%
+	\SMBackgroundKind{none}% the picture covers the page: no background picture, no border
 	% This frame has no footer either -- same \SMInvisibleSlideIDStamp
 	% need as \titleframe above, see its own comment for why.
 	\SMInvisibleSlideIDStamp%
@@ -5488,6 +5494,7 @@
 		\global\SMSideFootnoteRightInset=\the\SMSideFootnoteRightInset\relax
 		\global\SMSideFootnoteHsize=\the\SMSideFootnoteHsize\relax}%
 	\begin{standardframe}[#1]{#2}%
+	\SMBackgroundKind{section}% its background is the section kind's (\SMSetBackground)
 	\vspace*{\SMSectionframeContentDrop}%
 	\large
 }{%
@@ -5633,6 +5640,7 @@
 \makeatletter
 \newcommand{\quoteframe}[2]{%
 	\SMOpenFrame{[t]}%
+	\SMBackgroundKind{none}% its block covers the page: no background picture, no border
 	% Disable hyphenation for the quote text (2026-07-26, direct
 	% instruction: "do not allow words to be broken across lines" --
 	% confirmed directly first, e.g. on `n3q`'s own long quote,
@@ -5809,8 +5817,12 @@
 \makeatletter\SM@rolecolour{highlight_fill}{SMHighlightColor}{c_primary_gray}\makeatother
 \newenvironment{highlightframe}[2][t]{%
 	\begingroup
-	\setbeamercolor{frametitle}{bg=SMHighlightColor, fg=\SMHighlightTitleTextColor}% the catalog's role (v10.18.0)
-	\global\def\SMFooterBoxColor{SMHighlightColor}%
+	% The plain title style has no bar to color: the title text takes the highlight color instead,
+	% and a footer box that is not drawn (none) stays undrawn.
+	\csname SM@ifplaintitle\endcsname
+		{\setbeamercolor{frametitle}{bg=, fg=SMHighlightColor}}%
+		{\setbeamercolor{frametitle}{bg=SMHighlightColor, fg=\SMHighlightTitleTextColor}}% the catalog's role (v10.18.0)
+	\ifdefstring{\SMFooterBoxColorDefault}{none}{}{\global\def\SMFooterBoxColor{SMHighlightColor}}%
 	\begin{standardframe}[#1]{#2}%
 }{%
 	\end{standardframe}%

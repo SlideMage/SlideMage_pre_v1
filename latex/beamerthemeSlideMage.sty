@@ -309,6 +309,10 @@
   \seq_clear:N \l__SM_frame_end_seq
 }{}{}
 
+% [titlealign=left|center]: this frame's title alignment (the catalog's \SMFrametitleAlign is the
+% default). Local to the frame, as beamer processes the options inside the frame's group.
+\define@key{beamerframe}{titlealign}{ \def\SMFrametitleAlign{#1} }
+
 % [c]: centre the frame vertically (also with automatic breaks).
 \define@key{beamerframe}{c}[true]{
   \beamer@frametopskip=0pt~plus~1fill\relax
@@ -347,6 +351,7 @@
 }
 \newenvironment{SMStandoutFrame}{
   \usebeamertemplate{standout}
+  \SMBackgroundKind{none} % its fill covers the page: no background picture, no border
 }{}
 \__SM_add_frame_key:nn { standout } { SMStandoutFrame }
 
@@ -374,19 +379,111 @@
       }
       { \msg_error:nnnn { SlideMage } { unknown-choice } {#1} { SMWatermarkDefault } }
   }
+% ---- Background layers ------------------------------------------------------------------------
+% Every frame's background is SMLayers: the picture \SMSetBackground gives the frame's kind, the page
+% border (\SMPageBorder) and, when on for the frame, the watermark, in this order. Kinds: content
+% (reset before every frame), title (\titleframe), section (sectionframe), none ([standout],
+% \quoteframe); a frame type sets its kind with \SMBackgroundKind{<kind>} in its body. With no
+% picture, no border and no watermark it draws nothing, as SMEmpty did.
+\bool_new:N \l__SM_watermark_bool
+\tl_new:N \g__SM_bg_kind_tl
+\tl_gset:Nn \g__SM_bg_kind_tl { content }
+\prop_new:N \g__SM_bg_prop
+\clist_new:N \l__SM_bg_kinds_clist
+\NewDocumentCommand \SMSetBackground { m +m } { \prop_gput:Nnn \g__SM_bg_prop {#1} {#2} }
+\NewDocumentCommand \SMBackgroundKind { m } { \tl_gset:Nn \g__SM_bg_kind_tl {#1} }
+% \SM@ifbgkindin{<comma list>}{<true>}{<false>}: is the frame's kind in the list?
+\cs_new_protected:Npn \SM@ifbgkindin #1 #2 #3
+  {
+    \clist_set:No \l__SM_bg_kinds_clist {#1}
+    \clist_if_in:NVTF \l__SM_bg_kinds_clist \g__SM_bg_kind_tl {#2} {#3}
+  }
+\cs_new_protected:Npn \__SM_bg_picture:
+  {
+    \exp_args:NNV \prop_get:NnNT \g__SM_bg_prop \g__SM_bg_kind_tl \l_tmpa_tl
+      {
+        \SMArtifactBegin { /Type~/Background }
+        \tl_use:N \l_tmpa_tl
+        \SMArtifactEnd
+      }
+  }
+\defbeamertemplate{background}{SMLayers}
+  {
+    \__SM_bg_picture:
+    \SM@pageborder
+    \bool_if:NT \l__SM_watermark_bool
+      {
+        \group_begin:
+        \setbeamertemplate{background}[\g__SM_watermark_tl]
+        \usebeamertemplate*{background}
+        \group_end:
+      }
+  }
 \BeforeBeginEnvironment{frame}{
-  \bool_if:NTF \g__SM_watermark_default_bool
-    { \setbeamertemplate{background}[\g__SM_watermark_tl] }
-    { \setbeamertemplate{background}[SMEmpty] }
+  \bool_set_eq:NN \l__SM_watermark_bool \g__SM_watermark_default_bool
+  \tl_gset:Nn \g__SM_bg_kind_tl { content }
+  \setbeamertemplate{background}[SMLayers]
 }
 \newenvironment{SMWatermarkFrame}{
-  \setbeamertemplate{background}[\g__SM_watermark_tl]
+  \bool_set_true:N \l__SM_watermark_bool
 }{}
 \__SM_add_frame_key:nn { watermark } { SMWatermarkFrame }
 \newenvironment{SMNoWatermarkFrame}{
-  \setbeamertemplate{background}[SMEmpty]
+  \bool_set_false:N \l__SM_watermark_bool
 }{}
 \__SM_add_frame_key:nn { nowatermark } { SMNoWatermarkFrame }
+
+\ExplSyntaxOff
+% The page border (catalog: \SMPageBorder and its lengths). Its bottom edge is the footer box's top.
+\newcommand{\SM@pageborder}{%
+	\ifdefstring{\SMPageBorder}{on}{%
+		\SM@ifbgkindin{\SMPageBorderKinds}{%
+			\SMArtifactBegin{/Type /Background}%
+			\begin{tikzpicture}[remember picture, overlay]
+				\draw[line width=\SMPageBorderWidth, draw=\SMPageBorderColor]
+					([shift={(\SMPageBorderInsetLeft,-\SMPageBorderInsetTop)}]current page.north west)
+					rectangle
+					([shift={(-\SMPageBorderInsetRight,\SMFooterBoxHeight)}]current page.south east);
+			\end{tikzpicture}%
+			\SMArtifactEnd
+		}{}%
+	}{}}
+% \SMBackgroundPicture[height=<length>, at=<coordinate>, xshift=<length>, yshift=<length>,
+% opacity=<0..1>]{<file>}: the picture centred on the coordinate, clipped to the page. Each file
+% and height is set into a box once and that box is used on every page, so the PDF holds one
+% copy of the image. Through \SMOrigIncludegraphics (the base's copy of graphicx's command,
+% from \begin{document} on) when there is one: a background is not one of the slide's images,
+% so it gets no alt-text entry and no source line.
+\pgfkeys{/SM/bgpic/.is family, /SM/bgpic,
+	height/.store in=\SM@bgpic@height, at/.store in=\SM@bgpic@at,
+	xshift/.store in=\SM@bgpic@xshift, yshift/.store in=\SM@bgpic@yshift,
+	opacity/.store in=\SM@bgpic@opacity}
+\newcommand{\SM@bgpicbox}[2]{%
+	\edef\SM@bgpic@key{SM@bgpic@\detokenize{#1}@\the\dimexpr#2\relax}%
+	\ifcsname\SM@bgpic@key\endcsname\else
+		\expandafter\newsavebox\csname\SM@bgpic@key\endcsname
+		\global\setbox\csname\SM@bgpic@key\endcsname=\hbox{%
+			\ifdefined\SMOrigIncludegraphics
+				\expandafter\SMOrigIncludegraphics
+			\else
+				\expandafter\includegraphics
+			\fi[height=#2]{#1}}%
+	\fi
+	\expandafter\let\expandafter\SM@bgpic@thebox\csname\SM@bgpic@key\endcsname}
+\newcommand{\SM@bgpicnode}[1]{%
+	\node[inner sep=0pt, outer sep=0pt, opacity=\SM@bgpic@opacity,
+	      xshift=\SM@bgpic@xshift, yshift=\SM@bgpic@yshift] at (#1) {\usebox{\SM@bgpic@thebox}};}
+\NewDocumentCommand{\SMBackgroundPicture}{O{} m}{%
+	\begingroup
+	\pgfkeys{/SM/bgpic, height=\paperheight, at=current page.center, xshift=0pt, yshift=0pt,
+		opacity=1, #1}%
+	\SM@bgpicbox{#2}{\SM@bgpic@height}%
+	\begin{tikzpicture}[remember picture, overlay]
+		\clip (current page.south west) rectangle (current page.north east);
+		\expandafter\SM@bgpicnode\expandafter{\SM@bgpic@at}
+	\end{tikzpicture}%
+	\endgroup}
+\ExplSyntaxOn
 
 % ---- Text -----------------------------------------------------------------
 \setlength{\parskip}{\SMParskip}
@@ -1169,6 +1266,9 @@ fg=normal~text.fg
 	% The footnotes' font. The bibliography fonts are set again inside the footnote
 	% template (\SMFootnoteBibFonts).
 	\setbeamerfont{footnote}{size=\SMFootnoteSize}
+	% The plain title style: the title box has no fill (after \SMApplyColorRoles, which the base
+	% calls first, set it). \SMTitleBoxColor keeps its other uses ([standout], \titleframe).
+	\SM@ifplaintitle { \setbeamercolor{frametitle}{bg=} } { }
 }
 
 % ---- Frame title ----------------------------------------------------------
@@ -1188,9 +1288,11 @@ fg=normal~text.fg
 % The text between title and subtitle (\SMFrameSubtitleSep) and the space below the subtitle
 % (\SMFrameSubtitleStrutEnd) are hooks of the catalog.
 
-% Title and subtitle on one line, the logo at the right end.
+% Title and subtitle on one line, the logo at the right end. Centred (\SMFrametitleAlign, the frame
+% key titlealign): \SM@frametitlecentred, below, with the same box and struts.
 \defbeamertemplate{frametitle}{SMSubsameline}{
   \nointerlineskip
+  \SM@iftitlecenter{\SM@frametitlecentred}{
   \begin{beamercolorbox}[
     wd=\paperwidth,
     sep=0pt,
@@ -1214,10 +1316,50 @@ fg=normal~text.fg
   }
   \SM@frametitlestrut@end
   \end{beamercolorbox}
+  }
 }
 \setbeamertemplate{frametitle}[SMSubsameline]
 
 \ExplSyntaxOff
+
+% ---- Frame title: style and alignment (catalog: \SMFrametitleStyle, \SMFrametitleAlign) --------
+% \SMInstituteLogoPath empty means no logo (\SM@iflogo). The template's \renewcommand makes a \long
+% macro, which \ifx against \@empty would never match, hence etoolbox's \ifdefempty.
+\newcommand{\SM@iflogo}[2]{\ifdefempty{\SMInstituteLogoPath}{#2}{#1}}
+\newcommand{\SM@ifplaintitle}[2]{\ifdefstring{\SMFrametitleStyle}{plain}{#1}{#2}}
+\newcommand{\SM@iftitlecenter}[2]{\ifdefstring{\SMFrametitleAlign}{center}{#1}{#2}}
+% A centred title keeps the same distance from both page edges: the larger of the left padding
+% and the logo's column (the logo, its padding on both sides; only the right padding without a logo).
+\newlength{\SM@titleside}
+\newcommand{\SM@settitleside}{%
+	\setlength{\SM@titleside}{\SMFrametitleRightPadding}%
+	\SM@iflogo{\addtolength{\SM@titleside}{\dimexpr\SMLogoWidth+\SMFrametitleRightPadding\relax}}{}%
+	\ifdim\SMFrametitleLeftPadding>\SM@titleside\setlength{\SM@titleside}{\SMFrametitleLeftPadding}\fi}
+% The centred title: the box and struts of SMSubsameline; the logo cannot follow the last line
+% (\hfill would undo the centring), so it is an overlay node at the right end of the first line,
+% where the inline logo of a one-line title sits: its bottom on \SMTitleBarBottomAlign (which is
+% derived from exactly that position), \SMFrametitleRightPadding from the page's right edge. It
+% keeps the name SMLogoAnchor, so the frame title hook paints its patch and redraws it as always.
+\newcommand{\SM@frametitlelogonode}{%
+	\begin{tikzpicture}[remember picture, overlay]%
+		\node[anchor=south east, inner sep=0pt, outer sep=0pt, minimum height=\SMLogoHeight](SMLogoAnchor)
+			at ($(current page.north east)+(-\SMFrametitleRightPadding,-\SMTitleBarBottomAlign)$)
+			{\SM@iflogo{\includegraphics[height=\SMLogoHeight]{\SMInstituteLogoPath}}{}};%
+	\end{tikzpicture}}
+\newcommand{\SM@frametitlecentred}{%
+	\SM@settitleside
+	\begin{beamercolorbox}[wd=\paperwidth, sep=0pt,
+	                        leftskip=\dimexpr\SM@titleside\relax plus 1fil, rightskip=\dimexpr\SM@titleside\relax plus 1fil]{frametitle}
+		\parfillskip=0pt\relax
+		\SM@frametitlestrut@start
+		\SM@frametitlelogonode
+		\insertframetitle
+		\ifx\insertframesubtitle\@empty\else
+			{\usebeamerfont{framesubtitle}\usebeamercolor[fg]{framesubtitle}\SMFrameSubtitleSep \insertframesubtitle}%
+			\vspace*{\SMFrameSubtitleStrutEnd}%
+		\fi
+		\SM@frametitlestrut@end
+	\end{beamercolorbox}}
 % Set logo
 % \SMInstituteLogoPath (a plain \newcommand storing an image path,
 % same idiom as \SMChapterLogoPath below) and \SMLogoHeight (a
@@ -1241,10 +1383,12 @@ fg=normal~text.fg
 % behaves as normal inline content) records this logo's exact page position
 % under the name "SMLogoAnchor", so it can be redrawn on top of a white
 % patch further down (see the "yellow box shorter than the page" block below).
+% Without a logo (\SMInstituteLogoPath empty) the node is an empty strut of the logo's height, so
+% everything placed by it keeps its place.
 \newcommand{\SMInstituteLogo}[1][\SMLogoHeight]{%
 	\tikz[remember picture, baseline=(SMLogoAnchor.base)]{%
 		\node[inner sep=0pt, outer sep=0pt](SMLogoAnchor){%
-			\includegraphics[height=#1]{\SMInstituteLogoPath}%
+			\SM@iflogo{\includegraphics[height=#1]{\SMInstituteLogoPath}}{\rule{0pt}{#1}}%
 		};%
 	}%
 }
@@ -1268,7 +1412,8 @@ fg=normal~text.fg
 % invisible in-flow instance, covered by a white patch and never seen or
 % clicked as "the logo" by a reader) or to \SMLogoWidth's own
 % measurement just above (a \settowidth box, never actually shown).
-\newcommand{\SMInstituteLogoGraphic}{%
+\newcommand{\SMInstituteLogoGraphic}{\SM@iflogo{\SM@instituteLogoGraphic}{}}
+\newcommand{\SM@instituteLogoGraphic}{%
 	\ifdefined\SMAppendixTocOverride
 		\hyperlink{SMAppendixAgenda}{\includegraphics[height=\SMLogoHeight]{\SMInstituteLogoPath}}%
 	\else
@@ -1326,6 +1471,35 @@ fg=normal~text.fg
 \newcommand{\SMFrametitleHookCode}{%
 	\SMAgendaFrametitleHook% records the frame title for \SMChapterAgenda
 	\tikz[remember picture, overlay]\node(SMTitleBottom){};%
+	\SM@ifplaintitle{\SM@frametitlehook@plain}{\SM@frametitlehook@bar}}
+% The plain title style (\SMFrametitleStyle{plain}): no patches, so whatever lies behind the
+% title (a background picture, the border) stays visible. The inline logo is visible as it is;
+% only a logo at the fixed place (\SMFrametitleLogoFixed) and a chapter logo are drawn here,
+% where the bar style draws them.
+\newcommand{\SM@frametitlehook@plain}{%
+	\begin{tikzpicture}[remember picture, overlay]
+		\ifx\SMFrametitleLogoFixed\empty\else
+			\node[anchor=north east, inner xsep=\SMFrametitleRightPadding,
+			      inner ysep=\dimexpr\SMTitleBarBottomAlign-\SMLogoHeight\relax,
+			      outer sep=0pt] at (current page.north east) {\SMInstituteLogoGraphic};
+		\fi
+		\ifx\SMChapterLogoPath\empty\else
+			\settowidth{\SMChapterLogoWidth}{\includegraphics[height=\SMLogoHeight]{\SMChapterLogoPath}}%
+			\ifx\SMFrametitleLogoFixed\empty
+				\node[anchor=east, inner sep=0pt, outer sep=0pt]
+					at ($(SMLogoAnchor.west)+(-\SMFrametitleRightPadding,0)$)
+					{\includegraphics[height=\SMLogoHeight]{\SMChapterLogoPath}};
+			\else
+				\node[anchor=north east, inner xsep=\SMFrametitleRightPadding,
+				      inner ysep=\dimexpr\SMTitleBarBottomAlign+\SMFrametitleRightPadding\relax,
+				      outer sep=0pt] at (current page.north east)
+					{\includegraphics[width=\SMLogoWidth]{\SMChapterLogoPath}};
+			\fi
+		\fi
+	\end{tikzpicture}%
+}
+% The bar style: the patches of the canvas color behind the logo and under it, the logo redrawn.
+\newcommand{\SM@frametitlehook@bar}{%
 	\begin{tikzpicture}[remember picture, overlay]
 		\path let \p1=(current page.north east), \p2=(SMTitleBottom) in
 			node[fill=SMCanvasColor, anchor=north east, inner sep=0pt, outer sep=0pt, name=SMMainPatch,
@@ -1574,11 +1748,20 @@ fg=normal~text.fg
 % stretched to exactly fill the available width, which reads as oddly wide,
 % uneven word-gaps on a short title (most noticeable exactly when a title is
 % long enough to wrap, i.e. always, for this template).
+% Centred (\SMFrametitleAlign): the same distance from both edges (\SM@settitleside), every line
+% centred.
+\newskip\SM@nilleftskip
+\newskip\SM@nilrightskip
 \defbeamertemplate{frametitle}{SMNoInlineLogo}{%
 	\nointerlineskip
+	\SM@iftitlecenter
+		{\SM@settitleside\SM@nilleftskip=\dimexpr\SM@titleside\relax plus 1fil\relax\SM@nilrightskip=\SM@nilleftskip}
+		{\SM@nilleftskip=\SMFrametitleLeftPadding\relax
+		 \SM@nilrightskip=\dimexpr\SMLogoWidth+2\SMFrametitleRightPadding\relax plus 1fil\relax}%
 	\begin{beamercolorbox}[wd=\paperwidth, sep=0pt,
-	                        leftskip=\SMFrametitleLeftPadding,
-	                        rightskip=\dimexpr\SMLogoWidth+2\SMFrametitleRightPadding\relax plus 1fil]{frametitle}
+	                        leftskip=\SM@nilleftskip,
+	                        rightskip=\SM@nilrightskip]{frametitle}
+		\SM@iftitlecenter{\parfillskip=0pt\relax}{}%
 		\SM@frametitlestrut@start
 		\insertframetitle
 		\ifx\insertframesubtitle\@empty\else

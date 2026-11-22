@@ -39,7 +39,8 @@
 %
 % SlideMage ships three profiles:
 %   fira    SlideMage_layout_fira.tex: Fira Sans Light and Fira Mono, today's look and
-%           the default (the fonts come with SlideMage's installer, not with TeX).
+%           the default (the fonts come with the TeX distribution's fira package, which
+%           MiKTeX installs on demand; TeX Live's full scheme has it).
 %   lmsans  SlideMage_layout_lmsans.tex: Latin Modern Sans and Latin Modern Mono, which
 %           every TeX distribution has. A template uses it with
 %             \newcommand{\SMLayoutProfile}{lmsans}   % before \input{SlideMage_setup}
@@ -509,6 +510,9 @@
 % ---------------------------------------------------------------------------
 % A vector PDF cropped to its ink, found on the TeX search path (a project
 % path such as schemes/<name>/logo.pdf, or a file next to the template).
+% Empty (\renewcommand{\SMInstituteLogoPath}{}): no logo. Everything that is placed by the logo
+% keeps its place: the title bar is measured as if a logo of \SMLogoHeight were there, so
+% \SMLogoHeight still says where the bar ends (\SMTitleBarBottomAlign).
 \newcommand{\SMInstituteLogoPath}{slidemage-logo.pdf}
 \newlength{\SMLogoHeight}
 \setlength{\SMLogoHeight}{3ex}                         % logo height in the title bar
@@ -578,6 +582,13 @@
 \newcommand{\SMFrameSubtitleSep}{\ ---\space}   % the text between title and subtitle
 \newlength{\SMFrameSubtitleStrutEnd}
 \setlength{\SMFrameSubtitleStrutEnd}{0pt}       % the space added under a frame title that has a subtitle (the title box is that much taller)
+% The title's look and its alignment. Both keep the bar's geometry, so the Top Margin, \SMTitleBarBottomAlign
+% and everything placed by them stay where they are.
+\newcommand{\SMFrametitleStyle}{bar}            % bar: the title on a bar of \SMTitleBoxColor, the logo on a patch of the canvas (as always);
+                                                % plain: no bar and no patches, the text (and the logo, if there is one) on the slide's background
+\newcommand{\SMFrametitleAlign}{left}           % left or center; one frame: \begin{standardframe}[t,titlealign=center]{...}. Centred, the title keeps the
+                                                % same distance from both page edges (the larger of the left padding and the logo's column) and the logo
+                                                % stays at the right end of the bar's first line
 
 % ---------------------------------------------------------------------------
 % Footer and footnotes
@@ -586,6 +597,29 @@
 \setlength{\SMFooterBoxHeight}{7.26pt}          % height of the footer box
 \newcommand{\SMFooterTextSize}{\fontsize{5}{3}\selectfont}   % footer text: {font size}{baseline skip} in pt
 \newcommand{\SMFooterIDSize}{\fontsize{4}{4}\selectfont}     % the slide id in the footer
+\newcommand{\SMFooterTextFont}{}                % a font switch for the whole footer line (text, slide id, number), e.g. \itshape; empty: none
+% \SMFooterBoxColorDefault may also be none: the box is not drawn (its height still places the footer and the footnotes).
+
+% ---------------------------------------------------------------------------
+% Page border (off by default)
+% ---------------------------------------------------------------------------
+% A rectangle around the slide, drawn behind the content (in the background, after a picture
+% \SMSetBackground draws, before a watermark). The insets are from the page's edges to the
+% middle of the line. Its bottom edge has no inset of its own: it lies on the top edge of the
+% footer box (\SMFooterBoxHeight), so the footer sits under the border and the footnotes,
+% which stay above the footer box, inside it.
+\newcommand{\SMPageBorder}{off}                 % on or off
+\newlength{\SMPageBorderWidth}
+\setlength{\SMPageBorderWidth}{0.4pt}           % line width
+\newcommand{\SMPageBorderColor}{c_text}         % line color
+\newlength{\SMPageBorderInsetTop}
+\setlength{\SMPageBorderInsetTop}{10pt}
+\newlength{\SMPageBorderInsetLeft}
+\setlength{\SMPageBorderInsetLeft}{10pt}
+\newlength{\SMPageBorderInsetRight}
+\setlength{\SMPageBorderInsetRight}{10pt}
+\newcommand{\SMPageBorderKinds}{content,title,section}  % the kinds of frame that get it (content: every frame not named here; title: \titleframe;
+                                                % section: sectionframe; none: [standout] and \quoteframe, which cover the page)
 \newcommand{\SMFootlineSidePadding}{3ex}        % padding at the left end of the footline, where the footer text begins (a macro: its ex is the footline font's). The right end of the line is
                                                 % pinned to the logo's padding edge by \SMFooterRightShift, so this padding has no effect there
 \newlength{\SMFootnoteFooterGap}
@@ -741,3 +775,13 @@
 %                                     [nowatermark] switch single frames
 %   \SMWatermarkTemplate{SMDraft}     the background template to use; define your own
 %                                     with \defbeamertemplate{background}{<name>}{...}
+%
+% Background pictures: something drawn behind each kind of frame, under the page border
+% (\SMPageBorder, above) and the watermark. Kinds: content (every frame not named below), title
+% (\titleframe), section (sectionframe); [standout] and \quoteframe get none.
+%   \SMSetBackground{<kind>}{<TikZ code>}    what to draw (an overlay picture on the page)
+%   \SMBackgroundPicture[height=<length>, at=<coordinate>, shift={(<x>,<y>)}, opacity=<0..1>]{<file>}
+%       a picture of that height, centred on the coordinate (current page.center by default; e.g.
+%       current page.north west), clipped to the page. Each file and height is embedded in the
+%       PDF once, however many frames show it.
+% Example: \SMSetBackground{title}{\SMBackgroundPicture[height=\paperheight, opacity=0.07]{seal.pdf}}
