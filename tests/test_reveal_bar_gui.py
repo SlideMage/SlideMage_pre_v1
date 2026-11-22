@@ -588,7 +588,7 @@ def test_a_buffer_render_is_not_edited_until_the_slide_is_saved(editing):
     assert editing_deck is not None
     preview._adhoc = None
     preview.state.set_mode("split")
-    preview._buffer = lambda: ("% unsaved\n", "")
+    preview._buffer = lambda: "% unsaved\n"
     preview.render_buffer()
     wait_for(lambda: not preview._busy and preview._reveal.track.draft)
     preview._reveal.set_expanded(True)

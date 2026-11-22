@@ -644,7 +644,7 @@ class CentreColumn(QFrame):
             self._on_saved(path)
         return outcome
 
-    def _preview_buffer(self) -> Optional[tuple[str, str]]:
+    def _preview_buffer(self) -> Optional[str]:
         """The Source view's buffer of the previewed slide, never that of another slide."""
         path = self.preview.target_path
         return self.source.buffer(path) if path is not None else None

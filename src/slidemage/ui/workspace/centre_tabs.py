@@ -12,7 +12,7 @@ Source, ...) it was last shown in; a file tab of a file that is no slide shows t
 tab has every mode.
 
 `TabStrip` draws the tabs and says what the user did to them (activate, close with the "x", the middle button or a
-tab's right-click menu: Close, Close others, Close all to the right, Reveal in Explorer, D5 of the plan); what that
+tab's right-click menu: Close, Close others, Close all to the right, Duplicate tab, Show in Explorer, D5 of the plan); what that
 means is the centre's (centre.py).
 """
 from __future__ import annotations
@@ -397,7 +397,7 @@ class TabStrip(Surface):
     close_requested = Signal(object)        # the CentreTab whose "x" or middle button was pressed
     close_others_requested = Signal(object)     # its context menu's Close others
     close_right_requested = Signal(object)      # its context menu's Close all to the right
-    reveal_requested = Signal(object)           # its context menu's Reveal in Explorer
+    reveal_requested = Signal(object)           # its context menu's Show in Explorer
     show_in_deck_requested = Signal(object)     # its context menu's Show in deck: the deck's working tab
     duplicate_requested = Signal(object)        # its context menu's Duplicate tab: the slide tab's slide in a tab of its own
 

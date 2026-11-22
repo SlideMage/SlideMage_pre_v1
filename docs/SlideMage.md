@@ -50,8 +50,8 @@ deck switcher offers the rest). From top to bottom and left to right:
   the Preview shows and the slide list judges "hidden" and "no FR version" by; since v0.13.29 the language
   follows the open deck's `\decklanguage`, and another one is a look until the next deck switch), the save state,
   **Preview | Split | Source | Details** and the **Compile PDF** split button.
-- **Menu bar** (v8.57, `menus.py` `MENU_BAR`, `build_menu_bar`): File, Edit, Deck, Slide, View, Build, AI,
-  Housekeeping and Help list every command of the registry (Deck → Switch deck is a submenu of the decks), each
+- **Menu bar** (v8.57, `menus.py` `MENU_BAR`, `build_menu_bar`): File, Edit, View, Project, Deck, Slide, Present, Build, AI
+  and Help list the commands people reach for (reworked 2026-11-22; the rest is in the palette and the right-click menus; Deck → Switch deck is a submenu of the decks), each
   menu filled from the registry when it opens. An item shows its key after a tab and binds none; the window's
   `QShortcut`s are the only bindings, and the keys are those of the system SlideMage runs on (`actions.MAC_KEYS`).
   Some commands are also in a sheet: snapshot, previews and slide versions under Deck settings → General →
@@ -610,7 +610,7 @@ What matters when touching *this code*:
   bare ID no longer resolves to a `-current.tex` file, same as
   `alt_images.SyncReport.missing`. Wired in three places: automatically
   after a rename, automatically after the Add slide sheet's "Translate"
-  flow, and as **Housekeeping → Housekeeping… → Reestablish broken translation
+  flow, and as **Project → Housekeeping… → Reestablish broken translation
   links** (a plain toolbar button until 2026-08-25) for running by hand
   any time.
 - [`translation_prompts.py`](../src/slidemage/translation_prompts.py) -- per-(model, source
@@ -931,7 +931,7 @@ What matters when touching *this code*:
   this caused before it was), and `MEDIA_NEVER_UNUSED` excludes
   `media/alt-text.json`/`.csv` outright: they're read directly by
   `SlideMage_alt.lua`, never `\includegraphics{}`-ed, so the media scan
-  could never see them as "used." **Housekeeping → Archive unused slides
+  could never see them as "used." **Project → Archive unused slides
   and media files** (`ui/dialogs/housekeeping.py`) now runs both scans up front and shows
   every file in a sheet before moving anything -- Cancel
   (the default button) leaves the folders untouched, "Archive N file(s)"

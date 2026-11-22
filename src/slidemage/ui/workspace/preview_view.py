@@ -436,8 +436,8 @@ class PreviewPane(Surface):
     _prefetch_done = Signal(object, object, object)        # (context, ident, (bytes, digest, QImage) or None), read ahead
 
     def __init__(self, app, state: WorkspaceState,
-                 buffer: Callable[[], Optional[tuple[str, str]]]) -> None:
-        """`buffer()` gives (the text, the selected text) of the slide in the Source view,
+                 buffer: Callable[[], Optional[str]]) -> None:
+        """`buffer()` gives the text of the slide in the Source view,
         or None when it is not open there."""
         super().__init__()
         self.app = app
@@ -696,7 +696,7 @@ class PreviewPane(Surface):
         self._record = None
         try:
             buffer = self._buffer()
-            text = buffer[0] if buffer is not None else target.source_path.read_text(encoding='utf-8')
+            text = buffer if buffer is not None else target.source_path.read_text(encoding='utf-8')
             mtime, text_hash = _mtime(target.source_path), text_sha256(text)
             spec = PreviewRequest(target, SourceRevision.capture(target.source_path, text), view, language)
         except (OSError, ValueError):
@@ -825,7 +825,7 @@ class PreviewPane(Surface):
             return
         buffer = self._buffer()
         try:
-            text = buffer[0] if buffer is not None else target.source_path.read_text(encoding='utf-8')
+            text = buffer if buffer is not None else target.source_path.read_text(encoding='utf-8')
         except OSError:
             return
         if text_sha256(text) != ident[4]:
@@ -1087,7 +1087,7 @@ class PreviewPane(Surface):
         draft = shown and not busy_here and self._is_draft(target)
         current = shown and self._adhoc is not None and self._adhoc[0] == (
             target.key, view, language) and self._buffer() is not None \
-            and self._buffer()[0] == self._adhoc_text
+            and self._buffer() == self._adhoc_text
         self._status_draft = bool(draft and not current)
         if self._status_draft:
             if not status:
@@ -1552,7 +1552,7 @@ class PreviewPane(Surface):
         if self._record is not None:
             target, view, language = self._target, self.state.view, self.language
             buffer = self._buffer()
-            text = buffer[0] if buffer is not None else None
+            text = buffer if buffer is not None else None
             renderer = self._renders.renderer(target.context)
 
             def copy():
@@ -1706,7 +1706,7 @@ class PreviewPane(Surface):
         if text is None:
             return True
         try:
-            current = buffer[0] if buffer is not None else job.source.read_text(encoding='utf-8')
+            current = buffer if buffer is not None else job.source.read_text(encoding='utf-8')
             return current == text
         except OSError:
             return False
@@ -1795,7 +1795,7 @@ class PreviewPane(Surface):
         if buffer is None:
             return False
         try:
-            return buffer[0] != slide_source.read_slide_source(target.source_path)[0]
+            return buffer != slide_source.read_slide_source(target.source_path)[0]
         except OSError:
             return False
 
@@ -1849,7 +1849,7 @@ class PreviewPane(Surface):
             return
         path = target.source_path
         saved_text = slide_source.read_slide_source(path)[0]
-        text = (self._buffer() or (saved_text, ""))[0]
+        text = self._buffer() or saved_text
         if latex_lint.check_buffer(self.app.project, text, path.name, path).errors:
             self._invalidate()
             self._refresh()
@@ -1869,7 +1869,7 @@ class PreviewPane(Surface):
         target = self._target
         if target is None or self._batch_cancel is not None or (target.hidden and not presenter):
             return
-        text = (self._buffer() or (slide_source.read_slide_source(target.source_path)[0], ""))[0]
+        text = self._buffer() or slide_source.read_slide_source(target.source_path)[0]
         path = target.source_path
         if not render_check.confirm_render(
                 self, self.app, latex_lint.check_buffer(self.app.project, text, path.name, path), f"{path.name} (editor buffer)",
@@ -1919,7 +1919,7 @@ class PreviewPane(Surface):
         target = self._target
         try:
             text = target.source_path.read_text(encoding='utf-8') if saved else (
-                self._buffer() or (target.source_path.read_text(encoding='utf-8'), ''))[0]
+                self._buffer() or target.source_path.read_text(encoding='utf-8'))
             issues = latex_lint.check_buffer(self.app.project, text, target.source_path.name, target.source_path)
             if not render_check.confirm_render(self, self.app, issues,
                                                f"{target.source_path.name} ({'saved file' if saved else 'editor buffer'})",
@@ -2037,7 +2037,7 @@ class PreviewPane(Surface):
         except OSError:
             saved = False
         buffer = self._buffer() if matching else None
-        if buffer is not None and buffer[0] != revision.text:
+        if buffer is not None and buffer != revision.text:
             return 'superseded'
         # A newer render owns the visible pane. A view switch alone need not
         # reject useful batch output when the captured revision is still current.
@@ -2077,7 +2077,7 @@ class PreviewPane(Surface):
         matching = (self._target is not None and self._target.key == target.key
                     and (self.state.view, self.language) == (view, language))
         # A changed buffer or a later pane render owns the visible page, even if disk is unchanged.
-        if matching and (generation != self._generation or (self._buffer() is not None and self._buffer()[0] != text)):
+        if matching and (generation != self._generation or (self._buffer() is not None and self._buffer() != text)):
             return 'superseded'
         pdf, png, _, _ = artifact
         pixmap = QPixmap()
@@ -2099,7 +2099,7 @@ class PreviewPane(Surface):
         if target is None:
             return
         buffer = self._buffer()
-        text = buffer[0] if buffer else slide_source.read_slide_source(target.source_path)[0]
+        text = buffer if buffer else slide_source.read_slide_source(target.source_path)[0]
         show_transcript_preview(self.app, text, target.bare_id, target.id_slug, self.state.view, self.language)
 
 

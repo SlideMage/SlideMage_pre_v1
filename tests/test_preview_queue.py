@@ -43,7 +43,7 @@ def pane(qapp, tmp_path, monkeypatch):
         lambda **kw: SimpleNamespace(start=lambda: launched.append(kw["args"])),
     )
     buffer = ["BODY"]
-    view = preview_view.PreviewPane(app, WorkspaceState(ctx), lambda: (buffer[0], ""))
+    view = preview_view.PreviewPane(app, WorkspaceState(ctx), lambda: buffer[0])
     path = tmp_path / "slides" / "abc-EN-One-current.tex"
     path.parent.mkdir()
     path.write_text("BODY")
