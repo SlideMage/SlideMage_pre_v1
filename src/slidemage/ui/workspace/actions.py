@@ -157,6 +157,11 @@ def _visibility_label(view: str):
     return label
 
 
+def _review_mark_label(w) -> str:
+    rows = _slide_targets(w)
+    return "Clear review mark" if rows and all(row.review for row in rows) else "Mark for review in this deck"
+
+
 def _remove_label(w) -> str:
     count = len(_slide_targets(w))
     return "Remove from the deck" if count < 2 else f"Remove {count} from the deck"
@@ -215,15 +220,15 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
     add("preview:all-saved", "Render all preview views · saved file", VIEW_AND_BUILD,
         lambda w: w.centre.preview.render_all_views(saved=True), icon="preview",
         enabled=lambda w: w.centre.preview.can_render_all,
-        meta="Focused slide · Whole slide and all reveal steps")
+        meta="Focused slide · every view")
     add("preview:all-buffer", "Render all preview views · editor buffer", VIEW_AND_BUILD,
         lambda w: w.centre.preview.render_all_views(saved=False), icon="edit_note",
         enabled=lambda w: w.centre.preview.can_render_all,
-        meta="Focused slide · Whole slide and all reveal steps")
-    add("preview:force", "Force rerender current preview view", VIEW_AND_BUILD,
+        meta="Focused slide · every view")
+    add("preview:force", "Force rerender current preview", VIEW_AND_BUILD,
         lambda w: w.centre.preview.force_rerender(), icon="refresh",
         enabled=lambda w: w.centre.preview.can_force_render,
-        meta="Saved file · bypass completed cache")
+        meta="Ignores the cache of finished renders")
     for side, label, shortcut in (("left", "slide list", "Ctrl+Alt+["), ("right", "side panel", "Ctrl+Alt+]")):
         add(f"column:{side}",
             lambda w, s=side, text=label: f"{'Show' if getattr(w, s + '_column_hidden') else 'Hide'} {text}",
@@ -260,22 +265,25 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
         enabled=lambda w: _has_deck(w) and w.state.deck.has_chapters)
     add("compile:presenter", "Presenter", VIEW_AND_BUILD, lambda w: compile_actions.compile_current(w, "presenter"),
         meta="speaker notes", enabled=_has_deck)
-    add("compile:slides", "Pages of the selected slides", VIEW_AND_BUILD,
+    add("compile:slides", "Compile PDF of selected slides", VIEW_AND_BUILD,
         lambda w: compile_actions.compile_slides(w, list(w.state.selected_or_focused())),
         meta=lambda w: plural(len(w.state.selected_or_focused()), "slide"),
         enabled=lambda w: _has_deck(w) and bool(w.state.selected_or_focused()))
     add("compile:pages", "Pages by number…", VIEW_AND_BUILD, compile_actions.compile_pages,
         meta="e.g. 4, 7-10", enabled=_has_deck)
-    add("compile:several", "Several decks…", VIEW_AND_BUILD, compile_actions.compile_several)
+    add("compile:several", "Multiple decks…", VIEW_AND_BUILD, compile_actions.compile_several)
     add("compile:everything", "All decks except archive", VIEW_AND_BUILD, compile_actions.compile_everything,
         meta="every view")
     for version in STUDENT_VERSIONS:
         add(f"transcript:{version}", f"Write transcript · {VIEW_LABELS[version]}", VIEW_AND_BUILD,
             lambda w, v=version: deck_actions.generate_deck_transcript(w, w.state.deck, v),
             icon="article", meta="Markdown + HTML", enabled=_has_deck, visible=_versioned)
+    add("transcript:both", "Write transcript · both", VIEW_AND_BUILD,
+        lambda w: deck_actions.generate_both_transcripts(w, w.state.deck), icon="article",
+        meta="Markdown + HTML, both versions", enabled=_has_deck, visible=_versioned)
     add("stop", "Stop compilation", VIEW_AND_BUILD, compile_actions.ask_to_stop, tone="danger", icon="stop",
         enabled=lambda w: w.compiling)
-    add("build_options", "Build options…", VIEW_AND_BUILD, lambda w: w.build_options.exec())
+    add("build_options", "Build settings…", VIEW_AND_BUILD, lambda w: w.build_options.exec())
     add("log", "Log", VIEW_AND_BUILD, lambda w: w.compile_display.drawer.toggle(), icon="terminal", shortcut="Ctrl+L")
     # Keys the window and the Source view bind themselves (window.py, source_file.py): the commands only show them.
     add("render_buffer", "Render editor buffer", VIEW_AND_BUILD, lambda w: w.centre.render_buffer(), icon="preview",
@@ -299,9 +307,12 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
     # Slide: the focused slide, or the selected ones ---------------------------------------
     for name, label in (("open", "Source"), ("preview", "Preview"), ("open_tab", "Open in new tab"), ("images", "Images")):
         add(f"slide:{name}", label, SLIDE, _run_slide(name), visible=_one_slide)
+    # Only a slide that still waits for its review shows this: once it is reviewed there is nothing to mark.
     add("slide:reviewed", "Mark reviewed", SLIDE, lambda w: w.slide_list.mark_reviewed(_review_paths(w)),
-        visible=lambda w: bool(_review_paths(w)),
-        enabled=lambda w: any(ai_review.is_unreviewed(w.project, p) for p in _review_paths(w)))
+        visible=lambda w: any(ai_review.is_unreviewed(w.project, p) for p in _review_paths(w)))
+    add("slide:review_mark", _review_mark_label, SLIDE, _run_slide("review"), meta="\\SMReview",
+        visible=lambda w: bool(_slide_targets(w)), enabled=lambda w: all(r.deck_call.editable for r in _slide_targets(w)),
+        keywords="review mark watermark under review")
     add("slide:compare", "Compare rendered with last AI edit", SLIDE,
         lambda w: compare_rendered.compare_with_last_edit(w, _last_edit_path(w)),
         visible=lambda w: _last_edit_path(w) is not None)
@@ -324,11 +335,15 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
     for view in VIEWS:
         add(f"slide:visible:{view}", _visibility_label(view), SLIDE, _run_slide(f"visible:{view}"),
             visible=lambda w: bool(_slide_targets(w)), enabled=_editable_slides)
-    add("slide:duplicate", "Duplicate slide…", SLIDE, _run_slide("duplicate"), visible=_one_slide)
-    add("slide:translate", "Translate slide…", SLIDE, _run_slide("translate"), visible=_one_slide)
-    add("slide:before", "Add slide before", SLIDE, _run_slide("before"), visible=_one_slide)
-    add("slide:after", "Add slide after", SLIDE, _run_slide("after"), visible=_one_slide)
-    add("slide:section_before", "Add section before", SLIDE, _run_slide("section_before"), visible=_one_slide)
+    add("slide:duplicate", "Duplicate slide…", SLIDE, _run_slide("duplicate"), visible=_one_slide, keywords="add copy")
+    add("slide:translate", "Translated slide…", SLIDE, _run_slide("translate"), visible=_one_slide,
+        keywords="translate translation")
+    add("slide:before", "Slide before", SLIDE, _run_slide("before"), visible=_one_slide, keywords="add new")
+    add("slide:after", "Slide after", SLIDE, _run_slide("after"), visible=_one_slide, keywords="add new")
+    add("slide:section_before", "Section before", SLIDE, _run_slide("section_before"), visible=_one_slide,
+        keywords="add new")
+    add("slide:section_after", "Section after", SLIDE, _run_slide("section_after"), visible=_one_slide,
+        keywords="add new")
     add("slide:remove", _remove_label, SLIDE, _run_slide("remove"), tone="danger",
         visible=lambda w: bool(_slide_targets(w)), enabled=_editable_slides)
     add("slide:update_versions", "Update versions…", SLIDE,
@@ -342,9 +357,10 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
     # Section: the section chosen in the slide list -------------------------------------
     section_chosen = lambda w: w.slide_list.current_section() is not None   # noqa: E731
     for name, label, tone, meta in (
-            ("rename", "Rename", "", ""), ("add_slide", "Add slide here", "", ""),
-            ("section_before", "Add section before", "", ""), ("section_up", "Move section up", "", ""),
-            ("section_down", "Move section down", "", ""),
+            ("rename", "Rename", "", ""), ("slide_start", "Slide at the start of this section", "", ""),
+            ("add_slide", "Slide at the end of this section", "", ""),
+            ("section_before", "Section before", "", ""), ("section_after", "Section after", "", ""),
+            ("section_up", "Move section up", "", ""), ("section_down", "Move section down", "", ""),
             ("remove_section", "Remove section…", "danger", "")):
         add(f"section:{name}", label, SECTION, _run_section(name), tone=tone, meta=meta,
             visible=section_chosen, enabled=_section_enabled(name))
@@ -358,7 +374,7 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
     add("deck_settings", "Deck settings…", DECK, lambda w: deck_actions.on_deck_settings(w, w.state.deck),
         shortcut="Ctrl+,", enabled=lambda w: _has_deck(w) and not _keeps_group(w))
     add("deck_source", "Source", DECK, _deck("open_deck_source_editor"), enabled=_active_deck)
-    add("deck_tags", "Tags…", DECK, lambda w: deck_actions.on_edit_deck_tags(w, w.state.deck),
+    add("deck_tags", "Tags…", DECK, lambda w: deck_actions.on_deck_settings(w, w.state.deck, "Tags"),
         enabled=lambda w: _active_deck(w) and not _keeps_group(w))
     add("new_deck", "New deck…", DECK, deck_actions.on_new_deck)
     add("duplicate_deck", "Duplicate deck…", DECK, lambda w: deck_actions.on_duplicate_deck(w, w.state.deck), enabled=_active_deck)
@@ -393,7 +409,8 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
     add("edit_test_slides", "Edit test-slides.tex", PROJECT, _window("_on_edit_test_slides"))
     add("open_project", "Open project…", PROJECT, _window("_on_open_project"))
     add("settings", "Settings…", PROJECT, _window("_on_open_settings"))
-    add("housekeeping", "Housekeeping…", PROJECT, maintenance.on_housekeeping, icon="build",
+    add("housekeeping", "Maintenance tasks…", PROJECT, maintenance.on_housekeeping, icon="build",
+        keywords="housekeeping cleanup clean up",
         meta="pdf, temp files, unused content, previews")
     add("empty_pdf", "Empty pdf folder", PROJECT, maintenance.empty_pdf_folder)
     add("remove_temp", "Remove temp files", PROJECT, maintenance.remove_temp_files)
@@ -420,7 +437,7 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
         add(f"ai:{mode}", label, AI, lambda w, m=mode: w.ai_route.request(m), icon=icon,
             enabled=lambda w, m=mode: bool(routes.on_side(m == ai_profile.LOCAL)),
             meta=lambda w, m=mode: _current(w.state.ai_mode == m))
-    add("ai:setup", "AI setup…", AI, lambda w: w.ai_route.open_setup(), icon="tune",
+    add("ai:setup", "AI settings…", AI, lambda w: w.ai_route.open_setup(), icon="tune",
         meta="models per task, cloud connection, project setting")
     # The tasks that fit the slide or the deck now, as the assistant header offers them (two of them there):
     # a task the route cannot run says why instead of running.

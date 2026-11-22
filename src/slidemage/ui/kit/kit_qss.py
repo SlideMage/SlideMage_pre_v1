@@ -55,6 +55,9 @@ MENU_ROW = "kitMenuRow"
 MENU_TEXT = "kitMenuText"
 MENU_META = "kitMenuMeta"
 MENU_HEADER = "kitMenuHeader"   # a section title in a menu of the menu bar
+MENU_INDENT = 9                 # px the items of a menu with section headings are set in under them (as in View)
+MENU_TITLE = "kitMenuTitle"     # the first row of a context menu: what the menu is about, on the page shade
+MENU_DANGER = "kitMenuDanger"   # an item of a menu-bar menu that destroys something (a QMenu item cannot be red)
 MENU_SEPARATOR = "kitMenuSeparator"
 MENU_COLUMN = "kitMenuColumn"
 MENU_FOOTER = "kitMenuFooter"
@@ -338,6 +341,31 @@ def build_kit_qss(t: Tokens, icons: Mapping[str, str]) -> str:
             font-weight: 500;
             color: {t.text_3};
             padding: {SPACE.sm}px {SPACE.xl}px {SPACE.s_2xs}px {SPACE.xl}px;
+        }}
+        QLabel#{MENU_TITLE} {{
+            {font}
+            font-size: {TYPE.body}px;
+            font-weight: 600;
+            color: {t.text};
+            background-color: {t.bg};
+            border-radius: {RADIUS_SM}px;
+            padding: {SPACE.xs}px {SPACE.xl}px;
+        }}
+        QLabel#{MENU_DANGER} {{
+            {font}
+            font-size: {TYPE.body}px;
+            color: {t.error};
+            border-radius: {RADIUS_SM}px;
+            padding: 5px 24px 5px {SPACE.xl}px;
+        }}
+        QLabel#{MENU_DANGER}[indented="true"] {{
+            padding-left: {SPACE.xl + MENU_INDENT}px;
+        }}
+        QLabel#{MENU_DANGER}[hot="true"] {{
+            background-color: {t.hover};
+        }}
+        QLabel#{MENU_DANGER}:disabled {{
+            color: {t.text_4};
         }}
 
         /* Form controls, everywhere: a field on the page color with a line
@@ -846,6 +874,28 @@ def build_kit_qss(t: Tokens, icons: Mapping[str, str]) -> str:
             font-weight: 500;
             color: {t.text_3};
             padding: {SPACE.sm}px {SPACE.lg}px {SPACE.s_2xs}px {SPACE.lg}px;
+        }}
+        QLabel#{MENU_TITLE} {{
+            {font}
+            font-size: {TYPE.body}px;
+            font-weight: 600;
+            color: {t.text};
+            background-color: {t.bg};
+            border-radius: {RADIUS_SM}px;
+            padding: {SPACE.xs}px {SPACE.lg}px;
+        }}
+        QLabel#{MENU_DANGER} {{
+            {font}
+            font-size: {TYPE.body}px;
+            color: {t.error};
+            border-radius: {RADIUS_SM}px;
+            padding: 5px 24px 5px {SPACE.xl}px;
+        }}
+        QLabel#{MENU_DANGER}[hot="true"] {{
+            background-color: {t.hover};
+        }}
+        QLabel#{MENU_DANGER}:disabled {{
+            color: {t.text_4};
         }}
         QFrame#{MENU_SEPARATOR} {{
             background-color: {t.line};

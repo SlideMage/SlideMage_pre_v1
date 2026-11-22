@@ -625,7 +625,7 @@ def on_housekeeping(window) -> None:
 
 def _failed(window, what: str, error) -> None:
     window.log(f"*** {what} failed: {error} ***")
-    QMessageBox.warning(window, "Housekeeping", f"{what} failed: {error}")
+    QMessageBox.warning(window, "Maintenance tasks", f"{what} failed: {error}")
 
 
 def empty_pdf_folder(window, then=None) -> None:

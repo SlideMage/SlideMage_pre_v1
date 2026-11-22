@@ -91,7 +91,7 @@ screenshots.
   hidden), the save state, **Preview | Split | Source | Details**, **Compile PDF** (the arrow
   offers every view, chapters, presenter, pages, several decks, transcripts, Stop and Build
   options). The **Local | Cloud** AI switch is at the top of the assistant (see below).
-- **Menu bar** above it: File, Edit, Deck, Slide, View, Build, AI, Housekeeping and Help hold every command, each
+- **Menu bar** above it: File, Edit, View, Project, Deck, Slide, Present, Build, AI and Help hold the commands people reach for (the palette, Ctrl+K, finds all of them), each
   with its shortcut (Help → *Keyboard shortcuts…* lists them all; on a Mac some differ, e.g. ⌘, for Settings and
   ⌥⌘P to present). New in v8.57: `Ctrl+1/2/3` switch the view, `Ctrl+Shift+B` compiles the view shown, `F1`
   opens the SlideMage manual. Snapshot, previews, slide versions, the .bib file, project compatibility, version
@@ -815,7 +815,7 @@ shows them all on.
   first, to sort/glob-match by slide before institution), refreshed as
   a side effect of any compile that touches that slide, for one deck via
   **Deck settings → General → Maintenance → Rerender all**, or for the whole project via
-  SlideMage's "Update slide previews" (Housekeeping → *Housekeeping…*). A best-effort cache for
+  SlideMage's "Update slide previews" (Project → *Maintenance tasks…*). A best-effort cache for
   SlideMage's own Preview view and slide-list thumbnails, not a
   guaranteed-fresh one. Never synced with the project; an older `.previews/` is moved there when the project opens.
 - `.previews/render-results/` — verified per-view/group preview artifacts, dependency
@@ -973,7 +973,7 @@ as in the whole deck. It builds on the version's last whole-deck compile (`src/s
   chapter agendas, citations and links of the whole deck;
 - the deck is compiled without the other slide calls, with the frame and page counters
   set before each kept slide, in two single passes;
-- with **Pages replace theirs in the full PDF** (Build options, on by default) the new pages
+- with **Pages replace theirs in the full PDF** (Build settings, on by default) the new pages
   are drawn onto the old ones in that PDF -- bookmarks and links into them keep working,
   links on them are re-targeted. Otherwise they go to `<pdf>-pages-<numbers>.pdf`.
 
@@ -1749,7 +1749,7 @@ also one made from another translation. In SlideMage:
   slide into a language its group lacks, right after it in the open deck, and writes both header comments. If an AI
   route is set up, a model translates the body from one project language into another (a starting point: a model
   does not know LaTeX, so review it).
-- **Reestablish broken translation links** (Housekeeping → *Housekeeping…*) rewrites every header comment from the
+- **Reestablish broken translation links** (Project → *Maintenance tasks…*) rewrites every header comment from the
   files on disk, turns a chain of translations into a group around one original, and reports links that point at each
   other.
 
@@ -2989,7 +2989,7 @@ and a link lands on whichever occurrence is *last* in the document —
 inherent to any permanent-id-based target scheme, not something to design
 around.
 
-**"Generate appendix TOC"** (SlideMage's Build options) adds a clickable appendix to every whole-deck
+**"Generate appendix TOC"** (SlideMage's Build settings) adds a clickable appendix to every whole-deck
 compile — Presenter, Instructor, During-course and After-course (since
 v5.5.0; before, the Instructor/version-less and Presenter compiles only) —
 but not to a per-chapter compile, whose PDF holds one chapter only. Each
@@ -3048,7 +3048,7 @@ link):
   subsection's first slide.
 - **`\deckappendixtoc`** (deck preamble, inert for LaTeX like `\decktags`)
   makes SlideMage generate the appendix for that deck on every whole-deck
-  compile, whatever the Build options checkbox says -- so the "Slide previews"
+  compile, whatever the Build settings checkbox says -- so the "Slide previews"
   link always has a target.
 
 The grid's own size isn't a fixed cm value — it's computed in LaTeX from
@@ -3240,7 +3240,7 @@ embedded Markdown table. JSON has no such limit, so the split no longer
 earns its complexity. `media/alt-text.csv` still exists, but only as a
 generated compile-time projection — see "Repository layout" above.)
 
-**The workflow**, all on SlideMage's **Images** page (**Image descriptions** in the View menu
+**The workflow**, all on SlideMage's **Images** page (**Image descriptions** in the Project menu
 and the palette; the list on its left is
 slide-centric, filtered by state, and the top bar's **Close images** returns to the deck):
 
@@ -3516,7 +3516,7 @@ unsaved (or even a saved but never recompiled) edit. **Render ▾ → Render the
 always compiles your current text directly and is unaffected by any of this.
 
 To refresh every slide's preview in one pass (e.g. after a preamble/theme
-change), choose **Update slide previews** (Housekeeping → *Housekeeping…*) and confirm — no
+change), choose **Update slide previews** (Project → *Maintenance tasks…*) and confirm — no
 institution to pick any more: it scans every deck (active and archived)
 for which slides it actually uses under which template, compiles one
 throwaway deck per template containing exactly that template's own

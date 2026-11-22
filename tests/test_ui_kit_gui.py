@@ -198,22 +198,55 @@ def test_submenu_row_shows_an_arrow_and_opens_the_flyout_instead_of_triggering(t
         menu.close()
 
 
-def test_flyout_is_left_of_the_menu_with_its_top_at_the_row(theme):
-    menu, _ = submenu_pair()
+def test_flyout_is_right_of_the_menu_with_its_top_at_the_row(theme):
+    menu, _ = submenu_pair(x=100)
     try:
         click_row(menu, "sub")
         flyout = menu._flyout
-        assert flyout.geometry().right() < menu.geometry().left()
+        assert flyout.geometry().left() >= menu.geometry().right() - 3
         assert flyout.y() == menu._rows[1].mapToGlobal(QPoint(0, 0)).y()
     finally:
         menu.close()
 
 
-def test_flyout_goes_right_when_the_screen_has_no_room_on_the_left(theme):
-    menu, _ = submenu_pair(x=100)           # 100 px from the left edge, the flyout is 280 wide
+def test_flyout_goes_left_when_the_screen_has_no_room_on_the_right(theme):
+    from PySide6.QtGui import QGuiApplication
+
+    edge = QGuiApplication.primaryScreen().availableGeometry().right()
+    menu, _ = submenu_pair(x=edge - 230)    # the flyout is 280 wide
     try:
         click_row(menu, "sub")
-        assert menu._flyout.x() >= menu.geometry().right()
+        assert menu._flyout.geometry().right() <= menu.geometry().left() + 3
+    finally:
+        menu.close()
+
+
+def test_hovering_a_submenu_row_opens_its_flyout_and_hovering_another_row_folds_it(theme):
+    menu, _ = submenu_pair(x=100)
+    try:
+        menu._on_row_hovered(menu._rows[1])
+        assert menu._flyout is None and menu._flyout_timer.isActive()      # it opens after a short rest
+        menu._on_flyout_timer()
+        flyout = menu._flyout
+        assert flyout is not None and flyout.isVisible()
+        menu._on_row_hovered(menu._rows[1])                                # the same row again: stays
+        assert not menu._flyout_timer.isActive() and flyout.isVisible()
+        menu._on_row_hovered(menu._rows[0])                                # another row: folds after a pause
+        assert menu._flyout_timer.isActive()
+        menu._on_flyout_timer()
+        assert menu._flyout is None and not flyout.isVisible() and menu.isVisible()
+    finally:
+        menu.close()
+
+
+def test_a_title_row_is_a_label_of_its_own_above_the_sections(theme):
+    menu = PopoverMenu()
+    menu.add_title("1 · abc")
+    menu.add_header("View")
+    menu.add_item("a", "A")
+    menu.popup_at(QPoint(100, 100))
+    try:
+        assert [l.text() for l in menu.findChildren(QLabel, kit_qss.MENU_TITLE)] == ["1 · abc"]
     finally:
         menu.close()
 
@@ -232,7 +265,7 @@ def test_one_flyout_at_a_time_and_the_same_row_again_closes_it(theme):
         assert not first.isVisible() and menu._flyout.isVisible() and menu._flyout is not first
         second = menu._flyout
         click_row(menu, "two")
-        assert not second.isVisible() and menu.isVisible() and seen == []
+        assert not second.isVisible() and menu.isVisible() and seen == []        # the press closes the open flyout
         click_row(menu, "two")
         assert menu._flyout.isVisible()
     finally:
@@ -440,3 +473,78 @@ def test_segment_badge_shows_a_count_and_hides_at_zero(theme):
     control.set_badge("s", 0)
     assert badge.isHidden() and control._buttons["s"].property("badge") is False
     assert control.current() == "p"          # a badge is not a click
+
+
+def test_a_flyout_folds_when_the_pointer_rests_on_another_row_of_the_menu(theme, monkeypatch):
+    from slidemage.ui.kit import widgets
+
+    menu, _ = submenu_pair(x=100)
+    try:
+        click_row(menu, "sub")
+        flyout = menu._flyout
+        assert flyout is not None and menu._flyout_watch.isActive()
+        row_a = menu._rows[0]
+        monkeypatch.setattr(widgets.QCursor, "pos", staticmethod(lambda: row_a.mapToGlobal(row_a.rect().center())))
+        menu._watch_flyout()
+        assert menu._flyout is None and not flyout.isVisible() and not menu._flyout_watch.isActive()
+    finally:
+        menu.close()
+
+
+def test_the_pointer_on_the_flyout_or_on_its_own_row_keeps_it_open(theme, monkeypatch):
+    from slidemage.ui.kit import widgets
+
+    menu, _ = submenu_pair(x=100)
+    try:
+        click_row(menu, "sub")
+        flyout = menu._flyout
+        row = menu._rows[1]
+        for target in (flyout.rect().center() + flyout.pos(), row.mapToGlobal(row.rect().center())):
+            monkeypatch.setattr(widgets.QCursor, "pos", staticmethod(lambda t=target: t))
+            menu._watch_flyout()
+            assert menu._flyout is flyout and flyout.isVisible()
+    finally:
+        menu.close()
+
+
+def test_only_the_rows_of_a_section_with_a_heading_are_set_in(theme):
+    menu = PopoverMenu()
+    menu.add_item("first", "First")                 # before any heading
+    menu.add_header("Section")
+    menu.add_item("under", "Under")
+    menu.add_separator()
+    menu.add_item("after", "After")                 # a new section without a heading
+    menu.popup_at(QPoint(100, 100))
+    try:
+        left = {r.key: r.layout().contentsMargins().left() for r in menu._rows}
+        assert left["under"] == left["first"] + kit_qss.MENU_INDENT
+        assert left["after"] == left["first"]
+    finally:
+        menu.close()
+
+
+def test_a_flyouts_own_title_does_not_set_its_rows_in(theme):
+    menu, _ = submenu_pair(x=100)
+    try:
+        click_row(menu, "sub")
+        flyout = menu._flyout
+        plain = menu._rows[0].layout().contentsMargins().left()
+        assert [r.layout().contentsMargins().left() for r in flyout._rows] == [plain, plain]
+    finally:
+        menu.close()
+
+
+def test_a_pending_hover_never_reopens_a_flyout_a_click_decided_about(theme):
+    menu, _ = submenu_pair(x=100)
+    try:
+        menu._on_row_hovered(menu._rows[1])
+        assert menu._flyout_timer.isActive()
+        click_row(menu, "sub")                                   # the click opens it at once
+        assert menu._flyout is not None and not menu._flyout_timer.isActive()
+        flyout = menu._flyout
+        menu._on_row_hovered(menu._rows[0])                      # a "fold" is pending ...
+        assert menu._flyout_timer.isActive()
+        flyout.close()                                           # ... and the flyout closes by itself first
+        assert menu._flyout is None and not menu._flyout_timer.isActive()
+    finally:
+        menu.close()

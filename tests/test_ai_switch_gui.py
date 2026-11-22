@@ -412,7 +412,7 @@ def test_the_palette_has_the_switch_and_ai_setup_and_they_go_through_the_request
     ai_profile.set_policy(window.project, CLOUD)
     ai_profile.mark_cloud_seen(window.project)
     titles = {c.id: c.title(window) for c in window.commands if c.group == "AI" and c.id.startswith("ai:")}
-    assert titles == {"ai:local": "Use Local AI", "ai:cloud": "Use Cloud AI", "ai:setup": "AI setup…"}
+    assert titles == {"ai:local": "Use Local AI", "ai:cloud": "Use Cloud AI", "ai:setup": "AI settings…"}
     window.commands.run("ai:cloud", window)
     assert window.state.ai_mode == CLOUD
     window.commands.run("ai:local", window)
@@ -434,4 +434,4 @@ def test_images_is_not_a_top_bar_button_any_more_but_a_close_button_while_it_is_
     bar._images.click()
     assert bar._images.isHidden()
     from conftest import filled_menu, menu_actions
-    assert "images" in menu_actions(filled_menu(window, "View"))
+    assert "images" in menu_actions(filled_menu(window, "Project"))

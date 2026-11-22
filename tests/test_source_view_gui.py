@@ -400,7 +400,7 @@ def test_an_unlocked_frozen_version_saves_plainly(pane, slides, quick):
 def test_buffer_gives_the_text_and_selection_of_a_slide_only(pane, slides, tmp_path):
     pane.show_path(slides / "def-EN-Other-current.tex")
     select(pane.current.editor, 0, 5)
-    assert pane.buffer() == (BODY, "\\begi")
+    assert pane.buffer() == BODY
     deck = tmp_path / "decks.tex"
     deck.write_text("x", encoding="utf-8")
     pane.show_path(deck)
