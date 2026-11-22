@@ -1320,6 +1320,7 @@ class PopoverMenu(Popover):
         self.triggered.emit(key)
 
     def _toggle_flyout(self, key: str) -> None:
+        self._flyout_timer.stop()          # a pending hover must not open (or fold) what a click has just decided
         was_open = self._flyout_key == key
         self._close_flyout()
         self._flyout_key = ""
@@ -1349,6 +1350,7 @@ class PopoverMenu(Popover):
     def _on_flyout_closed(self) -> None:
         flyout, self._flyout = self._flyout, None
         self._flyout_watch.stop()
+        self._flyout_timer.stop()          # a hover timer that was waiting must not reopen the flyout that just closed
         if flyout is not None:
             flyout.deleteLater()
         if not QApplication.mouseButtons() & Qt.MouseButton.LeftButton:

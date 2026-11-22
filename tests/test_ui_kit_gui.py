@@ -532,3 +532,19 @@ def test_a_flyouts_own_title_does_not_set_its_rows_in(theme):
         assert [r.layout().contentsMargins().left() for r in flyout._rows] == [plain, plain]
     finally:
         menu.close()
+
+
+def test_a_pending_hover_never_reopens_a_flyout_a_click_decided_about(theme):
+    menu, _ = submenu_pair(x=100)
+    try:
+        menu._on_row_hovered(menu._rows[1])
+        assert menu._flyout_timer.isActive()
+        click_row(menu, "sub")                                   # the click opens it at once
+        assert menu._flyout is not None and not menu._flyout_timer.isActive()
+        flyout = menu._flyout
+        menu._on_row_hovered(menu._rows[0])                      # a "fold" is pending ...
+        assert menu._flyout_timer.isActive()
+        flyout.close()                                           # ... and the flyout closes by itself first
+        assert menu._flyout is None and not menu._flyout_timer.isActive()
+    finally:
+        menu.close()
