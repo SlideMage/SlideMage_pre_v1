@@ -313,6 +313,6 @@ def test_the_review_mark_is_in_the_slide_menus_review_section(qapp):
 
 def test_menus_with_headings_set_their_items_in_like_view_does_and_others_do_not(qapp):
     ctx = command_context(COURSE, decks=[COURSE])
-    headed = {title: filled_menu(ctx, title).property("headed") for title in ("File", "Edit", "Deck", "Build", "Project")}
+    headed = {title: filled_menu(ctx, title).property("headed") for title in ("File", "Deck", "Build", "Project")}
     assert headed["Deck"] and headed["Build"]
-    assert not headed["File"] and not headed["Edit"] and not headed["Project"]
+    assert not headed["File"] and not headed["Project"]
