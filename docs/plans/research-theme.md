@@ -261,6 +261,19 @@ footer `none` and italic, a background per kind with the watermark on top, the s
 side footnotes measured on a plain-title frame with long, wrapped titles, a subtitle and a `[c]` frame. Hover help,
 catalog comments, the theme-editor inventory.
 
+**F1 status (2026-11-23): built**, commits `950c8d52` (hooks) and `e513ef34` (tests, fixture, fragment
+`changes/feat-research-theme-hooks.md`). Verified: `tools/framework_regression.py` on the manual and its sibling deck
+under `slidemage`, `grayscale` and the installed `uni-graz` (407 pages) — all identical to the baseline recorded before
+the change (config and baseline in `C:\Users\ms\SlideMage\regression\research-theme\`); the new
+`tests/test_research_hooks.py` (8 tests, `SLIDEMAGE_TEX_TESTS=1`) and the catalog/geometry/help/template tests —
+109 passed. Not done in F1: the full suite; `sideimageframe` with a border (its image still runs to the page edge,
+over the border) — left for when a slide needs it. Deviations from 5.6: `\quoteframe`, `\fullbleedframe` and
+`[standout]` are kind `none` (no picture, no border) rather than an inset block. Pitfalls met: a LaTeX length is a
+skip register, so `\leftskip=\len plus 1fil` drops the `plus` (use `\dimexpr\len\relax plus 1fil`); the base wraps
+`\includegraphics` for alt texts, so backgrounds use `\SMOrigIncludegraphics`; `[standout]` belongs on `frame`, not
+`standardframe` (on `standardframe` the Top Margin correction never settles). Not yet done in the shell: TeX code is
+written with the file tools only (heredocs and sed collapse backslashes here).
+
 **F2. SlideMage: title-frame and divider styles** (5.4, 5.5). The same kind of tests; the old `\titleframe{…}{…}` calls
 in the manual and the handbook stay byte-identical.
 
@@ -280,7 +293,7 @@ Cluj"). Source: `D:\uniCLOUD\#CurrentWork\IHS3 - Intervention\Presentations\2026
 export it again for the side-by-side, never next to the user's file). 120 pages, the same look as Cluj: title (p. 1,
 78), paper titles (p. 7, 20, 36), outlines (5, 6, 19, 35, 62), centred and left titles, pictures with sources, text
 boxes, regression tables, study dividers (81, 88, 105) and a divider without citation (97, "Prestudy"), an appendix
-with links (80), blank pages (53, 79, 87). First one representative slide (Waseda p. 12: left title, bullets on two
+with links (80). (Blank pages 53, 79, 87 are a fluke of the Word file, user 2026-11-23: ignore them.) First one representative slide (Waseda p. 12: left title, bullets on two
 levels, text boxes, plus inline and display maths with Greek letters), then the first 20 pages rebuilt and set side by
 side with the Word PDF; the differences listed and fixed.
 
