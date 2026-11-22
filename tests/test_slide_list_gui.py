@@ -643,10 +643,10 @@ def test_the_slide_menu_offers_every_way_to_call_a_slide(make_list, monkeypatch,
     menu = slide_list._slide_menu()
     expected = [
         "slide:open", "slide:preview", "slide:open_tab", "slide:images", "slide:review_mark",
-        "review:note", "submenu:visibility", "slide:before", "slide:after", "slide:section_before",
-        "slide:section_after", "slide:duplicate", "submenu:move", "slide:remove"]
+        "review:note", "slide:before", "slide:after", "slide:section_before", "slide:section_after",
+        "slide:duplicate", "submenu:visibility", "submenu:move", "slide:remove"]
     if with_route:
-        expected.insert(expected.index("submenu:move"), "slide:translate")
+        expected.insert(expected.index("submenu:visibility"), "slide:translate")
     assert keys_of(menu) == expected
     assert keys_of(flyout(menu, "submenu:visibility")) == [
         "variant:slide", "variant:slidefinal", "variant:omitslide", "variant:conditionalslide",

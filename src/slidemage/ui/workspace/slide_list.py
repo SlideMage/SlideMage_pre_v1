@@ -901,11 +901,10 @@ class SlideList(QWidget):
         add_commands(menu, self.app, ["slide:reviewed", "slide:compare", "slide:review_mark"])
         self._add_review_items(menu, [row])
         menu.add_separator()
-        menu.add_submenu("submenu:visibility", "Visibility", lambda parent: self._visibility_flyout(parent, row))
-        menu.add_separator()
         add_commands(menu, self.app, ["slide:before", "slide:after", "slide:section_before", "slide:section_after",
                                       "slide:duplicate", "slide:translate"], "Add")
         menu.add_separator()
+        menu.add_submenu("submenu:visibility", "Visibility", lambda parent: self._visibility_flyout(parent, row))
         self._add_move_items(menu, editable, "Move slide to section")
         menu.add_separator()
         add_commands(menu, self.app, ["slide:remove"])
