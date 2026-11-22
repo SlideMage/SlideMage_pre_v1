@@ -1,7 +1,8 @@
 # Plan: a research-presentation theme (the look of the IHS3 talks)
 
-Status: inventory done and plan drafted 2026-11-22. All decisions D1–D6 answered by 2026-11-23 (section 6). Seal:
-v4b4 chosen (step 1 done). Theme key `stefanpalan-research`.
+Status: **plan complete 2026-11-23, waiting for the user's go; nothing built.** Decisions D1–D6 answered; four small
+choices C1–C4 left, each with a recommendation (section 7). Seal finished (v4b4, section 2). Theme key
+`stefanpalan-research`. Steps: section 6.
 
 Request (2026-11-22): "create a SlideMage template for my research presentations that looks like the pdfs in
 `D:\uniCLOUD\#CurrentWork\IHS3 - Intervention\Presentations\`, for example `2026-10-15_Cluj_Keynote_60min_EN.pdf`.
@@ -58,12 +59,12 @@ The other decks (Halle, AEEW, NTU) follow exactly this: the footer carries the p
 - At the content-page scale (2.25 × page height) even the 723 px file has only ≈ 90 dpi on a 16:9 beamer page, so it
   would look soft or stair-stepped up close.
 
-**Proposed "magic":** vectorize the seal. Trace the PNG to curves (potrace: smooth Bézier outlines, `alphamax` ≈ 1.2
+**The approach taken:** vectorize the seal. Trace the PNG to curves (potrace: smooth Bézier outlines, `alphamax` ≈ 1.2
 for rounder corners, small speckles removed with `turdsize`), write it as a one-colour vector PDF, and draw it in
 TikZ at any size with an `opacity` (≈ 0.07). That gives crisp, rounded shapes at every scale, a tiny file (tens of kB
 instead of a 5 MB-per-deck raster), and the ink level is one number in the template. If the trace loses detail (the
 lion, the book, the small lettering), the fallback is a 4 × Lanczos upscale with a light blur and the alpha rebuilt from
-the result (a smooth 2900 px PNG). Needs: potrace (a small binary, or the `potracer` Python port) — see D4.
+the result (a smooth 2900 px PNG; made as v5, not chosen).
 
 **Done 2026-11-22/23 (step 1, first round).** Sources found: the user's PNG; the Word decks' embedded scan (extracted
 from the Cluj PDF); and `D:\uniCLOUD\Vorlagen\Logovorlagen_MAC_PC\University_of_Graz_seal.svg`, a clean vector of the
@@ -82,7 +83,7 @@ repository). The user chose v4b (2026-11-23).
 0.3 px, so no visible correction is needed. Variants: v4b1 lighter strokes (threshold 0.58); v4b2 heavier strokes
 (0.42), closest to the Word print; v4b3 smoother and rounder (σ 3.4, alphamax 1.3); v4b4 sharper with more hatching
 (σ 1.5, alphamax 1.0); v4b5 trued to an exact circle, centred, everything outside the outer ring erased, small specks
-removed; v4b6 trued and soft. Waiting for the user's pick.
+removed; v4b6 trued and soft.
 
 PNGs of all seven (2026-11-23, `to_png.py`): `work\seal\png\seal_<variant>.png`, each 3000 × 3000 px, black ink on
 transparent, the seal centred with its larger side fitted to 2940 px (30 px margin). The untrued variants keep the
@@ -102,208 +103,225 @@ transparent PNGs `UniGraz-Seal_<colour>_<256|512|1024|2048|4096>px.png` (width; 
 
 **Packaging note:** `work/` is not allowed in a theme package (`docs/THEME_PACKAGE.md`, "Nothing else"). Before the
 first release move it out of the repository folder or rename it `.work/` (dot folders are not packed) and keep it out
-of git, or keep it in git but have the packing tool skip it — decide at step 8.
+of git, or keep it in git but have the packing tool skip it — decided in step T1 (section 6).
 
 Both files are the University's: they go only into a **private** theme repository, like the Uni Graz logo
 (`docs/THEME_PACKAGE.md`, "Private themes stay out of the catalogue").
 
-## 3. What SlideMage can already do, and what it cannot
+## 3. What SlideMage can do today, and the gaps
 
-From `latex/SlideMage_setup.tex` (the hook catalog), `latex/beamerthemeSlideMage.sty` and `latex/SlideMage_base.tex`
-(v0.17.40), and the Uni Graz theme (`slidemage-theme-uni-graz` 1.2.1):
+Read in `latex/SlideMage_setup.tex` (the hook catalog), `latex/beamerthemeSlideMage.sty`, `latex/SlideMage_base.tex`
+(v0.17.40), `src/slidemage/themes.py`, `compiler.py` and the Uni Graz theme 1.2.1.
 
-Already settable by a template:
-
-- palette and colour roles, colour modes (light/dark);
-- `\SMBulletSymbol` (an en dash is the documented example), `\SMBulletColor`;
-- footer box and text colour (`\SMFooterBoxColorDefault`, `\SMFooterTextColor`), footer box height, footer text size;
-  a deck hides footer parts with `\SMFooterHide{id,deck}`;
-- frame-title paddings, title-box and text colours; title-frame and section-frame box heights; text margins;
-- a background template through beamer (the watermark feature uses `\setbeamertemplate{background}`).
-
-Missing — the theme-editor plan already lists two of these as gaps ("Frame title weight, case and alignment", "Logo
-placement", `docs/plans/theme-editor.md` §2 "Beyond the catalog"):
+**Already settable by a template:** palette, colour roles and modes; `\SMBulletSymbol` (an en dash is the documented
+example) and `\SMBulletColor`; title-bar and footer-box colours, footer box height and text size; frame-title paddings
+(`\SMFrametitleTopPadding` …); the Top Margin (`\SMTopMargin`); text margins; title-frame and section-frame heights;
+the `[standout]` fill (role `standout_fill`). A deck hides footer parts with `\SMFooterHide`.
 
 | Gap | Today | Needed |
 |---|---|---|
-| G1 Frame title without a box | the title is always a full-width `beamercolorbox` bar, with the logo at its right end | a title style "plain": no fill, no logo, own font size/weight, own top position |
-| G2 Title alignment | always left | `left` / `center` as a deck default plus a per-frame key, e.g. `\begin{standardframe}[t,titlecenter]{Outline}` |
-| G3 Page border | none | a rectangle with insets, line width, colour; on which frame kinds |
-| G4 Background picture per frame kind | only the watermark (one template for all frames) | a picture (or any TikZ) per kind: title/section/divider frames vs content frames, with placement, scale, clip, opacity |
-| G5 Footer under the border | the footer is a box of `\SMFooterBoxHeight` at the bottom; the left text is the deck's footer text, then "(slide id …)", then the number | a footer without box, italic, left text + number only, placed below the border; the box can go (`none`) |
-| G6 Title frame content | `\titleframe{title}{subtitle}` in a coloured box | the Word title page layout (title, author, affiliation, venue) and the paper-title layout (authors with marks, affiliations, logo row, journal) without a box |
-| G7 Divider frame | `sectionframe` = coloured bar + content | "Study n" + big title + citation, centred, full seal |
-| G8 Outline with progress | nothing (beamer's `\tableofcontents` is not used in SlideMage) | optional: a list where item n is current, earlier ones gray |
+| G1 Title without a box | the title is a full-width `beamercolorbox` bar with the logo (plus a white patch and a redraw) at its right end | no fill, no logo; same geometry |
+| G2 Title alignment | always left | `left`/`center`, deck default plus per frame |
+| G3 Page border | none | a rectangle: insets, width, colour, per frame kind |
+| G4 Background per frame kind | only the watermark: one template, reset on every frame | seal (or any picture) per kind, composed with border and watermark |
+| G5 Footer without box, under the border | a filled box; only the text size is a hook | box `none`, italic text; content unchanged (D6) |
+| G6 Title and paper-title frame | `\titleframe{title}{subtitle}` in a coloured box, `\Huge`/`\Large` hard-coded | a plain style with author, affiliation, logo row, venue/journal |
+| G7 Divider frame | `sectionframe` = coloured bar + body | plain style: centred big title, body under it, full seal |
+| G8 Fonts in themes | a theme may ship only its template, layout profile and `schemes/`; fonts are found by file name in the TeX distribution | `fonts/` in a theme package, found by every compile, preview, snapshot and export |
+| G9 Outlined text boxes | blocks always have a coloured title bar | see choice C4 |
 
-## 4. Approach
+Out of scope (D5): the coloured progress outline.
 
-Two ways to give the frame types this look:
+## 4. Approach (decided: A)
 
-- **A. Framework hooks (recommended).** Close gaps G1–G5 in SlideMage itself as new catalog hooks (each off by default,
-  so every existing template renders byte-identical, proven with `tools/framework_regression.py`), then write the theme
-  as values only. This follows the rule of `docs/plans/template-owned-layout-and-own-theme.md` ("The framework keeps
-  the frame-type commands. Templates set the values those commands read … They never carry copies of the
-  commands"), keeps previews, the automatic Top Margin, side footnotes and `\SMContentTopShift` consistent (they read
-  those same hooks), and lets the theme editor offer the new hooks later. Decks keep `standardframe`, `titleframe`,
-  `sectionframe`, … unchanged: switching the template switches the look, which is what "re-define the frame types we
-  already use" asks for.
-- **B. Theme-only.** The theme `\renewenvironment`s the frame types after `\input{SlideMage_base}`. Faster to start,
-  but every framework change to those environments has to be copied by hand, and the layout code that measures the
-  title bar (Top Margin, side footnotes, section-frame probes) would not know about the new title.
+New **catalog hooks in the framework**, each off by default so every existing template renders byte-identical, and a
+theme that only sets values. Decks keep `standardframe`, `titleframe`, `sectionframe`, …; switching the template
+switches the look. This follows `docs/plans/template-owned-layout-and-own-theme.md` ("the framework keeps the frame-type
+commands; templates set the values those commands read").
 
-G6–G8 are content layouts rather than geometry. With A they become small framework additions too: `\titleframe` gets
-optional keys (`author`, `affiliation`, `venue`, `logos`, `journal`) that a template's title style places, and
-`sectionframe` gets a "plain" style that the theme selects. G8 (`\outlineframe`) is optional, see D5.
+## 5. Design
 
-## 4a. Design notes from reading the code (2026-11-23; not yet folded into the steps below)
+Names are proposals. Each new name goes into the catalog in `SlideMage_setup.tex` with a comment, into the hover help,
+and into the inventory of `docs/plans/theme-editor.md` (which already lists "frame title alignment" and "logo
+placement" as gaps).
 
-The user asked (2026-11-23) for the plan only, no implementation. These findings refine steps 2–6; the next session
-should fold them into section 5 and then show the user the finished plan before building.
+### 5.1 Frame title: style and alignment (G1, G2)
 
-- **Frame options** (`beamerthemeSlideMage.sty` ~300): `\__SM_add_frame_key:nn{<key>}{<env>}` opens an environment for
-  the frame and closes it with the frame. `standardframe[#1]{#2}` passes `#1` to beamer's frame (`\SMOpenFrame`,
-  base ~1847, ~3396), so a key `titlealign=center` written as `\begin{standardframe}[t,titlealign=center]{Outline}`
-  works with no new argument. Deck default: a catalog macro `\SMFrametitleAlign{left|center}`.
-- **G1 plain title, smallest hook:** keep the title bar's *geometry* (the `beamercolorbox` of `SMSubsameline`,
-  sty ~1195, and `SMNoInlineLogo`, ~1577) so the automatic Top Margin, `\SMContentTopAlign`/`\SMTitleBarBottomAlign`,
-  the side-footnote strip and the section-frame probe all stay valid; only drop the fill (`\SMTitleBoxColor` =
-  `none`) and the logo with its white patch and redraw (`\SMInstituteLogo`, `\SMInstituteLogoGraphic`, the frametitle
-  hook, sty ~1244–1330). Needed: `\SMInstituteLogoPath` empty (or `\SMTitleLogo{none}`) must be legal — base ~909
-  measures the logo with `\includegraphics` and `\SMApplyColorRoles` does `\colorlet{SMColorA}{\SMTitleBoxColor}`
-  (sty ~220), both of which break on `none` today. The title's vertical place inside the border comes from the
-  existing `\SMFrametitleTopPadding`; the title font is already `\large\bfseries` (≈ the Word decks' 12 pt).
-  Centred alignment: symmetric left/right skips (with the logo column reserved on both sides when a logo exists).
-- **G3 border + G5 footer, one idea:** make the border's bottom inset *equal* `\SMFooterBoxHeight` (derived, not a
-  separate number) and set the footer box fill to `none`. Then the footer text sits in the strip under the border
-  exactly like the Word decks, and footnotes, which are already placed above the footer box
-  (`\SMFootnoteFooterGap`), stay inside the border with no new geometry. The footer box is a TikZ node
-  `fill=\SMFooterBoxColor` (sty ~2231): `none` there is TikZ's own no-fill, but `\SMFooterBoxColorDefault` also goes
-  through the role code (`\SM@rolehook{footer_fill}`, setup ~471), which needs a `none` case. Footer shape: add
-  `\SMFooterTextFont` beside `\setbeamerfont{frame footer}{size=\SMFooterTextSize}` (base ~2289). Content unchanged (D6).
-  Left/right/top insets and line width/colour are new catalog lengths; text margins (`\SMTextMarginLeft/Right`,
-  measured Word value ≈ 18.3 pt) are already hooks.
-- **G4 background layers:** beamer's `background` template is reset on **every** frame by the watermark code
-  (`\BeforeBeginEnvironment{frame}`, sty ~380). Replace that with one template `SMLayers` that draws, in order:
-  the picture for the frame's kind, the border (if on for that kind), the watermark (if on). Each frame type sets a
-  kind (`content` default; `title` in `\titleframe`; `section` in `sectionframe`; `none` for `[standout]` and
-  `\quoteframe`) in a global macro reset at the frame's end. API: `\SMSetBackground{<kind>}{<TikZ code>}` and a helper
-  `\SMBackgroundPicture[height=..., at=..., shift=..., opacity=...]{file}` that clips to the page. Wrap it in
-  `\SMArtifactBegin{/Type /Background}` like the title frame's box (tagged PDF). Embed the seal **once** per PDF
-  (`\saveimageresource`/a saved box), and test that a 100-page deck grows by less than the seal's 263 kB.
-  Dark mode: modes may change colours *and* the logo (theme-editor decision 6), so the seal file/opacity may be
-  per mode (a white seal on the dark canvas).
-- **Frames that touch the page edge** in a bordered theme (proposed defaults, confirm while building):
-  `sideimageframe` image stops at the border's inside edge; `\quoteframe` box inset to the border; `[standout]`
-  keeps a full-page fill (its own role `standout_fill`, already exists), no border; `highlightframe` in the plain
-  style colours the title text with `SMHighlightColor` instead of a bar.
-- **G6 `\titleframe`** (base ~4960) is `\newcommand{\titleframe}[2]`, `[plain,t]` (no footer, matching the Word title
-  pages), with `\Huge\bfseries` and `\Large` hard-coded. Change to `\NewDocumentCommand{\titleframe}{O{} m m}`
-  (old calls unchanged) with keys `author`, `affiliation`, `logos={a.pdf,b.png}`, `logoheight`, `venue` (also used
-  for the journal line), and font hooks `\SMTitleframeTitleFont`/`SubtitleFont`/`AuthorFont`/`AffiliationFont`; a
-  style `\SMTitleframeStyle{box|plain}`. Plain: no box/logo, centred title, subtitle, author (italic), affiliation
-  (small), evenly spread logo row, venue near the bottom. The paper-title slide (Cluj p. 6) is the same command:
-  superscripts and the underlined own name are written in the key text. D5: no progress outline.
-- **G7 `sectionframe`** (base ~5462): `\SMSectionframeStyle{bar|plain}`; plain = centred big bold title, the body
-  (citation) centred under it, footer kept, `section` background (full seal).
-- **Fonts in themes (step 5a), what the code does today:** `themes.check_names` (themes.py ~139) allows only
-  top-level files, `schemes/` and `OPTIONAL_DIRS`; add `fonts/` with `.otf`/`.ttf` only and a required licence file.
-  Profiles load fonts **by file name** (`SlideMage_layout_fira.tex`: `\setsansfont{FiraSans-Light.otf}`), which
-  luaotfload resolves through kpathsea, not TEXINPUTS (`compiler.build_env` ~677 only extends TEXINPUTS). Spike
-  first, on MiKTeX and TeX Live: (A) the theme's `fonts/` on `OPENTYPEFONTS`/`TTFONTS` in `build_env`, or (B) the
-  wrapper defines the theme's font folder and the profile uses fontspec `Path=`. Then: preview equivalence must
-  accept the new env var/font folders and digest the font files (`preview_build.py` ~71/261/331 list the env keys it
-  records); deck snapshots copy the fonts (`deck_snapshot.py`, `project.snapshot_compile_env`); Export LaTeX copies
-  `fonts/` (`theme_export.py` ~131 copies `schemes/` today). Math fonts mean `unicode-math` in that profile
-  (today: `no-math` + `\usefonttheme[onlymath]{serif}`) — only in the new profiles, never silently in `fira`.
-  For the comparison, uncalibrated trial profiles are enough; calibrate (`tools/calibrate_font_profile.py`) only
-  the chosen one. Existing themes (user, 2026-11-23): uni-graz uses the bundled `fira` profile, so either it ships
-  Fira Sans/Mono in its own `fonts/` (same file names as the TeX distribution's: check that the metrics are
-  identical, or the regression shows shifts) or the framework ships the fonts of its bundled profiles once for all
-  themes — decide when building; the user's aim is that the fonts always stay available.
-- **Catalog and editor:** every new name goes into `SlideMage_setup.tex`'s catalog with a comment, into the hover
-  help, and into `docs/plans/theme-editor.md`'s inventory (it already lists "frame title alignment" and "logo
-  placement" as gaps).
+- `\SMFrametitleStyle{bar|plain}` (default `bar`). `plain` keeps the **geometry** of the title bar (the
+  `beamercolorbox` of the `SMSubsameline` and `SMNoInlineLogo` templates), so the automatic Top Margin, the
+  side-footnote strip, the section-frame probe and `\SMContentTopShift` stay valid; it only leaves out the fill and the
+  logo (the in-flow `\SMInstituteLogo`, the white patch and the redraw of the frametitle hook, sty ~1244–1330).
+- A theme without a logo must be legal: an empty `\SMInstituteLogoPath` means "no logo". Three places assume a logo
+  today: the width measurement (`\settowidth{\SMLogoWidth}{\includegraphics…}`, base ~909); the derived
+  `\SMTitleBarBottomAlign` (base ~327, computed from `\SMLogoHeight`; without a logo it must come from the title's own
+  box); and `\colorlet{SMColorA}{\SMTitleBoxColor}` (sty ~220), which must accept `none`.
+- `\SMFrametitleAlign{left|center}` (default `left`) and a frame key `titlealign=left|center`, defined with
+  `\__SM_add_frame_key:nn` (sty ~300) and written `\begin{standardframe}[t,titlealign=center]{Outline}`:
+  `standardframe` passes its option to beamer's frame (`\SMOpenFrame`, base ~1847), so no new argument. Centring uses
+  symmetric left/right skips (with a logo, the logo column is reserved on both sides, so the title is centred on the
+  page).
+- The title's font (today `\large\bfseries`, ≈ the Word decks' 12 pt) and its position (`\SMFrametitleTopPadding`,
+  `\SMFrametitleLeftPadding`) are existing hooks; the theme sets them to the measured values (section 1).
 
-## 5. Steps
+### 5.2 Page border and footer (G3, G5)
 
-Two repositories: SlideMage (public, framework hooks, one minor release) and a new private theme repository.
+- `\SMPageBorder{on|off}` (default off), `\SMPageBorderWidth`, `\SMPageBorderColor`, insets
+  `\SMPageBorderInsetTop/Left/Right`. The **bottom inset is not a number of its own: it equals `\SMFooterBoxHeight`**,
+  so the border's bottom edge lies on the footer box's top edge. With the footer box fill `none`, the footer text then
+  sits in the strip under the border, as in the Word decks, and footnotes (placed above the footer box by
+  `\SMFootnoteFooterGap`) stay inside the border with no new geometry. The theme sets `\SMFooterBoxHeight` to the
+  measured 13.6 pt.
+- Footer box `none`: `\SMFooterBoxColorDefault{none}`. The box is a TikZ node `fill=\SMFooterBoxColor` (sty ~2231),
+  where `none` already means no fill, but the colour also goes through the role code (`\SM@rolehook{footer_fill}`,
+  setup ~471) and through `highlightframe`'s own footer colour; both need a `none` case.
+- `\SMFooterTextFont` (default empty) beside `\setbeamerfont{frame footer}{size=\SMFooterTextSize}` (base ~2289); the
+  theme sets `\itshape`. The content (left text, slide id and version, number) is unchanged (D6).
+- The border is drawn in the background layer (5.3), so slide content covers it where they overlap.
 
-**SlideMage (branch `feat/research-theme-hooks`, own PR, one minor version):**
+### 5.3 Background layers (G4)
 
-1. **Seal preparation** (no code): trace the seal to `seal.pdf`, check it at 100 % and 400 % beside the PNG and the Word
-   scan; fallback per section 2. Output goes to the theme repo only.
-2. **G1 + G2, frame title style and alignment.** New catalog hooks, e.g. `\SMFrametitleStyle{bar|plain}`,
-   `\SMFrametitleAlign{left|center}`, `\SMFrametitleSize`, plus the frame key `titlealign=left|center` (or
-   `titlecenter`/`titleleft`), read by the `SMSubsameline` template and by every place that measures the title bar
-   (Top Margin, `\SMContentTopShift`, side-footnote strip, sectionframe probe). Default `bar` + `left` = today.
-3. **G3, page border.** `\SMPageBorder{on|off}`, `\SMPageBorderInset{Top,Bottom,Left,Right}`, `\SMPageBorderWidth`,
-   `\SMPageBorderColor`, drawn in the background layer under everything; the text margins and the content bottom
-   follow from the insets so nothing collides.
-4. **G4, background per frame kind.** `\SMSetBackground{content|title|section}{<TikZ>}` with a helper
-   `\SMBackgroundPicture[opacity=…,height=…,anchor=…,shift=…,clip]{file}`; it composes with the border and with the
-   watermark (which keeps working).
-5. **G5, footer.** `\SMFooterBoxColorDefault{none}` (no box drawn at all) and a footer font shape hook
-   (`\SMFooterTextFont`). The content stays as it is (text, slide id and version, number; D6). Position: a baseline
-   hook relative to the border's bottom.
-5a. **Fonts inside a theme (D2).** Allow font files in a theme package (`fonts/`, OFL licence required), let a layout
-   profile load them by path (fontspec `Path=` resolved on TEXINPUTS), and include them in deck snapshots and
-   Export LaTeX like the scheme files. Then a layout profile per candidate font pair, calibrated with
-   `tools/calibrate_font_profile.py`, for the comparison on the representative slide.
-6. **G6 + G7, title and divider frame styles.** `\titleframe` optional keys and a plain style; `sectionframe` plain
-   style. Defaults reproduce today's frames exactly.
-7. **Tests + regression.** Unit tests for each hook (defaults change nothing, each value has an effect), the manual
-   and the design handbook compiled under `slidemage` and `grayscale` and checked byte-identical with
-   `tools/framework_regression.py`; hover help entries for the new names; `CHANGELOG` fragment; manual page for the
-   hooks.
+- Today the watermark code sets beamer's `background` template on **every** frame (`\BeforeBeginEnvironment{frame}`,
+  sty ~380). It becomes one template, `SMLayers`, that draws in this order: the picture of the frame's **kind**, the
+  border (if on for that kind), the watermark (if on). By default there is no picture and no border, so only the
+  watermark is left, as today.
+- Kinds: `content` (default), `title` (`\titleframe`), `section` (`sectionframe`), `none` (`[standout]`,
+  `\quoteframe`). Each frame type sets its kind in a global macro, reset when its frame ends.
+- `\SMSetBackground{<kind>}{<TikZ code>}`, and a helper `\SMBackgroundPicture[height=…, at=…, shift=…, opacity=…]{file}`
+  that clips to the page. `\SMPageBorderKinds{content,title,section}` says on which kinds the border is drawn.
+- Wrapped in `\SMArtifactBegin{/Type /Background}` (tagged PDF), like the title frame's box.
+- **The seal is embedded once per PDF** (a saved image resource, not a fresh `\includegraphics` on each page). Test: a
+  100-page deck grows by less than the seal file's 263 kB.
+- Dark mode: modes may change colours and the logo (theme-editor decision 6), so the picture and its opacity may differ
+  per mode. The research theme starts with light only (choice C3).
 
-**Theme repository `SlideMage/slidemage-theme-stefanpalan-research` (private, like uni-graz):**
+### 5.4 Title and paper-title frame (G6)
 
-8. **Theme package**: `theme.toml`, `SlideMage_template_stefanpalan-research.tex` with the values of section 1 (palette black /
-   `#0070C0` / `#C00000` / `#808080`, en-dash bullets, plain titles 12 pt bold, border, seal backgrounds, footer),
-   `schemes/scheme_stefanpalan_research/seal.pdf`, `README.md` (private, the seal is the University's), `LICENSE`, `CHANGELOG.md`,
-   `help.toml` for any theme-only commands, `preview.png`.
-9. **Sample deck**: the first 20 pages of the Cluj keynote rebuilt as SlideMage slides (title, paper title, outline,
-   left/centred content, picture + source, text boxes, study divider, regression table, references), compiled and
-   put side by side with the Word PDF; differences listed and fixed.
-10. **Release** `v1.0.0` with `tools/make_theme_package.py`, install from GitHub, check in the real app (template
-    picker, previews, Present).
+- `\titleframe` becomes `\NewDocumentCommand{\titleframe}{O{} m m}`, so every existing call works unchanged. Keys:
+  `author`, `affiliation`, `logos={a.pdf,b.png,…}`, `logoheight`, `venue` (also the journal line).
+  `\SMTitleframeStyle{box|plain}` (default `box` = today) and font hooks `\SMTitleframeTitleFont` (today
+  `\Huge\bfseries`), `\SMTitleframeSubtitleFont` (today `\Large`), `…AuthorFont`, `…AffiliationFont`, `…VenueFont`.
+- `plain`: no box, no logo; centred title, subtitle, author (italic), affiliation (small), an evenly spread row of
+  logos at one height, the venue near the bottom; kind `title` (full seal); still `[plain]` (no footer), like the Word
+  title pages. In the `box` style the new keys are placed under the subtitle in the same order, so they are useful
+  there too.
+- The **paper-title slide** (Cluj p. 6) is the same command: the superscript affiliation marks and the underlined own
+  name are written in the key text (`\textsuperscript{a,b}`, `\underline{…}`).
 
-## 6. Decisions for the user
+### 5.5 Divider frame (G7)
 
-**Answers (2026-11-22):**
+`\SMSectionframeStyle{bar|plain}` (default `bar`). `plain`: the title centred, large and bold (font hook
+`\SMSectionframeTitleFont`), the body (the citation) centred under it, footer kept, kind `section` (full seal). The
+"Study 1" line is part of the title (`Study 1\\ Can information …`).
+
+### 5.6 Frames that touch the page edge, in a bordered theme (choice C1)
+
+Proposed: `sideimageframe`'s image stops at the border's inside edge; `\quoteframe`'s block is inset to the border;
+`[standout]` keeps a full-page fill and no border; `highlightframe` in the plain title style colours the title text with
+`SMHighlightColor` instead of a bar. All of this applies only while the border or the plain style is on.
+
+### 5.7 Fonts in themes (G8)
+
+- **Package rules** (`themes.check_names`, ~139; `docs/THEME_PACKAGE.md`): allow a top-level `fonts/` with `.otf` and
+  `.ttf` files only, plus licence texts; a `fonts/` without a licence file is refused. The theme export
+  (`theme_export.py` ~131, which copies `schemes/` today) copies `fonts/` too.
+- **Finding the fonts.** Profiles load fonts **by file name** (`\setsansfont{FiraSans-Light.otf}`), which luaotfload
+  resolves through kpathsea; `compiler.build_env` (~677) only extends `TEXINPUTS`, which fonts do not use. A spike
+  decides between (A) the theme's `fonts/` on `OPENTYPEFONTS`/`TTFONTS` in `build_env`, and (B) the compile wrapper
+  passing the theme's font folder to fontspec's `Path=`. It must work on MiKTeX (the user's) and TeX Live, in a compile
+  and in a preview.
+- **Previews** (`docs/PREVIEW_RENDER_EQUIVALENCE_CONTRACT.md`): the new env var or folder is an accepted input
+  (`preview_build.py` ~71/261/331 list the env keys it records), and the render digest includes the font files, so a
+  font update renders again. **Deck snapshots** copy the fonts (they compile without theme folders). **Export LaTeX**
+  copies them, with a working path in the exported folder.
+- **Math fonts** need `unicode-math` in the profile (today every profile uses `no-math` and
+  `\usefonttheme[onlymath]{serif}`): only in the new profiles, never silently in `fira`.
+- **Candidates** (D2), each a text family with a matching OpenType math font, all under the SIL Open Font Licence or
+  the GUST Font Licence (redistribution allowed with the licence text; check each at download): Fira Sans + Fira Math;
+  Lato + Lete Sans Math; Noto Sans + Noto Sans Math; IBM Plex Sans + IBM Plex Math; Libertinus Sans + Libertinus Math;
+  NewComputerModern Sans + NewCM Sans Math. Source Sans 3 has no matching math font, so it is dropped unless paired
+  with another family's math font.
+- **Existing themes** (user, 2026-11-23: "add the fonts to the existing themes as well"): choice C2.
+
+## 6. Steps
+
+Three SlideMage pull requests (against `develop`, each with a `changes/` fragment; the release sets the version) and the
+theme repository. **Nothing is built before the user's go on this plan.**
+
+**F1. SlideMage: title, border, footer and background hooks** (5.1–5.3, 5.6, and C4 if chosen). Branch
+`feat/research-theme-hooks` (exists, holds this plan). Tests: the defaults change nothing (`tools/framework_regression.py`:
+the manual and the design handbook under `slidemage` and `grayscale`, plus uni-graz, byte-identical); each hook has an
+effect (small decks compiled in the test suite: plain title left and centred, no logo, border on and off per kind,
+footer `none` and italic, a background per kind with the watermark on top, the seal embedded once); the Top Margin and
+side footnotes measured on a plain-title frame with long, wrapped titles, a subtitle and a `[c]` frame. Hover help,
+catalog comments, the theme-editor inventory.
+
+**F2. SlideMage: title-frame and divider styles** (5.4, 5.5). The same kind of tests; the old `\titleframe{…}{…}` calls
+in the manual and the handbook stay byte-identical.
+
+**T1. Theme `stefanpalan-research` 0.1** (after F1 and F2 are merged, or built against their branches). Make
+`D:\Dropbox\repos\slidemage-theme-stefanpalan-research` a git repository (private,
+`SlideMage/slidemage-theme-stefanpalan-research`) and decide where `work/` goes (packaging note, section 2).
+`theme.toml`; `SlideMage_template_stefanpalan-research.tex` with the values of section 1: palette black / `#0070C0` /
+`#C00000` / `#808080`; en-dash bullets in black; plain titles, left by default; text margins ≈ 18.3 pt; border 0.62 pt
+black, insets 10.6 / 13.6 pt; footer box 13.6 pt, `none`, italic text; seal for kinds `title` and `section` centred
+at 0.99 paper height, for kind `content` at ≈ 2.25 paper height centred on the top-left corner, opacity ≈ 0.07; layout
+profile `fira` for now. `README.md` (private: the seal is the University's), `LICENSE`, `CHANGELOG.md`, `help.toml`,
+`preview.png`.
+
+**T2. Representative slide, then a sample deck.** First one representative slide (Cluj p. 13: left title, bullets on two
+levels, an outlined text box, plus inline and display math with Greek letters), then the first 20 pages of the Cluj
+keynote rebuilt (title, paper title, centred and left titles, a picture with its source, a regression table, a study
+divider, references), compiled and set side by side with the Word PDF; the differences listed and fixed.
+
+**F3. SlideMage: fonts in themes** (5.7). The spike first; then the package rules, `build_env`, previews, snapshots,
+export and `docs/THEME_PACKAGE.md`. Tests: a test theme with a font in `fonts/` compiles, previews, snapshots and
+exports with that font embedded; a `fonts/` without a licence is refused. Independent of F1/F2, so it can run in
+parallel with them.
+
+**T3. Font comparison** (D2). Uncalibrated trial profiles in the theme, one per candidate; the representative slide
+rendered in each and shown side by side. Only the chosen one is calibrated (`tools/calibrate_font_profile.py`) and
+becomes the theme's profile, with its fonts in `fonts/`.
+
+**T4. Release** `v1.0.0` with `tools/make_theme_package.py`; install from GitHub; check in the real app (template
+picker, previews, Present, a deck snapshot, Export LaTeX).
+
+**U1. Fonts for the existing themes** (C2): uni-graz (and any other theme package) gets its fonts, in new releases.
+
+## 7. Decisions
+
+**Answered (2026-11-22/23):**
 
 - **D1: A**, framework hooks.
-- **D2: free fonts** that have the full range of math and Greek symbols and can be **embedded in the theme** (shipped
-  inside the theme package, not installed separately). Once a representative slide exists, the user wants to see and
-  compare several options. Candidates (each a text family with a matching OpenType math font): Fira Sans + Fira Math
-  (SlideMage's default); Lato + Lete Sans Math; Noto Sans + Noto Sans Math; IBM Plex Sans + IBM Plex Math; Source
-  Sans 3 + a sans math font; Libertinus Sans + Libertinus Math; NewComputerModern Sans + NewCM Sans Math. Shipping
-  font files in a theme is not allowed by `docs/THEME_PACKAGE.md` today ("Nothing else"): a framework step must allow
-  font files (`.otf`/`.ttf` under e.g. `fonts/`, with their OFL licence) and let the layout profile load them by path.
-  **(2026-11-23)** Once themes can carry fonts, add the fonts to the **existing themes as well** (uni-graz, and any
-  other theme package), so the fonts always stay available, as long as their licences allow it (OFL/Apache: yes,
-  with the licence text in the package; check each font).
-- **D3: a separate private theme, key `stefanpalan-research`** (2026-11-23; repository
+- **D2: free fonts** with full math and Greek, **shipped inside the theme**; several compared on a representative slide
+  (T3). Once themes can carry fonts, the fonts go into the **existing themes as well**, where the licences allow it.
+- **D3: a separate private theme, key `stefanpalan-research`** (repository
   `SlideMage/slidemage-theme-stefanpalan-research`, work folder `D:\Dropbox\repos\slidemage-theme-stefanpalan-research`).
-- **D4: spend real effort on the seal** (it is used a lot); try several versions; installing tools is fine.
-  **(2026-11-23) v4b chosen as the base**; a second round of variants of v4b requested.
-- **D5 (2026-11-23): build the paper-title frame (G6, with authors, affiliations, logos, journal line) in the first
-  release; no progress outline (G8)** — the coloured outline is done by hand with `\textcolor`.
-- **D6: keep the footer content as it is** (the slide version stays; the left text is configurable already). Only the
-  footer's look changes: no visible box, placed under the border.
+- **D4: seal v4b4 "sharp"**, after two rounds of variants (section 2).
+- **D5: the paper-title slide is built; no progress outline** (done by hand with `\textcolor`).
+- **D6: footer content unchanged** (slide id and version stay); only its look changes.
 
-The questions as first asked:
+**Small choices left (recommendation first; each can be settled at the step named):**
 
-- **D1 Approach**: A (framework hooks, recommended) or B (theme-only overrides)?
-- **D2 Font**: Calibri, as in the Word decks (Windows only, not redistributable: a new layout profile
-  `SlideMage_layout_calibri.tex`, calibrated with `tools/calibrate_font_profile.py`), Carlito (free, metric-compatible
-  with Calibri, would need installing), or keep Fira Sans (SlideMage's default, no profile work)?
-- **D3 Theme key and relation to uni-graz**: a separate private theme (e.g. `uni-graz-research`) next to `uni-graz`, or
-  this look as part of the uni-graz theme? A colour mode cannot carry it (modes are colours and logo only), so the
-  latter would mean switching between title styles inside one template — the separate theme is simpler.
-- **D4 Seal**: may I install potrace (or the `potracer` Python package) for the trace, and is the "rounder, softer"
-  look of the Word scan what you want, or a crisp trace of your PNG?
-- **D5 Scope**: include the paper-title frame (G6 with logos and affiliations) and the progress outline (G8) in the
-  first release, or start with title, divider, content and footer?
-- **D6 Footer text**: the decks put "*Paper title (Author list, own name underlined)*" in the footer. Take it from the
-  deck's existing footer text field as written, or add author/affiliation fields?
+- **C1 (F1) Frames that touch the page edge in a bordered theme:** as proposed in 5.6.
+- **C2 (U1) Fonts for themes on SlideMage's own `fira` profile (uni-graz):** (a) the framework ships the fonts of its
+  bundled profiles once (Fira Sans and Fira Mono; Latin Modern comes with every TeX), so every theme on those profiles
+  has them; or (b) each such theme ships Fira in its own `fonts/`, as asked literally. Recommended: (a), since one copy
+  serves all themes and cannot drift between them. Either way, check that the shipped Fira has the same metrics as the
+  TeX distribution's (otherwise the regression shows shifts).
+- **C3 (T1) Dark mode for the research theme:** none at first (the Word decks are light); a later mode would use a
+  white seal.
+- **C4 (F1) The outlined text boxes of the Word decks** (thin black outline, white fill, bold first line; Cluj p. 7 and
+  13, used often): (a) a framework block style `\SMBlockStyle{filled|outlined}` that the theme switches on, so `block`,
+  `infoblock`, … get that look; or (b) slides draw them by hand. Recommended: (a), a small hook in F1.
+
+## 8. Risks
+
+- **A title bar without a logo:** several derived lengths assume a logo (5.1); hence the regression on long, wrapped
+  titles, subtitles and `[c]` frames in F1, not just a single slide.
+- **Fonts through kpathsea on MiKTeX:** not tried yet (the reason for the spike in F3). If neither (A) nor (B) works
+  reliably, the fallback is the theme installer copying the fonts into a SlideMage-owned folder that is on the font path.
+- **unicode-math** changes how some math commands behave (`\mathbf`, `\boldsymbol`, …); slides with math need a check
+  in the chosen profile.
+- **Transparency** (`opacity`) on every page: check printing and older PDF viewers. The fallback is the `grey07` seal
+  drawn without opacity, which looks the same on a white page.
+- **File size and preview time:** the seal is embedded once per PDF (5.3); previews draw the background on every slide.
