@@ -4478,3 +4478,51 @@ NEW: The alt-text archive (keeps the descriptions of deleted and archived slides
 - Open them once in SlideMage v0.17 first; this version no longer offers the update for older projects.
 - A word that is formatted in part is skipped instead of being reported as misspelled.
 - A link text such as https://en.wikipedia.org/w/index.php?title=Data\_dredging\&oldid=1 is skipped whole.
+
+v0.17.40 (2026-11-22, release of 5 changes): Reworked, shorter menus with headings, and a comparison view for archiving unused content.
+
+New (direct request: the menus are far too crowded, so the user cannot find what they need): Rework of the menus (docs/handover.md, task rework-menus). menus.py: MENU_BAR is re-laid-out (new Project and Present menus, Housekeeping folded into Project, Build starts with a "Compile PDF" section, Deck and Slide menus with headings), `Item` shows a command under a shorter title than the registry's, build_compile_menu shares COMPILE_PDF and TRANSCRIPTS with Build, the pinned deck group is headed "Pinned". New commands: slide:section_after, section:slide_start, section:section_after, transcript:both; slide commands renamed (Slide before/after, Section before/after, Translated slide...). Slide list menus (one slide, several, section) use headings and Visibility / Move to section flyouts. Tab menu: Duplicate tab, platform wording of the reveal entry (open_path.REVEAL_TEXT). Deck settings gets a Tags tab (GroupPicker, deck_actions._save_tags). The preview menu is Open / Render only; the selection-as-frame / selection-as-element render and the reveal step are removed all the way down (preview_view, preview_requests.RenderOptions, preview_target, slide_preview, preview_cli). Tests updated.
+
+New (direct request: add a diff view to the Archive unused content dialog): Housekeeping, "Archive unused content": a file whose name slides/archive/ or media/archive/ already holds with other
+content (unused_content.COPY_DIFFERS) is listed unticked and stays where it is. The review page now has "Compare with
+the archived copy", enabled for such a row (a double click on it does the same). It opens a third page of the sheet
+(ui/dialogs/housekeeping.py, DIFF_PAGE) with the lines of the archived copy against the file
+(ui/workspace/chat/format.diff_rows(), three lines of context, styled like the chat's diff cards); for files that are
+not UTF-8 text it gives the two sizes. "Back" returns to the review with its ticks kept. Tests:
+tests/test_housekeeping_gui.py.
+
+New (direct request: in the comparison, buttons to choose which version to keep in the archive, or to leave without doing anything): The comparison page of "Archive unused content" (ui/dialogs/housekeeping.py, DIFF_PAGE) has three buttons: "Keep the
+archived copy", "Keep the one from slides/" (or media/) and "Change nothing", which goes back to the review as Back
+did. Keeping one calls the new unused_content.settle_archived_copy(): the other copy goes to the Recycle Bin
+(deck_snapshot.move_to_trash(); when that fails nothing changes and the page says so). Keeping the file archives it as
+usual; keeping the archived copy treats the file as archived (review marks and image descriptions,
+unused_content._after_archiving(), split out of archive_files()). The file's row leaves the review, the other ticks
+stay, and the list page counts again on the way back. Tests: tests/test_archive_existing_copies.py,
+tests/test_housekeeping_gui.py.
+
+Fixed (direct request: the archive review listed one image twice, and archiving unused content did nothing for files that archive/ already held): 1. alt_archive.unused_descriptions(ctx, moving) leaves out the images in `moving`: the media files the review offers to archive, whose description goes into the alt-text archive with the file anyway (unused_content.archive_files archives the entries of the files it moves). The Housekeeping scan passes the unused media files as `moving`, and alt_archive.described_images() tells which of them have a description: their row reads "media  name  (its description goes along)" and has no second row. File and description are one item, ticked or unticked together. A description whose file is not offered for archiving keeps its own row, ticked only when the file is gone.
+
+2. unused_content._archive_files used to skip a file whose name was in archive/ already, log "Skipped", and leave it in its folder, so the review listed the same files again and again and archiving them did nothing. archive_copy_state() now compares the two: an identical copy (COPY_SAME) is removed from the folder, an archived .tex text that differs only in the SM names and in comments (COPY_OLDER: after sm_rename.rename_identifiers(rename_text(archived)), the lines without their comments and without blank lines equal the file's; the archived copy loses only comments, such as the generated "Included in decks" line) is replaced by the file, and any other difference (COPY_DIFFERS) is never overwritten: the file stays where it is and the log says so. The Housekeeping review lists such a file unticked with the note "a different file of this name is in media/archive/ (or slides/archive/): it would stay".
+
+3. The intro of the review said "102 items would be moved" while the button, counting the ticked ones, said "Archive 82 items". It now says how many are listed and how many are ticked ("102 items listed, 82 ticked. The ticked ones would be moved ...") and follows the ticking.
+
+4. alt_archive.unused_descriptions() no longer lists an entry with nothing written whose file is on disk: the Images scan makes such an empty row for every image file it finds (the theme logos in schemes/ among them, which no slide ever shows), archiving it saves nothing and the next scan makes it again. An entry with text, or whose file is gone, is still offered.
+
+Tests: test_archive_existing_copies.py, test_housekeeping_descriptions_gui.py, test_alt_archive.py.
+
+Fixed (direct request: make the "x" that deletes the search term a bit bigger): kit/widgets.enable_clear_button(edit) turns on the clear button of a QLineEdit and gives the box a small QProxyStyle (_LargeClearIcon, owned by the box) that answers PM_LineEditIconSize with CLEAR_ICON_PX (22 px instead of 16). Qt sizes, places and paints the "x" from that metric, so the button grows and stays at the right end; setting the button's own size instead left it hanging over the edge. The two search boxes that used setClearButtonEnabled(True), the slide list's "Find slide by id or title" and the library's "Find by title, ID or text", call it. Checked on the Windows platform against a plain box. Test: test_clear_button_gui.py.
+
+NEW: Reworked, shorter menus with headings, and a comparison view for archiving unused content.
+- New Project menu (image descriptions, library, log, .bib and test-slides files, housekeeping) and Present menu.
+- Build starts with the PDFs; Deck and Slide menus have headings; Tags moved into the Deck settings.
+- The slide list's right-click menus have headings and fold Visibility and Move to section into sub-menus.
+- Right-clicking a tab offers Duplicate tab.
+- The preview menu is shorter; rendering a selection as a frame or element and showing a single reveal step were removed.
+- The first row of a slide's right-click menu has its own shade, sub-menus unfold when the mouse rests on them, "Remove from the deck" is red in the Slide menu too, and "Mark reviewed" only shows for a slide that still waits for its review.
+- "Housekeeping" is now "Maintenance tasks…" and the Project menu has just that one entry for its jobs; "AI setup…" is "AI settings…" at the end of the AI menu.
+- Archive unused content: for a file that stays because a different file of the same name is already archived, "Compare with the archived copy" shows what differs between the two.
+- Archive unused content: when a file and its archived copy differ, the comparison lets you keep either one in the archive (the other goes to the Recycle Bin) or change nothing.
+- An archived slide that differs from the current file only in SM names and comments is replaced by the current file; a file whose archived namesake differs otherwise is left where it is, unticked and marked in the list.
+- In the Housekeeping review of unused content, an image file and its description are one item: the description moves with the file, or both stay.
+- The review no longer lists the empty description rows the Images scan makes for image files, and its intro says how many items are listed and how many are ticked.
+- The slide list's find box and the library's search box both have it.
