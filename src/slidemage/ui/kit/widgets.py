@@ -1248,7 +1248,7 @@ class PopoverMenu(Popover):
                 row.setEnabled(enabled)
                 row.setProperty("off", not enabled)
                 row.activated.connect(self._on_activated)
-                row.hovered.connect(self._on_row_hovered)
+                row.hovered.connect(lambda r: self._on_row_hovered(r))
                 target.addWidget(row)
                 self._rows.append(row)
                 self._row_group.append(group)
