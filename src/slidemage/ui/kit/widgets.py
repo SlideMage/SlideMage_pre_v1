@@ -893,7 +893,7 @@ class MenuRow(QWidget):
     hovered = Signal(object)
 
     def __init__(self, key: str, text: str, meta: str, icon: str, tone: str, show_icon_slot: bool,
-                 swatch: str, detail: str = "") -> None:
+                 swatch: str, detail: str = "", indent: int = 0) -> None:
         super().__init__()
         self.key = key
         self.setObjectName(q.MENU_ROW)
@@ -901,7 +901,7 @@ class MenuRow(QWidget):
         self.setProperty("tone", tone)
         self.setProperty("current", False)
         layout = QHBoxLayout(self)
-        layout.setContentsMargins(SPACE.lg, SPACE.sm, SPACE.xl, SPACE.sm)
+        layout.setContentsMargins(SPACE.lg + indent, SPACE.sm, SPACE.xl, SPACE.sm)
         layout.setSpacing(SPACE.md)
         if show_icon_slot:
             layout.addWidget(IconLabel(icon, 18))
@@ -1199,6 +1199,8 @@ class PopoverMenu(Popover):
         self._layout.setContentsMargins(margin, margin, margin, margin)
         # An icon slot is reserved for every row once any row has an icon.
         slot = any(e[0] == "item" and e[4] for e in self._entries)
+        # Under section headings the rows are set in, as in the View menu of the menu bar.
+        indent = q.MENU_INDENT if any(e[0] == "header" for e in self._entries) else 0
         group, target, across, boxes = 0, self._layout, QHBoxLayout(), []
         if columns:
             across.setSpacing(SPACE.xs)
@@ -1237,7 +1239,7 @@ class PopoverMenu(Popover):
                 target.addSpacing(5)
             else:
                 _, key, text, meta, icon, tone, enabled, swatch, detail = entry
-                row = MenuRow(key, text, meta, icon, tone, slot, swatch, detail)
+                row = MenuRow(key, text, meta, icon, tone, slot, swatch, detail, indent)
                 row.setEnabled(enabled)
                 row.setProperty("off", not enabled)
                 row.activated.connect(self._on_activated)
@@ -1290,6 +1292,7 @@ class PopoverMenu(Popover):
             row = row.parentWidget()
         if row is None or row.key == self._flyout_key:
             return
+        self._set_current(self._rows.index(row))
         if row.key in self._submenus and row.isEnabled():
             self._toggle_flyout(row.key)
         else:

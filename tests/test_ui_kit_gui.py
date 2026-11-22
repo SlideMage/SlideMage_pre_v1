@@ -505,3 +505,18 @@ def test_the_pointer_on_the_flyout_or_on_its_own_row_keeps_it_open(theme, monkey
             assert menu._flyout is flyout and flyout.isVisible()
     finally:
         menu.close()
+
+
+def test_rows_under_section_headings_are_set_in_and_other_rows_are_not(theme):
+    plain = PopoverMenu()
+    plain.add_item("a", "A")
+    headed = PopoverMenu()
+    headed.add_header("Section")
+    headed.add_item("a", "A")
+    for menu in (plain, headed):
+        menu.popup_at(QPoint(100, 100))
+    try:
+        assert headed._rows[0].layout().contentsMargins().left() == plain._rows[0].layout().contentsMargins().left() + kit_qss.MENU_INDENT
+    finally:
+        plain.close()
+        headed.close()

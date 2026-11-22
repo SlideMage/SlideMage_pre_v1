@@ -253,10 +253,12 @@ def fill_menu(menu: QMenu, ctx: Context, sections) -> None:
     """Fill `menu` again with `sections`' visible commands as they are now."""
     menu.clear()
     first = True
+    headed = False
     for header, entries in sections:
         entries = [e for e in expand(ctx, entries) if _shown(ctx, e)]
         if not entries:
             continue
+        headed = headed or bool(header)
         if not first:
             menu.addSeparator()
         first = False
@@ -279,6 +281,8 @@ def fill_menu(menu: QMenu, ctx: Context, sections) -> None:
                 if action.isCheckable():
                     group = group or QActionGroup(menu)
                     group.addAction(action)
+    # Under headings the items are set in, as View's are by its radio marks (which reserve that space themselves).
+    set_property(menu, "headed", headed and not any(a.isCheckable() for a in menu.actions()))
 
 
 def _shown(ctx: Context, entry) -> bool:
@@ -308,6 +312,7 @@ class _DangerItem(QLabel):
     def __init__(self, text: str) -> None:
         super().__init__(text)
         self.setObjectName(q.MENU_DANGER)
+        self.setIndent(0)
         self.setMouseTracking(True)
 
     def _hot(self, on: bool) -> None:

@@ -55,6 +55,7 @@ MENU_ROW = "kitMenuRow"
 MENU_TEXT = "kitMenuText"
 MENU_META = "kitMenuMeta"
 MENU_HEADER = "kitMenuHeader"   # a section title in a menu of the menu bar
+MENU_INDENT = 10                # px the items of a menu with section headings are set in under them (as in View)
 MENU_TITLE = "kitMenuTitle"     # the first row of a context menu: what the menu is about, on the page shade
 MENU_DANGER = "kitMenuDanger"   # an item of a menu-bar menu that destroys something (a QMenu item cannot be red)
 MENU_SEPARATOR = "kitMenuSeparator"
@@ -302,6 +303,12 @@ def build_kit_qss(t: Tokens, icons: Mapping[str, str]) -> str:
             /* Leave room for the combo arrow and retain native control height. */
             padding: 5px 24px 5px {SPACE.xl}px;
             border-radius: {RADIUS_SM}px;
+        }}
+        QMenu[headed="true"]::item {{
+            padding-left: {SPACE.xl + MENU_INDENT}px;
+        }}
+        QMenu[headed="true"] QLabel#{MENU_DANGER} {{
+            padding-left: {SPACE.xl + MENU_INDENT}px;
         }}
         QMenu::item:selected {{
             background-color: {t.hover};
