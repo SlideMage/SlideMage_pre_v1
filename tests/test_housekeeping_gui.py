@@ -240,7 +240,7 @@ def test_a_file_whose_archived_copy_differs_can_be_compared(folders, qapp, ctx):
     assert sheet.compare_button.isEnabled()
     sheet.compare_button.click()
     assert sheet.pages.currentIndex() == sheet_module.DIFF_PAGE
-    assert sheet.windowTitle() == "Compare with the archived copy" and sheet.back_button.text() == "Back"
+    assert sheet.windowTitle() == "Compare with the archived copy" and sheet.back_button.text() == "Change nothing"
     assert not sheet.archive_button.isVisible() and "abd-EN-Gone-current.tex" in sheet.diff_title.text()
     lines = [label.text() for label in sheet.diff_lines.findChildren(sheet_module.QLabel)]
     assert lines == ["  one", "− TWO", "+ two", "  three"]
@@ -250,3 +250,46 @@ def test_a_file_whose_archived_copy_differs_can_be_compared(folders, qapp, ctx):
     sheet.files.itemDoubleClicked.emit(media)                 # a double click compares the row clicked
     assert sheet.pages.currentIndex() == sheet_module.DIFF_PAGE
     assert sheet.diff_note.text().startswith("Not a text file") and sheet.diff_lines.isHidden()
+
+
+def test_the_comparison_keeps_one_copy_and_the_review_keeps_its_ticks(folders, qapp, ctx, monkeypatch):
+    """Keep the archived copy: the file goes to the Recycle Bin, its row leaves the review, the other ticks stay;
+    the list page counts again on the way back."""
+    trashed = []
+    monkeypatch.setattr(sheet_module.deck_snapshot, "move_to_trash", lambda path: trashed.append(path.read_text(
+        encoding="utf-8")) or path.unlink() or True)
+    archive = folders / "slides" / "archive"
+    archive.mkdir()
+    slide = folders / "slides" / "abd-EN-Gone-current.tex"
+    slide.write_text("new\n", encoding="utf-8")
+    (archive / slide.name).write_text("old\n", encoding="utf-8")
+    sheet = open_sheet(Window(ctx), page=ARCHIVE_PAGE)
+    rows = {sheet.files.item(i).text().split()[0]: sheet.files.item(i) for i in range(sheet.files.count())}
+    rows["media"].setCheckState(Qt.CheckState.Unchecked)
+    sheet.files.itemDoubleClicked.emit(rows["slide"])
+    assert sheet.keep_archived_button.isVisibleTo(sheet) and sheet.keep_file_button.isVisibleTo(sheet)
+    assert sheet.keep_file_button.text() == "Keep the one from slides/"
+    sheet.keep_archived_button.click()
+    assert trashed == ["new\n"] and not slide.exists() and (archive / slide.name).read_text(encoding="utf-8") == "old\n"
+    assert sheet.pages.currentIndex() == ARCHIVE_PAGE and sheet.files.count() == 1
+    assert sheet.files.item(0).checkState() == Qt.CheckState.Unchecked          # the media row kept its tick
+    assert "kept the copy that was in slides/archive/" in sheet.archive_result.text()
+    assert not sheet.keep_archived_button.isVisibleTo(sheet)
+    sheet.back_button.click()
+    wait_until(lambda: sheet._scan is None)
+    assert sheet.archive.sub.text().startswith("0 slides and 1 media file")
+
+
+def test_keeping_the_file_replaces_the_archived_copy(folders, qapp, ctx, monkeypatch):
+    monkeypatch.setattr(sheet_module.deck_snapshot, "move_to_trash", lambda path: path.unlink() or True)
+    archive = folders / "slides" / "archive"
+    archive.mkdir()
+    slide = folders / "slides" / "abd-EN-Gone-current.tex"
+    slide.write_text("new\n", encoding="utf-8")
+    (archive / slide.name).write_text("old\n", encoding="utf-8")
+    sheet = open_sheet(Window(ctx), page=ARCHIVE_PAGE)
+    row = next(sheet.files.item(i) for i in range(sheet.files.count()) if sheet.files.item(i).text().startswith("slide"))
+    sheet.files.itemDoubleClicked.emit(row)
+    sheet.keep_file_button.click()
+    assert not slide.exists() and (archive / slide.name).read_text(encoding="utf-8") == "new\n"
+    assert "moved into slides/archive/" in sheet.archive_result.text()
