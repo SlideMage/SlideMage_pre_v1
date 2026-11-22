@@ -83,6 +83,10 @@ NOT_READ_BACK = {
     "SMWarningSignPadding": "padding in \\SMWarningSign",
     "SMWarningSignBorderWidth": "border of \\SMWarningSign",
     "SMTopMargin": "a macro, checked by tools/check_layout.py's top check on every deck (see test_top_margin_...)",
+    "SMPageBorderWidth": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
+    "SMPageBorderInsetTop": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
+    "SMPageBorderInsetLeft": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
+    "SMPageBorderInsetRight": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
 }
 
 

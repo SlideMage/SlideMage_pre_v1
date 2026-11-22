@@ -1,0 +1,148 @@
+"""The hooks of docs/plans/research-theme.md, step F1: the plain frame title, its alignment, a template without a logo,
+the page border, the footer without a box and in its own font, and background pictures per kind of frame.
+
+The research-hooks template (tests/fixtures/template_research/) switches each on with a value of its own; its deck
+has one frame of each kind the hooks treat differently (title, left title, centred title, section, standout, quote).
+The compile is opt-in (SLIDEMAGE_TEX_TESTS=1 and latexmk), like the other tests that compile. That the defaults
+change nothing is checked by tools/framework_regression.py on the manual (all templates), not here.
+"""
+import importlib.util
+import os
+import shutil
+import sys
+from pathlib import Path
+
+import pymupdf
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURE = ROOT / "tests" / "fixtures" / "template_research"
+BP = 72 / 72.27                       # bp per TeX point
+TOL = 0.05                            # bp
+
+
+def load(name: str):
+    path = ROOT / "tools" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+    return module
+
+
+needs_tex = pytest.mark.skipif(not os.environ.get("SLIDEMAGE_TEX_TESTS") or not shutil.which("latexmk"),
+                               reason="compiles the research-hooks deck: SLIDEMAGE_TEX_TESTS=1 and latexmk")
+
+# The fixture template's values (tests/fixtures/template_research/SlideMage_template_research-test.tex), in pt.
+INSET_TOP, INSET_LEFT, INSET_RIGHT, BORDER_WIDTH, FOOTER_BOX = 12, 9, 11, 0.9, 14
+TITLE_LEFT_PADDING = 20
+BORDER_RED = (0.8, 0.0, 0.0)          # c_custom_red, cc0000
+TITLE, LEFT, CENTRED, SECTION, STANDOUT, QUOTE = range(6)
+
+
+@pytest.fixture(scope="module")
+def deck(tmp_path_factory):
+    cal = load("calibrate_font_profile")
+    out = tmp_path_factory.mktemp("research") / "research.pdf"
+    cal.compile_deck(FIXTURE, "decks/research.tex", "research-test", None, ROOT / "latex", out)
+    return pymupdf.open(out)
+
+
+def border(page):
+    """The page border: a stroked rectangle in the border's color, or None."""
+    found = [d for d in page.get_drawings() if d.get("color") and d.get("width")
+             and all(abs(a - b) < 0.01 for a, b in zip(d["color"], BORDER_RED)) and d["rect"].width > 300]
+    return found[0] if found else None
+
+
+def spans(page):
+    return [s for b in page.get_text("dict")["blocks"] for line in b.get("lines", []) for s in line["spans"]
+            if s["text"].strip()]
+
+
+def span_with(page, text):
+    return next(s for s in spans(page) if text in s["text"])
+
+
+@needs_tex
+def test_the_border_lies_at_its_insets_and_its_bottom_edge_on_the_footer_box(deck):
+    page = deck[LEFT]
+    w, h = page.rect.width, page.rect.height
+    found = border(page)
+    assert found is not None
+    r = found["rect"]
+    assert abs(r.x0 - INSET_LEFT * BP) < TOL
+    assert abs(r.y0 - INSET_TOP * BP) < TOL
+    assert abs(r.x1 - (w - INSET_RIGHT * BP)) < TOL
+    assert abs(r.y1 - (h - FOOTER_BOX * BP)) < TOL
+    assert abs(found["width"] - BORDER_WIDTH * BP) < 0.01
+
+
+@needs_tex
+def test_the_border_is_on_the_kinds_it_names_and_not_on_frames_that_cover_the_page(deck):
+    for index in (TITLE, LEFT, CENTRED, SECTION):
+        assert border(deck[index]) is not None, f"page {index + 1}"
+    for index in (STANDOUT, QUOTE):
+        assert border(deck[index]) is None, f"page {index + 1}"
+
+
+@needs_tex
+def test_a_plain_title_has_no_bar(deck):
+    page = deck[LEFT]
+    w = page.rect.width
+    title = span_with(page, "Left title")
+    # the page's own white canvas is the only wide fill that reaches the title's line
+    bars = [d for d in page.get_drawings() if d.get("fill") is not None and d["fill"] != (1.0, 1.0, 1.0)
+            and d["rect"].width > w - 1 and d["rect"].y0 < title["bbox"][1] < d["rect"].y1]
+    assert not bars
+
+
+@needs_tex
+def test_a_left_title_starts_at_its_padding_and_a_centred_one_in_the_middle(deck):
+    left = span_with(deck[LEFT], "Left title")
+    assert abs(left["bbox"][0] - TITLE_LEFT_PADDING * BP) < 0.5        # the glyph's side bearing
+    centred = span_with(deck[CENTRED], "Centred title")
+    middle = (centred["bbox"][0] + centred["bbox"][2]) / 2
+    assert abs(middle - deck[CENTRED].rect.width / 2) < 0.5
+    assert abs(centred["bbox"][1] - left["bbox"][1]) < TOL            # the same line as the left title
+
+
+@needs_tex
+def test_the_footer_has_no_box_takes_its_font_and_stays_under_the_border(deck):
+    page = deck[LEFT]
+    h = page.rect.height
+    footer = span_with(page, "Research hooks deck")
+    assert "Italic" in footer["font"]
+    assert footer["bbox"][1] > h - FOOTER_BOX * BP - TOL
+    boxes = [d for d in page.get_drawings() if d.get("fill") is not None and d["fill"] != (1.0, 1.0, 1.0)
+             and d["rect"].y0 > h - FOOTER_BOX * BP - 1 and d["rect"].width > page.rect.width - 1]
+    assert not boxes
+
+
+@needs_tex
+def test_a_footnote_stays_inside_the_border(deck):
+    page = deck[LEFT]
+    note = span_with(page, "The footnote.")
+    assert note["bbox"][3] < page.rect.height - FOOTER_BOX * BP
+
+
+@needs_tex
+def test_the_background_picture_is_drawn_per_kind_and_embedded_once(deck):
+    kinds = [{x[0] for x in deck[i].get_xobjects()} for i in range(len(deck))]
+    for index in (TITLE, LEFT, CENTRED, SECTION):
+        assert kinds[index], f"page {index + 1} has no background picture"
+    assert not kinds[STANDOUT] and not kinds[QUOTE]
+    # two sizes (title/section 0.8 paper heights, content 2): the same file is one object in the PDF
+    assert len(set().union(*kinds)) == 1
+
+
+@needs_tex
+def test_a_template_without_a_logo_draws_none(deck):
+    page = deck[LEFT]
+    w = page.rect.width
+    corner = pymupdf.Rect(w - 60, 0, w, 40)
+    assert not [d for d in page.get_drawings() if d["rect"] in corner and d.get("fill") is not None]
