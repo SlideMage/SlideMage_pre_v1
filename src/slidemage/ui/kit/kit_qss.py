@@ -304,12 +304,6 @@ def build_kit_qss(t: Tokens, icons: Mapping[str, str]) -> str:
             padding: 5px 24px 5px {SPACE.xl}px;
             border-radius: {RADIUS_SM}px;
         }}
-        QMenu[headed="true"]::item {{
-            padding-left: {SPACE.xl + MENU_INDENT}px;
-        }}
-        QMenu[headed="true"] QLabel#{MENU_DANGER} {{
-            padding-left: {SPACE.xl + MENU_INDENT}px;
-        }}
         QMenu::item:selected {{
             background-color: {t.hover};
         }}
@@ -363,6 +357,9 @@ def build_kit_qss(t: Tokens, icons: Mapping[str, str]) -> str:
             color: {t.error};
             border-radius: {RADIUS_SM}px;
             padding: 5px 24px 5px {SPACE.xl}px;
+        }}
+        QLabel#{MENU_DANGER}[indented="true"] {{
+            padding-left: {SPACE.xl + MENU_INDENT}px;
         }}
         QLabel#{MENU_DANGER}[hot="true"] {{
             background-color: {t.hover};

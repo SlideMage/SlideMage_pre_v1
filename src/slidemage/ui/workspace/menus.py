@@ -253,12 +253,13 @@ def fill_menu(menu: QMenu, ctx: Context, sections) -> None:
     """Fill `menu` again with `sections`' visible commands as they are now."""
     menu.clear()
     first = True
-    headed = False
+    # Items under a heading are set in, as View's are by its radio marks (which reserve that space themselves).
+    radios = any(isinstance(e, str) and e.startswith(RADIO_PREFIXES) for _header, entries in sections for e in entries)
     for header, entries in sections:
         entries = [e for e in expand(ctx, entries) if _shown(ctx, e)]
         if not entries:
             continue
-        headed = headed or bool(header)
+        indent = bool(header) and not radios
         if not first:
             menu.addSeparator()
         first = False
@@ -267,9 +268,9 @@ def fill_menu(menu: QMenu, ctx: Context, sections) -> None:
         group = None
         for entry in entries:
             if entry == DECKS:
-                _add_decks(menu, ctx)
+                _add_decks(menu, ctx, indent)
             elif isinstance(entry, Submenu):
-                sub = menu.addMenu(entry.title)
+                sub = menu.addMenu((INDENT_PAD if indent else "") + entry.title)
                 sub.setObjectName("submenu:" + entry.title.lower())
                 commands = _visible(ctx, expand(ctx, entry.ids))
                 for command in commands:
@@ -277,13 +278,10 @@ def fill_menu(menu: QMenu, ctx: Context, sections) -> None:
                 sub.menuAction().setEnabled(any(c.enabled(ctx) for c in commands))
             else:
                 action = _add_command(menu, ctx, ctx.commands[_command_id(entry)],
-                                      entry.title if isinstance(entry, Item) else None)
+                                      entry.title if isinstance(entry, Item) else None, indent)
                 if action.isCheckable():
                     group = group or QActionGroup(menu)
                     group.addAction(action)
-    # Under headings the items are set in, as View's are by its radio marks (which reserve that space themselves).
-    set_property(menu, "headed", headed and not any(a.isCheckable() for a in menu.actions()))
-
 
 def _shown(ctx: Context, entry) -> bool:
     if entry == DECKS:
@@ -302,6 +300,11 @@ def _add_header(menu: QMenu, text: str) -> None:
     menu.addAction(header)
 
 
+# What goes before the text of an item under a heading to set it in (a QMenu item takes no padding of its own: the
+# style sheet pads them all alike), about q.MENU_INDENT px of non-breaking spaces.
+INDENT_PAD = "\u00a0" * 3
+
+
 class _DangerItem(QLabel):
     """A menu-bar item in the error color. A QMenu item cannot be colored by itself (the style sheet draws every
     item alike), so these are widgets that look like items: the hover wash, a click runs the action and closes the
@@ -309,9 +312,10 @@ class _DangerItem(QLabel):
 
     clicked = Signal()
 
-    def __init__(self, text: str) -> None:
+    def __init__(self, text: str, indented: bool = False) -> None:
         super().__init__(text)
         self.setObjectName(q.MENU_DANGER)
+        self.setProperty("indented", indented)
         self.setIndent(0)
         self.setMouseTracking(True)
 
@@ -332,8 +336,8 @@ class _DangerItem(QLabel):
         super().mouseReleaseEvent(event)
 
 
-def _add_danger_command(menu: QMenu, ctx: Context, command, title: str) -> QAction:
-    item = _DangerItem(title)
+def _add_danger_command(menu: QMenu, ctx: Context, command, title: str, indent: bool = False) -> QAction:
+    item = _DangerItem(title, indent)
     action = QWidgetAction(menu)
     action.setDefaultWidget(item)
     action.setText(title)
@@ -356,13 +360,14 @@ def _add_danger_command(menu: QMenu, ctx: Context, command, title: str) -> QActi
     return action
 
 
-def _add_command(menu: QMenu, ctx: Context, command, title: Optional[str] = None) -> QAction:
+def _add_command(menu: QMenu, ctx: Context, command, title: Optional[str] = None, indent: bool = False) -> QAction:
     """A command as an item: its title, its key after a tab (shown only; the window binds the shortcuts, a second
     binding on the action would make the key ambiguous), enabled and, for a radio item, checked as now."""
     title = (title if title is not None else command.title(ctx)).replace("&", "&&")
     if command.tone == "danger" and not command.key_text():
-        return _add_danger_command(menu, ctx, command, title.replace("&&", "&"))
+        return _add_danger_command(menu, ctx, command, title.replace("&&", "&"), indent)
     key = command.key_text()
+    title = (INDENT_PAD + title) if indent else title
     action = menu.addAction(f"{title}\t{key}" if key else title)
     action.setObjectName(command.id)
     action.setMenuRole(MENU_ROLES.get(command.id, QAction.MenuRole.NoRole))
@@ -374,9 +379,9 @@ def _add_command(menu: QMenu, ctx: Context, command, title: Optional[str] = None
     return action
 
 
-def _add_decks(menu: QMenu, ctx: Context) -> None:
+def _add_decks(menu: QMenu, ctx: Context, indent: bool = False) -> None:
     """Switch deck ▸: the active decks by group under the deck switcher's headings, then the archived ones."""
-    sub = menu.addMenu("Switch deck")
+    sub = menu.addMenu((INDENT_PAD if indent else "") + "Switch deck")
     sub.setObjectName("submenu:switch deck")
     current = ctx.state.deck
     group = QActionGroup(sub)

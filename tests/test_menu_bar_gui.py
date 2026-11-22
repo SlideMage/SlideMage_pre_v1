@@ -311,8 +311,14 @@ def test_the_review_mark_is_in_the_slide_menus_review_section(qapp):
     assert review == ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")
 
 
-def test_menus_with_headings_set_their_items_in_like_view_does_and_others_do_not(qapp):
+def test_only_items_under_a_heading_are_set_in(qapp):
+    from slidemage.ui.workspace.menus import INDENT_PAD
+
     ctx = command_context(COURSE, decks=[COURSE])
-    headed = {title: filled_menu(ctx, title).property("headed") for title in ("File", "Deck", "Build", "Project")}
-    assert headed["Deck"] and headed["Build"]
-    assert not headed["File"] and not headed["Project"]
+    deck = menu_actions(filled_menu(ctx, "Deck"))
+    assert deck["open_pdf"].text().startswith(INDENT_PAD) and deck["archive_deck"].text() == "Archive deck…"   # a red item is a widget
+    assert deck["archive_deck"].defaultWidget().property("indented") is True
+    assert deck["submenu:export"].text().startswith(INDENT_PAD)                     # a sub-menu row under a heading too
+    assert not deck["deck_settings"].text().startswith(INDENT_PAD)                  # the last section has no heading
+    file = menu_actions(filled_menu(ctx, "File"))
+    assert not any(a.text().startswith(INDENT_PAD) for a in file.values())          # no headings in File
