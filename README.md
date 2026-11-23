@@ -1489,7 +1489,7 @@ content is archived as a version first, and the old content comes back under a
 new, higher version number.
 
 The tracked version, when there is one, shows in the compiled footer next to
-the slide id -- `(slide id: xyz | v1.2.0 | instructor deck)` -- for both a
+the slide id -- `(slide id: xyz | v1.2.0 | instructor deck)` (the version's word can be changed in Deck settings) -- for both a
 bare `\slide{}` (whatever `current.tex` is currently tracked as) and a
 pinned `\slideversion{ID-slug}{X-Y-Z}` (always that call's own `X-Y-Z`,
 regardless of what `current.tex` has moved on to since). A slide with no

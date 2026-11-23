@@ -45,6 +45,16 @@ FOOTER_RE = re.compile(r"\\(?:re)?newcommand\s*\{\\FooterText\}\s*(?=\{)")
 FOOTER_HIDE_RE = re.compile(r"\\def\s*\\SMFooterHide\s*\{([^{}]*)\}")
 FOOTER_ELEMENTS: tuple[str, ...] = ("text", "id", "deck")
 
+# The footer's word for each deck version (user, 2026-11-23): \def\SMDeckLabelInstructor{speaker deck} in the deck's
+# preamble; without a line the framework's default (latex/SlideMage_base.tex). The version keys do not change.
+DECK_LABELS: dict[str, tuple[str, str]] = {
+    "instructor": ("SMDeckLabelInstructor", "instructor deck"),
+    "during-course": ("SMDeckLabelDuringCourse", "student course deck"),
+    "after-course": ("SMDeckLabelAfterCourse", "student final deck"),
+}
+DECK_LABEL_RE = re.compile(r"\\def\s*\\(SMDeckLabel(?:Instructor|DuringCourse|AfterCourse))\s*\{([^{}]*)\}")
+_VERSION_OF_LABEL = {macro: version for version, (macro, _default) in DECK_LABELS.items()}
+
 # The keys \deckoutputfolder takes: None is the bare form that covers every
 # output, the rest are one version, the presenter PDF or the transcript.
 OUTPUT_KEYS: tuple[str | None, ...] = (
@@ -63,6 +73,8 @@ class DeckSettings:
     # the footer elements left out: any of FOOTER_ELEMENTS (text = the left text, id = the slide id
     # block, deck = "instructor deck" etc.)
     footer_hide: tuple[str, ...] = ()
+    # the footer's word for a deck version the deck sets itself ({version: label}; a version not in it: the default)
+    deck_labels: dict[str, str] = field(default_factory=dict)
     # the template's color mode when it is not the base mode ("" for the base): \SMModeOverride before the template
     mode: str = ""
     # themes per view (view_themes): {view: (template key, mode)}; a view without an entry uses the deck's own
@@ -138,6 +150,7 @@ def from_form(
     output_folders: dict[str | None, str], appendix_toc: bool, open_pdf: str,
     footer_hide: tuple[str, ...] = (), mode: str = "",
     view_themes: dict[str, tuple[str, str]] | None = None,
+    deck_labels: dict[str, str] | None = None,
 ) -> DeckSettings:
     """The settings a form of the sheet holds, checked: an output path may not hold LaTeX specials. A path left as it was in
     `original` stays byte for byte, whatever its slashes; an empty one is no entry."""
@@ -151,8 +164,22 @@ def from_form(
         template=template, language=language, footer_text=footer_text,
         output_folders=folders, appendix_toc=appendix_toc, open_pdf=open_pdf,
         footer_hide=tuple(e for e in FOOTER_ELEMENTS if e in footer_hide),
+        deck_labels=_clean_labels(original.deck_labels if deck_labels is None else deck_labels),
         mode=mode,
         view_themes=dict(original.view_themes if view_themes is None else view_themes))
+
+
+def _clean_labels(labels: dict[str, str]) -> dict[str, str]:
+    """The labels a deck sets: empty ones and the defaults left out (both mean no line); LaTeX specials refused."""
+    cleaned = {}
+    for version, label in labels.items():
+        label = " ".join(label.split())
+        if version not in DECK_LABELS or not label or label == DECK_LABELS[version][1]:
+            continue
+        if any(ch in label for ch in "{}%#\\"):
+            raise ValueError("A deck version's footer word may not contain { } % # or a backslash.")
+        cleaned[version] = label
+    return cleaned
 
 
 _MODES_LINE_RE = re.compile(r"^%+\s*SlideMage modes:\s*(.+?)\s*$", re.MULTILINE | re.IGNORECASE)
@@ -233,6 +260,8 @@ def read_settings(text: str) -> DeckSettings:
     if hide:
         listed = {item.strip() for item in hide[-1].group(1).split(",")}
         settings.footer_hide = tuple(e for e in FOOTER_ELEMENTS if e in listed)
+    for match in _live(text, DECK_LABEL_RE):        # the last line of a macro counts, as in TeX
+        settings.deck_labels[_VERSION_OF_LABEL[match.group(1)]] = match.group(2).strip()
     begin = DOCUMENT_BEGIN_LINE_RE.search(text)
     preamble = text[:begin.start()] if begin else text
     settings.open_pdf = parse_open_pdf(text) or "instructor"
@@ -325,6 +354,21 @@ def set_footer_hide(text: str, hidden: tuple[str, ...]) -> str:
     return _insert_line(text, "\\def\\SMFooterHide{" + value + "}", after=footer[-1] if footer else None)
 
 
+def set_deck_label(text: str, version: str, label: str) -> str:
+    """Write (or, for an empty label, remove) the deck's \\def\\SMDeckLabel... line of `version`."""
+    macro = DECK_LABELS[version][0]
+    live = [m for m in _live(text, DECK_LABEL_RE) if m.group(1) == macro]
+    if not label:
+        for match in reversed(live):
+            text = _remove(text, match)
+        return text
+    if live:
+        span = live[-1].span(2)
+        return text[:span[0]] + label + text[span[1]:]
+    anchor = _live(text, DECK_LABEL_RE) or _live(text, FOOTER_HIDE_RE) or _live(text, FOOTER_RE)
+    return _insert_line(text, "\\def\\" + macro + "{" + label + "}", after=anchor[-1] if anchor else None)
+
+
 def set_output_folder(text: str, key: str | None, path: str) -> str:
     """Set (or, for an empty `path`, remove) the \\deckoutputfolder of `key`."""
     path = _clean_path(path)
@@ -372,6 +416,9 @@ def apply_settings(text: str, old: DeckSettings, new: DeckSettings, deck_name: s
         text = set_appendix_toc(text, new.appendix_toc)
     if new.footer_hide != old.footer_hide:
         text = set_footer_hide(text, new.footer_hide)
+    for version in DECK_LABELS:
+        if new.deck_labels.get(version, "") != old.deck_labels.get(version, ""):
+            text = set_deck_label(text, version, new.deck_labels.get(version, ""))
     if new.open_pdf != old.open_pdf:
         text = set_open_pdf(text, new.open_pdf)
     return text
