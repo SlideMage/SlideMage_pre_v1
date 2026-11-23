@@ -86,7 +86,7 @@ def do_archive_deck(window, deck: Deck) -> None:
     window.log(f"Archived {deck.name}.tex -> decks/archive/{deck.name}.tex")
     if getattr(window, "background", None) is not None:
         window.background.deck_archived(deck)      # its prepared previews go, and it is no longer prepared
-    window.reload_decks()
+    window.reload_decks(closing=frozenset({deck.name}))      # the archived deck is closed, not followed
 
 
 def on_create_deck_snapshot(window) -> None:

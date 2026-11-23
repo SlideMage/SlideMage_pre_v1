@@ -101,7 +101,7 @@ class TopBar(QWidget):
         add(self._logo)
 
         self._deck_button = DropdownButton(q.TOPBAR_DECK)
-        self._deck_button.clicked.connect(self.open_deck_menu)
+        self._deck_button.clicked.connect(lambda *_: self.open_deck_menu())
         add(self._deck_button)
 
         self._view_as = QLabel("View as")
@@ -340,8 +340,9 @@ class TopBar(QWidget):
 
     # -- menus -------------------------------------------------------------
 
-    def open_deck_menu(self) -> None:
-        menu = build_deck_menu(self, self._decks, self._state.deck, self._deck_groups)
+    def open_deck_menu(self, archived: bool = False) -> None:
+        """The deck switcher; `archived` lists the archived decks only (Deck ▸ Archived decks…)."""
+        menu = build_deck_menu(self, self._decks, self._state.deck, self._deck_groups, archived=archived)
         menu.triggered.connect(self._on_deck_picked)
         menu.closed.connect(lambda: self._deck_button.set_active(False))
         menu.closed.connect(menu.deleteLater)

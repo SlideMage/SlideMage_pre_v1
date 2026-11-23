@@ -22,15 +22,16 @@ from weakref import WeakSet
 from typing import Optional
 
 import shiboken6
-from PySide6.QtCore import QEvent, QObject, QPoint, QRectF, QSize, QTimer, Qt, Signal
+from PySide6.QtCore import QByteArray, QEvent, QObject, QPoint, QRectF, QSize, QTimer, Qt, Signal
 from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QDialog, QHBoxLayout, QHeaderView, QLabel, QMessageBox,
-                               QProgressBar, QPushButton, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
+                               QProgressBar, QPushButton, QSplitter, QTreeWidget, QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from ... import app_settings, background_renders, compile_records, compiler, idle_gate, render_store
 from ...background_renders import BackgroundRenderer
 from ...plugins import session
 from ...plugins.host import plugin_render_priority
+from .. import layout_settings
 from ..kit.widgets import Chip
 from ..kit.tokens import LIGHT, Tokens
 
@@ -38,6 +39,7 @@ _log = logging.getLogger("slidemage.background")
 
 NO_BACKGROUND_ENV = "SLIDEMAGE_NO_BACKGROUND_PREVIEWS"     # set by the tests: nothing renders by itself
 REFRESH_MS = 1000
+LAYOUT_KEY = "background_status_dialog"       # in layout.json: the window's geometry and its divider
 USE_WIDGET_INPUT_WATCHER = sys.platform.startswith("linux")
 MARGIN = 14
 INPUT_EVENTS = {QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress, QEvent.Type.MouseButtonRelease, QEvent.Type.KeyPress,
@@ -169,9 +171,16 @@ class StatusDialog(QDialog):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         for column in range(1, 5):
             header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        layout.addWidget(self.tree, 1)
+        # The decks and the running renders share the room behind a handle the user can drag: with a fixed
+        # height the running list could not be made to show every render that runs at once.
+        self.split = QSplitter(Qt.Orientation.Vertical)
+        self.split.setChildrenCollapsible(False)
+        self.split.addWidget(self.tree)
+        self.lower = lower = QWidget()
+        lower_layout = QVBoxLayout(lower)
+        lower_layout.setContentsMargins(0, 0, 0, 0)
         self.running_title = QLabel()
-        layout.addWidget(self.running_title)
+        lower_layout.addWidget(self.running_title)
         self.running = QTreeWidget()
         self.running.setRootIsDecorated(False)
         self.running.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
@@ -180,8 +189,12 @@ class StatusDialog(QDialog):
         running_header.setSectionResizeMode(1, QHeaderView.ResizeMode.Stretch)
         for column in (0, 2, 3, 4, 5):
             running_header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
-        self.running.setMaximumHeight(170)
-        layout.addWidget(self.running)
+        lower_layout.addWidget(self.running, 1)
+        self.split.addWidget(lower)
+        self.split.setStretchFactor(0, 3)
+        self.split.setStretchFactor(1, 1)
+        self.split.setSizes([300, 120])
+        layout.addWidget(self.split, 1)
         self.note = QLabel()
         self.note.setWordWrap(True)
         layout.addWidget(self.note)
@@ -205,7 +218,29 @@ class StatusDialog(QDialog):
         self._timer.setInterval(REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
+        self._restore_layout()
         self.refresh()
+
+    def _restore_layout(self) -> None:
+        """The size, place and divider of the last time, kept per computer (layout.json in the app's config folder)."""
+        saved = layout_settings.get(LAYOUT_KEY)
+        if not isinstance(saved, dict):
+            return
+        geometry = saved.get("geometry")
+        if isinstance(geometry, str) and self.restoreGeometry(QByteArray.fromBase64(geometry.encode("ascii", "ignore"))):
+            if not any(self.frameGeometry().intersects(screen.availableGeometry()) for screen in QApplication.screens()):
+                self.resize(self.minimumSize().expandedTo(self.sizeHint()))      # its screen is gone: the default place
+        sizes = saved.get("split")
+        if isinstance(sizes, list) and len(sizes) == 2 and all(isinstance(n, int) and n > 0 for n in sizes):
+            self.split.setSizes(sizes)
+
+    def _save_layout(self) -> None:
+        saved = layout_settings.get(LAYOUT_KEY)
+        split = saved.get("split") if isinstance(saved, dict) else None
+        if not self.running.isHidden():             # with nothing running the lower part is squeezed: not the user's choice
+            split = [int(n) for n in self.split.sizes()]
+        layout_settings.set(LAYOUT_KEY, {"geometry": self.saveGeometry().toBase64().data().decode("ascii"),
+                                         **({"split": split} if split else {})})
 
     @staticmethod
     def cell(counts: Optional[list]) -> str:
@@ -226,6 +261,8 @@ class StatusDialog(QDialog):
         self.dial.set_value(progress.percent, controller.dial_state())
         self.overall.setValue(int(progress.percent))
         off = renderer.decks_off()          # the setting, not the plan: a tick holds before the next plan
+        # every deck a render runs for now (several run at once), not only the first of them
+        rendering = {entry["deck"] for entry in renderer.running() if entry["deck"]}
         self.tree.blockSignals(True)
         self.tree.clear()
         for deck in progress.decks:
@@ -241,7 +278,7 @@ class StatusDialog(QDialog):
                 status = f"{deck.failed} failed"
             else:
                 status = f"{deck.left} outstanding"
-                if progress.working and progress.working.startswith(deck.deck + ":"):
+                if deck.deck in rendering or (progress.working and progress.working.startswith(deck.deck + ":")):
                     status += " · rendering"
             item = QTreeWidgetItem([deck.deck, *[self.cell(deck.views.get(view)) for view, _label in VIEW_COLUMNS], status])
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
@@ -284,9 +321,12 @@ class StatusDialog(QDialog):
             item.setTextAlignment(5, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             self.running.addTopLevelItem(item)
         self.running.setVisible(bool(running))
+        # nothing running: the lower part is only its title, and the decks get the rest
+        self.lower.setMaximumHeight(16777215 if running else self.running_title.sizeHint().height())
 
     def done(self, result) -> None:
         self._timer.stop()
+        self._save_layout()
         super().done(result)
 
 
@@ -452,19 +492,21 @@ class BackgroundPreviews(QObject):
     # -- what the store is told ----------------------------------------------------------------
 
     def _deck_opened(self, deck) -> None:
-        if deck is None or self.store is None:
-            return
+        if deck is None or self.store is None or getattr(deck, "archived", False):
+            return          # an archived deck stays selectable but is no longer prepared: no usage row for it
         state = self.window.state
         self.store.touch_deck(deck.name, opened=True, view=state.view, language=state.language)
         self.renderer.replan()
 
     def _slide_focused(self, slide_id) -> None:
-        if slide_id and self.window.state.deck is not None and self.store is not None:
-            self.store.touch_deck(self.window.state.deck.name, slide=slide_id)
+        deck = self.window.state.deck
+        if slide_id and deck is not None and not deck.archived and self.store is not None:
+            self.store.touch_deck(deck.name, slide=slide_id)
 
     def _touch(self, **fields) -> None:
-        if self.window.state.deck is not None and self.store is not None:
-            self.store.touch_deck(self.window.state.deck.name, **fields)
+        deck = self.window.state.deck
+        if deck is not None and not deck.archived and self.store is not None:
+            self.store.touch_deck(deck.name, **fields)
 
     def deck_archived(self, deck) -> None:
         if self.renderer is not None:
