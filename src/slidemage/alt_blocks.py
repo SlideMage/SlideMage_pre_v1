@@ -320,6 +320,8 @@ def clean_frame_title(raw_title: str) -> str:
     for command, symbol in _TITLE_SYMBOLS:
         title = re.sub(re.escape(command) + r"(?![a-zA-Z])", symbol, title)
     title = title.replace("~", " ")
+    # a size switch carries two numbers that must not stay as text ("13.716.4 Title")
+    title = re.sub(r"\\fontsize\s*\{[^{}]*\}\s*\{[^{}]*\}", "", title)
     title = re.sub(r"\\[a-zA-Z]+\*?", "", title).replace("{", "").replace("}", "")
     return " ".join(title.split()).strip(" *")
 

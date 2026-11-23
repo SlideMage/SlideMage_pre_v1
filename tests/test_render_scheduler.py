@@ -103,6 +103,16 @@ def test_cancel_group_drops_queued_and_stops_running_jobs():
     assert [k for k, _ in s.ran] == ["u0", "other"] and not s.errors
 
 
+def test_drop_queued_removes_only_queued_jobs_of_the_class_that_are_not_kept():
+    s = make()
+    s.submit("a", None, P_IDLE, (0,), group="deck-a")
+    s.submit("b", None, P_IDLE, (1,), group="deck-b")
+    s.submit("fg", None, P_FOREGROUND, (2,), group="deck-b")
+    assert s.drop_queued(P_IDLE, lambda job: job.group == "deck-b") == 1
+    drain(s)
+    assert sorted(k for k, _ in s.ran) == ["b", "fg"]
+
+
 def test_a_failing_job_is_reported_once_and_not_repeated():
     s = make()
     s.box["fail"] = {"bad"}
