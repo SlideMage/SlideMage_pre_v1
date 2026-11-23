@@ -1283,3 +1283,16 @@ def test_a_slide_that_times_out_on_its_own_twice_is_left_alone(project, store, r
     r._replan.set()
     r.tick()
     assert all(unit.label != label for _rank, unit in r._plan)
+
+
+def test_editing_the_open_deck_replans_at_once_and_drops_the_queued_renders_of_its_old_text(project, store, raster):
+    deck = deck_named(make(project, store, raster), "slidemage-manual")
+    r = make(project, store, raster, open_deck=deck)
+    r.tick()                                                  # the first step notes the deck file
+    for key, group in (("stale-open", deck.name), ("stale-other", "slidemage-manual-copy")):
+        r.scheduler.submit(key, (("x",), ()), P_IDLE, (0,), group=group)
+    stat = deck.path.stat()
+    os.utime(deck.path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))      # edited: another mtime
+    r.tick()
+    queued = {job.key for job in r.scheduler.jobs(P_IDLE)}
+    assert "stale-open" not in queued and "stale-other" not in queued

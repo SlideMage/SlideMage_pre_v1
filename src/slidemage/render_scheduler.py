@@ -126,6 +126,19 @@ class RenderScheduler:
         self._on_change()
         return dropped
 
+    def drop_queued(self, priority: int, keep: Callable[[Job], bool]) -> int:
+        """Drop the queued (not running) jobs of class `priority` for which `keep(job)` is false; how many. The
+        caller has to have them again elsewhere (the planner's next plan lists them as outstanding)."""
+        with self._cond:
+            gone = [k for k, j in self._queue.items() if j.priority == priority and not keep(j)]
+            for key in gone:
+                del self._queue[key]
+            if gone:
+                self._cond.notify_all()
+        if gone:
+            self._on_change()
+        return len(gone)
+
     def interrupt(self, priority: int) -> int:
         """Stop the running jobs of class `priority` and put them back in the queue (not a failure); how many."""
         stopped = 0

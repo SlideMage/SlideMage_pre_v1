@@ -271,6 +271,7 @@ def test_commented_out_section_is_not_a_chapter():
     (r"Wait\ldots now", "Wait… now"),
     (r"Risk \& Return", r"Risk \& Return"),
     (r"a<b and c>d", "a<b and c>d"),
+    (r"{\fontsize{13.7}{16.4}\selectfont Sustainable finance}", "Sustainable finance"),
 ])
 def test_a_title_drops_overlay_markup_and_keeps_the_visible_text(raw, expected):
     from slidemage import alt_blocks

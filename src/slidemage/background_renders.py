@@ -233,6 +233,8 @@ class BackgroundRenderer:
         self._planned_at = 0.0
         self._scan_counts = None
         self._replan = threading.Event()
+        self._open_seen: Optional[tuple] = None         # (name, mtime) of the open deck's file at the last planner step
+        self._open_changed = False                      # that file changed: its queued jobs hold the old preamble
         self._stop = threading.Event()
         self._thread: Optional[threading.Thread] = None
         self.rescanning = False                 # the store's rescan runs (start() .. the planner's first step)
@@ -635,12 +637,22 @@ class BackgroundRenderer:
             self.progress.paused_because = "switched off"
             self._changed()
             return
+        self._watch_open_deck()
         if self._replan.is_set() or now - self._planned_at > REPLAN_SECONDS or (
                 not self._plan and self.progress.left and not self.scheduler.pending() and now - self._planned_at > MIN_REPLAN_SECONDS):
             self._replan.clear()
             plan = self.scan()
             with self._plan_lock:
                 self._plan = plan
+                first = plan[0][1].deck if plan else None
+            # The idle jobs already queued keep their places in `_top_up`'s look-ahead, so after another deck was
+            # opened the open deck's units would wait behind the old deck's. A queued job of another deck than the
+            # plan's first goes back to the plan (this scan lists it as outstanding again); running ones finish.
+            changed, self._open_changed = self._open_changed, False
+            if changed:         # an edit of the open deck's own file (its footer, say) made the queued renders of it stale
+                self.scheduler.drop_queued(P_IDLE, lambda job: (job.group or "").startswith("other:"))
+            elif first is not None:
+                self.scheduler.drop_queued(P_IDLE, lambda job: job.group in (None, first) or job.group.startswith("other:"))
             self._planned_at = now
             self._evict()
         reason = self.gate.reason()
@@ -654,6 +666,19 @@ class BackgroundRenderer:
         if self.progress.paused_because != before:
             self.trace(f"planner: {self.progress.paused_because or 'may render'}")
         self._changed()
+
+    def _watch_open_deck(self) -> None:
+        """Replan at once when the open deck's file was edited (2026-11-23: after a change of the footer wording the
+        deck's renders were outstanding again but the planner looked only every REPLAN_SECONDS, behind other decks' queue)."""
+        deck = self._open_deck()
+        try:
+            stamp = (deck.name, deck.path.stat().st_mtime_ns) if deck is not None else None
+        except OSError:
+            stamp = None
+        if stamp is not None and self._open_seen is not None and stamp != self._open_seen and stamp[0] == self._open_seen[0]:
+            self._open_changed = True
+            self._replan.set()
+        self._open_seen = stamp
 
     def _top_up(self) -> bool:
         """Hand the next units of the plan to the scheduler, up to `batch_size()` of a deck, view and language in
