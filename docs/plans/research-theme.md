@@ -346,6 +346,13 @@ U1 (fonts for existing themes) is dropped: Fira stays the framework's default (C
 - **C3 (dark mode):** not answered; taken as recommended: none at first.
 - **C4 (outlined text boxes): not now.** Deferred; slides draw them by hand meanwhile.
 - **Branch policy:** everything on the separate branch `feat/research-theme-hooks`, the main app untouched (section 6).
+- **Second-level bullets stay smaller**, as SlideMage's norm (user, 2026-11-23), not the same size as the first level
+  as in the Word decks.
+- **Font comparison (T3), 2026-11-23:** seven fonts on three slides (`.work/fonts/` in the theme repository), then the
+  maths page in Avenir-Next-like fonts at the user's request: Nunito Sans (closest), Montserrat, Inter, with Carlito
+  as the reference (Montserrat installed from MiKTeX; Nunito Sans is in the user's Windows fonts). Uncalibrated
+  trials (`\setsansfont` after the template) need too many passes for latexmk's Top Margin loop; the PDFs are
+  complete. Waiting for the user's pick.
 
 The choices as asked:
 
