@@ -4576,3 +4576,27 @@ NEW: Templates can drop the title bar, centre titles, draw a page border and a b
 - A template can turn section slides into plain dividers: the title and its text centred on the slide.
 - With the slide-preview appendix, clicking the slide number in the footer opens it, in every deck; the logo still does too.
 - In Deck settings, the instructor, during-course and after-course versions each get the footer word you type, for example "speaker deck" for a research talk; left empty, they keep "instructor deck", "student course deck" and "student final deck".
+
+v0.17.42 (2026-11-23, release of 3 changes): Previews of the open deck come first, also after an edit; a title's font size no longer shows in the deck list; theme files copied into a project are noticed on Windows.
+
+Fixed (tests/test_package_install_rerender.py::test_a_copy_of_a_file_a_render_read_in_the_project_makes_it_stale[package] failed on Windows since #251 step 2): render_key.Resolver.build_manifest stored the TeX files a render read from outside the project and the framework
+(installed theme and citation packages, the TeX distribution) under dep_hash.norm(path), which os.path.normcase
+lower-cases on Windows. render_evidence.inventory_state looks such a file's stem up in the search inventory and
+compares its place with the inventory's real-case paths, so on Windows the stem never matched, the stored
+inventory left it out, and a file of the same name added to the project (which TeX finds first) left the render
+fresh. tex_files now keeps the path as TeX read it; norm(path) still de-duplicates. Renders stored before this
+keep their old lists and are checked as before until they are rendered again.
+
+Fixed (after opening another deck, background previews kept rendering the previous deck's slides first): The planner hands the scheduler only a few idle jobs at a time (QUEUE_AHEAD), and jobs already queued kept their
+places when another deck was opened, so the open deck's own jobs waited behind the previous deck's. A replan now
+drops the queued idle jobs of other decks than the one the new plan starts with (the plan lists their units as
+outstanding again); jobs already running finish. The focused slide's other views are left alone.
+
+Fixed (a title frame whose title starts with a size switch showed "13.716.4 Sustainable ..." in the deck list): alt_blocks.clean_frame_title removed command names but kept their arguments, so `\fontsize{13.7}{16.4}\selectfont`
+left its two numbers in the title. The two arguments of `\fontsize` are dropped with it now.
+
+NEW: Previews of the open deck come first, also after an edit; a title's font size no longer shows in the deck list; theme files copied into a project are noticed on Windows.
+- On Windows, putting a file into the project with the same name as a file an installed theme or citation format provides (its template, say) now marks the previews that used the package's file as outdated, as it already did for the framework's files.
+- When you switch to another deck, background previews now start with that deck's slides instead of finishing the previous deck's queue first.
+- Editing the open deck itself (its footer wording, say) now puts it at the front at once: the planner notices the changed deck file within seconds, drops the renders of the old text that were still queued and plans the deck again.
+- Slide titles such as `{\fontsize{13.7}{16.4}\selectfont My title}` appear as "My title" in the deck list and outline.
