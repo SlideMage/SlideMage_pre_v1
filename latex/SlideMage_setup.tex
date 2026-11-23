@@ -794,7 +794,7 @@
 % Background pictures: something drawn behind each kind of frame, under the page border
 % (\SMPageBorder, above) and the watermark. Kinds: content (every frame not named below), title
 % (\titleframe), section (sectionframe); [standout] and \quoteframe get none.
-%   \SMSetBackground{<kind>}{<TikZ code>}    what to draw (an overlay picture on the page)
+%   \SMSetBackground, with {<kind>}{<TikZ code>}: what to draw (an overlay picture on the page)
 %   \SMBackgroundPicture[height=<length>, at=<coordinate>, shift={(<x>,<y>)}, opacity=<0..1>]{<file>}
 %       a picture of that height, centred on the coordinate (current page.center by default; e.g.
 %       current page.north west), clipped to the page. Each file and height is embedded in the

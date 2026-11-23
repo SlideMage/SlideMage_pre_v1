@@ -135,9 +135,19 @@ FIELDS: tuple[Field, ...] = (
     _f("SMFrametitleRightPadding", "logo", "length", "Space around the logo", 1),
     _f("SMFrameSubtitleSep", "titlebar", "tex", "Between title and subtitle", 2),
     _f("SMFrameSubtitleStrutEnd", "titlebar", "length", "Extra space under a subtitle", 2),
+    _f("SMFrametitleStyle", "titlebar", "choice", "Title style", 2, choices=("bar", "plain")),
+    _f("SMFrametitleAlign", "titlebar", "choice", "Title alignment", 2, choices=("left", "center")),
     _f("SMFooterBoxHeight", "footer", "length", "Footer box height", 2),
     _f("SMFooterTextSize", "footer", "size_pair", "Footer text size", 2),
     _f("SMFooterIDSize", "footer", "size_pair", "Slide id size", 2),
+    _f("SMFooterTextFont", "footer", "tex", "Footer font switch", 2),
+    _f("SMPageBorder", "margins", "choice", "Page border", 2, choices=("off", "on")),
+    _f("SMPageBorderWidth", "margins", "length", "Page border: line width", 2),
+    _f("SMPageBorderColor", "margins", "palette_name", "Page border: color", 2),
+    _f("SMPageBorderInsetTop", "margins", "length", "Page border: inset, top", 2),
+    _f("SMPageBorderInsetLeft", "margins", "length", "Page border: inset, left", 2),
+    _f("SMPageBorderInsetRight", "margins", "length", "Page border: inset, right", 2),
+    _f("SMPageBorderKinds", "margins", "text", "Page border: on which frames", 3),
     _f("SMFootlineSidePadding", "footer", "length", "Footer text, left padding", 2),
     _f("SMFootnoteFooterGap", "footer", "length", "Gap between footnotes and footer", 2),
     _f("SMFootnoteSize", "footer", "size_pair", "Footnote text size", 2),
@@ -155,6 +165,15 @@ FIELDS: tuple[Field, ...] = (
     _f("SMTitleframeTextSep", "frametypes", "length", "Title frame: title to subtitle", 3),
     _f("SMTitleframeBandGap", "frametypes", "length", "Title frame: gap above the band", 3),
     _f("SMTitleframeBottomPad", "frametypes", "length", "Title frame: bottom padding", 3),
+    _f("SMTitleframeStyle", "frametypes", "choice", "Title frame: style", 2, choices=("box", "plain")),
+    _f("SMTitleframeTitleFont", "frametypes", "tex", "Title frame: title font", 3),
+    _f("SMTitleframeSubtitleFont", "frametypes", "tex", "Title frame: subtitle font", 3),
+    _f("SMTitleframeAuthorFont", "frametypes", "tex", "Title frame: author font", 3),
+    _f("SMTitleframeAffiliationFont", "frametypes", "tex", "Title frame: affiliation font", 3),
+    _f("SMTitleframeVenueFont", "frametypes", "tex", "Title frame: venue font", 3),
+    _f("SMTitleframeLogoHeight", "frametypes", "length", "Title frame: logo row height", 3),
+    _f("SMSectionframeStyle", "frametypes", "choice", "Section frame: style", 2, choices=("bar", "plain")),
+    _f("SMSectionframeTitleFont", "frametypes", "tex", "Section frame: title font (plain)", 3),
     _f("SMSectionframeBoxHeight", "frametypes", "length", "Section frame: bar height", 3),
     _f("SMSectionframeTitleGap", "frametypes", "length", "Section frame: title to bar edge", 3),
     _f("SMSectionframeContentDrop", "frametypes", "length", "Section frame: text drop", 3),
@@ -190,7 +209,7 @@ ROLE_OF_HOOK: dict[str, str] = {field.hook: field.name for field in FIELDS if fi
 # Hooks that are macros holding a color's name (the catalog defines them with \newcommand; a test checks this): a
 # theme sets them with \renewcommand. A \colorlet or \definecolor of such a name makes a color nothing uses and
 # leaves the macro as it was.
-MACRO_COLORS: frozenset[str] = frozenset(ROLE_OF_HOOK) | {"SMHighlightTitleTextColor"}
+MACRO_COLORS: frozenset[str] = frozenset(ROLE_OF_HOOK) | {"SMHighlightTitleTextColor", "SMPageBorderColor"}
 COMMANDS: frozenset[str] = frozenset(field.name for field in FIELDS if field.group == "features") | {"SMSetFootnoteMarkers"}
 GROUPS = ("identity", "palette", "roles", "code", "logo", "footnotes", "font", "sizes", "margins", "titlebar", "footer",
           "lists", "citation", "blocks", "cards", "frametypes", "spacing", "drawing", "features")

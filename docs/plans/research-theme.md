@@ -27,8 +27,8 @@ beamer's 16:9 page (160 × 90 mm) by the factor 2.333, so they can be used as th
 | Footer | below the border, no box: left "*Deck title (Author, University of Graz)*" in Calibri Italic 12; right the slide number, italic | ≈ 5.1 pt italic; baseline ≈ 6 pt below the border's bottom line |
 | Page number | counts slides, not PDF pages (overlays share a number); none on the title page | SlideMage's `\insertframenumber` already does this |
 | Accent colours | blue `#0070C0` (current outline part, links), red `#C00000` (emphasis in boxes), gray `#808080` (finished outline parts) | palette |
-| Seal, title and divider pages | the whole seal, centred, page-high (591 pt of 595), very faint: darkest ink `#EEEEEE` (≈ 7 % black) | centred, `0.99\paperheight`, ≈ 7 % ink |
-| Seal, content pages | only the lower-right quarter of the seal shows: a 299 × 297 px crop of it, scaled to 670 × 666 pt and pinned to the top-left corner. So the full seal would be ≈ 2.25 × the page height, its centre near the page's top-left corner | the same placement, as a clip of the full seal |
+| Seal, title and divider pages | the whole seal, centred; Word's *image* is page-high (591 pt of 595) but includes the scan's paper margin: the seal's ink is 489 of its 600 px, so the seal is 0.81 × the page height. Very faint: darkest ink `#EEEEEE` (≈ 7 % black) | centred, `height=0.81\paperheight` (the seal PDF is cropped to the ink), opacity 0.07 — corrected 2026-11-23 after the user saw it too large at 0.99 |
+| Seal, content pages | only the lower-right quarter shows: Word's 299 × 297 px crop starts at pixel (293, 303) of the 592 × 600 scan, i.e. at the seal's centre, and is scaled to 670 pt (2.24 pt/px) at the page's top-left corner. So the seal's centre is the page's top-left corner and its diameter 490 px × 2.24 = 1098 pt = 1.85 × the page height | `height=1.85\paperheight, at=current page.north west` (was 2.25, from the image instead of the ink) |
 | Pictures and charts | plain, often with a thin dark-gray frame (0.75 pt `#191919`); source lines 11 pt under them | `\SMImageBorder` exists; source text = footnote-size note |
 | Text boxes | thin black outline, white fill, bold first line (Cluj p. 7, 13) | a block variant without a colour bar |
 
@@ -271,8 +271,18 @@ over the border) — left for when a slide needs it. Deviations from 5.6: `\quot
 `[standout]` are kind `none` (no picture, no border) rather than an inset block. Pitfalls met: a LaTeX length is a
 skip register, so `\leftskip=\len plus 1fil` drops the `plus` (use `\dimexpr\len\relax plus 1fil`); the base wraps
 `\includegraphics` for alt texts, so backgrounds use `\SMOrigIncludegraphics`; `[standout]` belongs on `frame`, not
-`standardframe` (on `standardframe` the Top Margin correction never settles). Not yet done in the shell: TeX code is
-written with the file tools only (heredocs and sed collapse backslashes here).
+`standardframe` (on `standardframe` the Top Margin correction never settles). TeX code is written with the file
+tools only: bash heredocs and sed in this environment collapse `\\` and can turn `\r` into a carriage return.
+
+**F2 status (2026-11-23): built**, commit `aea96fe6` (WIP `7888b243` before it). `\titleframe[keys]` with
+`\SMTitleframeStyle{box|plain}` and font hooks; `sectionframe` = `SMSectionframeBar` or `SMSectionframePlain`, picked
+once after the template by `\let` (beamer finds a frame's end by expanding the end code of the environment around it,
+so that code must hold a literal `\end{...}`; a run-time choice there swallowed the rest of the deck). The plain
+divider's end code drops the line-end space (it pushed the centred last line half a space left). App side:
+`alt_blocks.TITLEFRAME_RE` takes the `[...]`, `referenced_images()` lists the `logos` key's files, `prose_spans`
+reads `oTT`, `latex_help` documents keys, `titlealign` and the plain styles. Verified: manual regression 407 pages
+identical; `tests/test_research_hooks.py` 10 and `tests/test_titleframe_keys.py` 4 passed. The theme's test deck
+(`work\testproject`) shows the title slide and a "Study 1" divider like the Word decks.
 
 **F2. SlideMage: title-frame and divider styles** (5.4, 5.5). The same kind of tests; the old `\titleframe{…}{…}` calls
 in the manual and the handbook stay byte-identical.
