@@ -2593,6 +2593,15 @@
 }
 
 \newif\ifSMNavigationBar % \SMNavigationBar, see "Navigation for readers" at the end
+% The frame number in the footer: on a compile with the generated appendix overview (\SMAppendixTocOverride, as for
+% the logo, \SMInstituteLogoGraphic) an invisible link to it, so every deck has one, with a logo or without (user,
+% 2026-11-23: "slide numbers always, logos when they are available"). The number keeps the footer's color.
+\newcommand{\SMFrameNumberLink}{%
+	\ifdefined\SMAppendixTocOverride
+		{\hypersetup{linkcolor=\SMFooterTextColor}\hyperlink{SMAppendixAgenda}{\insertframenumber}}%
+	\else
+		\insertframenumber
+	\fi}
 \setbeamertemplate{frame footer}{%
 	\SMFooterTextFont% the catalog's font switch for the whole line (empty by default)
 	\csname SM@footertextdrop\endcsname%
@@ -2607,7 +2616,7 @@
 	\hfill%
 	{\SMFooterIDSize \SMFooterIDStrut
 		\ifSMFooterShowID(slide id: \slideID\ifSMOmittedSlide\SMOmittedSlideMarker\fi\ifSMSlideVersionSet\ | v\slideVersion\SMSlideLanguageFooterTag\fi\ifSMFooterShowDeck\ | \SMDeckVersionText\fi)%
-		\else\ifSMFooterShowDeck(\SMDeckVersionText)\fi\fi}\hspace*{2em}\insertframenumber%
+		\else\ifSMFooterShowDeck(\SMDeckVersionText)\fi\fi}\hspace*{2em}\SMFrameNumberLink%
 	\hspace*{-4em}%
 	\setlength{\SMFooterRightShift}{\dimexpr\paperwidth-\SMFrametitleRightPadding-\hsize+\rightskip+\SMFootlineHRightOffset-4em\relax}%
 	\hspace*{-\SMFooterRightShift}%

@@ -27,9 +27,15 @@ lists the logos key's files; prose_spans treats the keys as not prose; latex_hel
 the plain styles (tests/test_latex_help.py also counts an environment made by \let). Tests:
 tests/test_titleframe_keys.py and two more in tests/test_research_hooks.py.
 
+The footer's frame number links to the generated appendix overview (\SMFrameNumberLink in the frame footer
+template, on a compile with \SMAppendixTocOverride, as the logo does), so a deck without a logo has the link too; the
+number keeps the footer's color. Manual slide 1x7 says so. Test: tests/test_research_hooks.py with
+tests/fixtures/template_research/decks/link.tex.
+
 NEW: Templates can now drop the title bar, centre titles, draw a page border and put a picture behind the slides.
 - A template can show frame titles without a bar, left-aligned or centred; a single frame can be centred with `[titlealign=center]`.
 - A template can do without a logo, draw a thin border around every slide with the footer below it, and hide the footer box.
 - A template can put a picture behind its slides, a different one for title, section and other frames, embedded only once in the PDF.
 - The title slide takes optional lines for authors, affiliations, a row of logos and the venue or journal, which also makes a paper's title slide; a template can show it without the box, every line centred.
 - A template can turn section slides into plain dividers: the title and its text centred on the slide.
+- With the slide-preview appendix, clicking the slide number in the footer opens it, in every deck; the logo still does too.

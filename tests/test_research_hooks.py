@@ -193,6 +193,20 @@ def test_a_plain_divider_centres_title_and_body_and_keeps_the_footer(deck):
 
 
 @needs_tex
+def test_the_frame_number_links_to_the_appendix_overview_without_a_logo(tmp_path_factory):
+    cal = load("calibrate_font_profile")
+    out = tmp_path_factory.mktemp("research-link") / "link.pdf"
+    cal.compile_deck(FIXTURE, "decks/link.tex", "research-test", None, ROOT / "latex", out)
+    doc = pymupdf.open(out)
+    overview = len(doc) - 1
+    for index in range(len(doc)):
+        page = doc[index]
+        links = [link for link in page.get_links() if link.get("page") == overview]
+        assert len(links) == 1, f"page {index + 1}"
+        assert page.get_textbox(links[0]["from"]).strip() == str(index + 1)
+
+
+@needs_tex
 def test_a_template_without_a_logo_draws_none(deck):
     page = deck[LEFT]
     w = page.rect.width
