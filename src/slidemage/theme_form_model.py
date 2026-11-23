@@ -491,10 +491,17 @@ LAYOUT_SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("Title bar", "The bar ends at the logo's lower edge (derived from the top padding, the title font and the logo "
      "height); the bottom padding is where the frame body begins.",
      ("SMFrametitleTopPadding", "SMFrametitleBottomPadding", "SMFrametitleLeftPadding", "SMFrameSubtitleSep",
-      "SMFrameSubtitleStrutEnd")),
-    ("Footer and footnotes", "Footnote text must stay smaller than the footer text.",
-     ("SMFooterBoxHeight", "SMFooterTextSize", "SMFooterIDSize", "SMFootlineSidePadding", "SMFootnoteFooterGap",
-      "SMFootnoteSize", "SMFootnoteSep")),
+      "SMFrameSubtitleStrutEnd", "SMFrametitleStyle", "SMFrametitleAlign")),
+    ("Title and section frames", "Box and bar are the usual look; plain drops them and centres every line on the "
+     "slide (a background picture shows through).", ("SMTitleframeStyle", "SMSectionframeStyle")),
+    ("Footer and footnotes", "Footnote text must stay smaller than the footer text. A footer box color of none draws "
+     "no box.",
+     ("SMFooterBoxHeight", "SMFooterTextSize", "SMFooterIDSize", "SMFooterTextFont", "SMFootlineSidePadding",
+      "SMFootnoteFooterGap", "SMFootnoteSize", "SMFootnoteSep")),
+    ("Page border", "A line around the slide; its bottom edge lies on the footer box's top edge, so the footer sits "
+     "under it.",
+     ("SMPageBorder", "SMPageBorderWidth", "SMPageBorderColor", "SMPageBorderInsetTop", "SMPageBorderInsetLeft",
+      "SMPageBorderInsetRight")),
     ("Lists", "The bullet of every itemize level; the indent follows its width.", ("SMBulletSymbol",)),
     ("Citations", "The citation format \\SMUseBibliography loads; a deck may still choose another.",
      ("SMCitationFormat",)),
@@ -513,7 +520,9 @@ ADVANCED_SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
      "value gives no error, the frame just looks off. Check the sample slides after a change.",
      ("SMTitleframeBoxHeight", "SMTitleframeTextSep", "SMTitleframeBandGap", "SMTitleframeBottomPad",
       "SMSectionframeBoxHeight", "SMSectionframeTitleGap", "SMSectionframeContentDrop", "SMQuoteBoxHeight",
-      "SMQuoteAttributionGap", "SMProgressStripRoom")),
+      "SMQuoteAttributionGap", "SMProgressStripRoom", "SMTitleframeTitleFont", "SMTitleframeSubtitleFont",
+      "SMTitleframeAuthorFont", "SMTitleframeAffiliationFont", "SMTitleframeVenueFont", "SMTitleframeLogoHeight",
+      "SMSectionframeTitleFont", "SMPageBorderKinds")),
     ("Blocks and drawings", "The room a block title leaves for its marker, image borders, the warning sign and the "
      "font switch of a card's heading.",
      ("SMBlockTitleMarkerWidth", "SMImageBorderWidth", "SMWarningSignPadding", "SMWarningSignBorderWidth",

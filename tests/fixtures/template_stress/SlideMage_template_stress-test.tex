@@ -98,11 +98,27 @@
 \setlength{\SMFrametitleRightPadding}{0.5cm}
 \renewcommand{\SMFrameSubtitleSep}{\ \textbar\ }
 \setlength{\SMFrameSubtitleStrutEnd}{2pt}
+% Title style and alignment: the bar and left, named rather than changed, because the geometry tests
+% find the title bar's box and the logo; the plain style and centring are measured by
+% tests/test_research_hooks.py with a template of their own.
+\renewcommand{\SMFrametitleStyle}{bar}
+\renewcommand{\SMFrametitleAlign}{left}
+
+% Page border: off, so the geometry tests' boxes are the only rectangles; its values differ from the
+% defaults all the same (tests/test_research_hooks.py measures a border).
+\renewcommand{\SMPageBorder}{off}
+\setlength{\SMPageBorderWidth}{0.8pt}
+\renewcommand{\SMPageBorderColor}{c_custom_brown}
+\setlength{\SMPageBorderInsetTop}{12pt}
+\setlength{\SMPageBorderInsetLeft}{14pt}
+\setlength{\SMPageBorderInsetRight}{16pt}
+\renewcommand{\SMPageBorderKinds}{content,title}
 
 % Footer and footnotes.
 \setlength{\SMFooterBoxHeight}{9pt}
 \renewcommand{\SMFooterTextSize}{\fontsize{6}{4}\selectfont}
 \renewcommand{\SMFooterIDSize}{\fontsize{5}{5}\selectfont}
+\renewcommand{\SMFooterTextFont}{\upshape}% named, no visible change (the footer tests read the text's place)
 \renewcommand{\SMFootlineSidePadding}{4ex}
 \setlength{\SMFootnoteFooterGap}{3pt}
 \renewcommand{\SMFootnoteSize}{\fontsize{3.4}{2.1}\selectfont}
@@ -125,6 +141,17 @@
 \setlength{\SMTitleframeTextSep}{3.5ex}
 \setlength{\SMTitleframeBandGap}{1.2ex}
 \setlength{\SMTitleframeBottomPad}{30pt}
+% The title frame's and section frame's styles: box and bar, named rather than changed (the geometry tests measure
+% the box and the bar; tests/test_research_hooks.py the plain styles). The fonts are the defaults, named.
+\renewcommand{\SMTitleframeStyle}{box}
+\renewcommand{\SMTitleframeTitleFont}{\Huge\bfseries}
+\renewcommand{\SMTitleframeSubtitleFont}{\Large}
+\renewcommand{\SMTitleframeAuthorFont}{\large\itshape}
+\renewcommand{\SMTitleframeAffiliationFont}{\small}
+\renewcommand{\SMTitleframeVenueFont}{\large}
+\setlength{\SMTitleframeLogoHeight}{0.8cm}
+\renewcommand{\SMSectionframeStyle}{bar}
+\renewcommand{\SMSectionframeTitleFont}{\huge\bfseries}
 \setlength{\SMSectionframeBoxHeight}{100pt}
 \renewcommand{\SMSectionframeTitleGap}{0.7em}
 \setlength{\SMSectionframeContentDrop}{14pt}
