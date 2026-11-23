@@ -94,7 +94,7 @@ class DeckSettingsSheet(ModalSheet):
         self.template_combo.currentIndexChanged.connect(self._sync_mode_combo)
         for widget in (self.template_combo, self.language_combo, self.open_pdf_combo):
             widget.currentIndexChanged.connect(self._sync_footer)
-        for widget in (self.footer_edit, *self.output_edits.values()):
+        for widget in (self.footer_edit, *self.output_edits.values(), *self.deck_label_edits.values()):
             widget.textChanged.connect(self._sync_footer)
         self.mode_combo.currentIndexChanged.connect(self._sync_footer)
         self.appendix_check.toggled.connect(self._sync_footer)
@@ -144,6 +144,8 @@ class DeckSettingsSheet(ModalSheet):
             edit.setText(settings.output_folders.get(key, ""))
         for key, check in self.footer_checks.items():
             check.setChecked(key not in settings.footer_hide)
+        for version, edit in self.deck_label_edits.items():
+            edit.setText(settings.deck_labels.get(version, ""))
         self._fill_mode_combo(deck_settings.settings_mode(self._template_modes(), settings.mode))
         self._view_modes = {view: mode for view, (_key, mode) in settings.view_themes.items()}
         for view, combo in self.view_combos.items():
@@ -210,6 +212,21 @@ class DeckSettingsSheet(ModalSheet):
             shown_row.addWidget(check)
         shown_row.addStretch(1)
         layout.addWidget(Field("Footer shows", shown))
+
+        # The footer's word for each deck version (\SMDeckLabel...): empty is the default, shown as the placeholder.
+        self.deck_label_edits: dict[str, QLineEdit] = {}
+        label_fields = []
+        for version, title in (("instructor", "Instructor version"), ("during-course", "During-course version"),
+                               ("after-course", "After-course version")):
+            edit = QLineEdit(settings.deck_labels.get(version, ""))
+            edit.setPlaceholderText(deck_settings.DECK_LABELS[version][1])
+            edit.setToolTip(f"What the footer says in the {title.lower()}, e.g. \"speaker deck\" for a research talk. "
+                            "Empty: the default shown in grey.")
+            self.deck_label_edits[version] = edit
+            label_fields.append(Field(title, edit))
+        layout.addWidget(columns(*label_fields))
+        layout.addWidget(caption("The words the footer shows for each deck version; the versions themselves keep "
+                                 "their names."))
 
         self.appendix_check = QCheckBox("Always add the slide-preview appendix (\\deckappendixtoc)")
         self.appendix_check.setChecked(settings.appendix_toc)
@@ -289,6 +306,7 @@ class DeckSettingsSheet(ModalSheet):
         return (self.template_combo.currentData(), self.language_combo.currentData(), self.footer_edit.text(),
                 tuple(edit.text() for edit in self.output_edits.values()),
                 self.appendix_check.isChecked(), self.open_pdf_combo.currentData(), self._footer_hide(),
+                tuple(edit.text() for edit in self.deck_label_edits.values()),
                 self._mode_settings(),
                 tuple(sorted(self._view_theme_entries().items())),
                 self.group_picker.chosen_groups())
@@ -316,6 +334,7 @@ class DeckSettingsSheet(ModalSheet):
             appendix_toc=self.appendix_check.isChecked(),
             open_pdf=self.open_pdf_combo.currentData() or "instructor",
             footer_hide=self._footer_hide(),
+            deck_labels={version: edit.text() for version, edit in self.deck_label_edits.items()},
             mode=self._mode_settings(),
             view_themes=self._view_theme_entries() if self.deck.supports_version else None)
 

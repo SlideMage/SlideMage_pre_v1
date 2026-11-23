@@ -187,6 +187,24 @@ def test_footer_elements_left_out_are_written_and_read_back():
     assert deck_settings.set_footer_hide(hidden, ()) == text
 
 
+def test_the_footer_words_of_the_deck_versions_are_written_read_back_and_removed():
+    text = "\\input{SlideMage_template_acme}\n\\newcommand{\\FooterText}{X}\n\\begin{document}\n\\end{document}\n"
+    old = deck_settings.read_settings(text)
+    assert old.deck_labels == {}
+    new = deck_settings.from_form(old, template="acme", language="en", footer_text="X", output_folders={},
+                                  appendix_toc=False, open_pdf="instructor",
+                                  deck_labels={"instructor": " speaker  deck ", "during-course": "",
+                                               "after-course": "student final deck"})
+    assert new.deck_labels == {"instructor": "speaker deck"}       # blanks squeezed; empty and default: no line
+    written = deck_settings.apply_settings(text, old, new)
+    assert "\\newcommand{\\FooterText}{X}\n\\def\\SMDeckLabelInstructor{speaker deck}\n" in written
+    assert deck_settings.read_settings(written).deck_labels == {"instructor": "speaker deck"}
+    assert deck_settings.set_deck_label(written, "instructor", "") == text
+    with pytest.raises(ValueError, match="may not contain"):
+        deck_settings.from_form(old, template="acme", language="en", footer_text="X", output_folders={},
+                                appendix_toc=False, open_pdf="instructor", deck_labels={"instructor": "50%"})
+
+
 @pytest.mark.parametrize("newline", ["\n", "\r\n"])
 def test_dark_mode_round_trip_places_the_mode_line_before_template_and_keeps_line_endings(newline):
     text = DECK.replace("\n", newline)

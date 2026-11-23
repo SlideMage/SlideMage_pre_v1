@@ -1189,6 +1189,13 @@
 \newif\ifSMAfterCourseVersion
 \gdef\SMDeckVersion{instructor}
 \gdef\SMDeckVersionText{}
+% The words the footer shows for each version (user, 2026-11-23): a deck may set its own with \def lines in its
+% preamble, which Deck settings writes (\def\SMDeckLabelInstructor{speaker deck}). \providecommand, so a definition
+% the deck makes before the template is read stays; the footer reads them when it is typeset, so one made after
+% \deckversion counts too. The version keys (instructor, during-course, after-course) do not change.
+\providecommand{\SMDeckLabelInstructor}{instructor deck}
+\providecommand{\SMDeckLabelDuringCourse}{student course deck}
+\providecommand{\SMDeckLabelAfterCourse}{student final deck}
 
 % \deckversion[] - set the deck version(s)
 % Usage: \deckversion[instructor], \deckversion[during-course], etc.
@@ -1224,9 +1231,10 @@
 	\global\SMAfterCourseVersionfalse
 	\gdef\SMDeckVersionText{}%
 	\def\do@deckversions##1{%
-		\ifstrequal{##1}{instructor}{\global\SMInstructorVersiontrue\gdef\SMDeckVersionText{instructor deck}}{}%
-		\ifstrequal{##1}{during-course}{\global\SMDuringCourseVersiontrue\gdef\SMDeckVersionText{student course deck}}{}%
-		\ifstrequal{##1}{after-course}{\global\SMAfterCourseVersiontrue\gdef\SMDeckVersionText{student final deck}}{}%
+		% the label macros, not their text: a deck's own label counts wherever it is defined (see above)
+		\ifstrequal{##1}{instructor}{\global\SMInstructorVersiontrue\gdef\SMDeckVersionText{\SMDeckLabelInstructor}}{}%
+		\ifstrequal{##1}{during-course}{\global\SMDuringCourseVersiontrue\gdef\SMDeckVersionText{\SMDeckLabelDuringCourse}}{}%
+		\ifstrequal{##1}{after-course}{\global\SMAfterCourseVersiontrue\gdef\SMDeckVersionText{\SMDeckLabelAfterCourse}}{}%
 	}%
 	% \forcsvlist itself splits on literal commas in its own raw,
 	% unexpanded argument (confirmed directly against etoolbox's own

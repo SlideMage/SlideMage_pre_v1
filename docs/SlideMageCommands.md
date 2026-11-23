@@ -12,6 +12,10 @@ This project supports three deck versions:
 | `during-course` | Given to students at start | `(slide id: xxx | student course deck | date)` |
 | `after-course` | Given to students at end | `(slide id: xxx | student final deck | date)` |
 
+The words in the footer are the defaults; a deck can set its own, e.g. "speaker deck" for research talks, in Deck
+settings (it writes `\def\SMDeckLabelInstructor{speaker deck}`, and likewise `\SMDeckLabelDuringCourse` and
+`\SMDeckLabelAfterCourse`). The version names themselves (`instructor`, ...) stay the same.
+
 ### Setting the Deck Version
 
 In your deck file (e.g., `decks/slidemage-manual.tex` -- see its own `\ifdefined\deckversionoverride` block, the pattern every real course deck uses so SlideMage's own version checkboxes can drive it), add `\deckversion[]` after `\input{SlideMage_template_slidemage}`:
