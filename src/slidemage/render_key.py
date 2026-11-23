@@ -247,7 +247,9 @@ class Resolver:
             if where is None:
                 state = states(path)
                 if state is not None:
-                    tex.append([key, state])
+                    # The path as TeX read it, not `key`: normcase lower-cases it on Windows, and inventory_state
+                    # matches its stem and place against the real-case names of the search inventory (2026-11-23).
+                    tex.append([str(path), state])
                 continue
             digest = self.hashes.hash(path, verify=True)
             if digest is None:
