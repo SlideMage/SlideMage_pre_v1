@@ -16,7 +16,20 @@ the SMLayers background template; \titleframe, sectionframe, \quoteframe, \fullb
 kind with \SMBackgroundKind. highlightframe colours the title text instead of a bar in the plain style. The setup
 comment on where the Fira fonts come from is corrected (the TeX distribution's fira package).
 
+Step F2: \titleframe[author, affiliation, logos, logoheight, venue]{title}{subtitle} (an xparse command now; calls
+without keys are unchanged) with \SMTitleframeStyle{box|plain}, the font hooks \SMTitleframeTitleFont,
+\SMTitleframeSubtitleFont, \SMTitleframeAuthorFont, \SMTitleframeAffiliationFont, \SMTitleframeVenueFont and
+\SMTitleframeLogoHeight; the plain style centres every line between the border's top and the footer box.
+\SMSectionframeStyle{bar|plain} with \SMSectionframeTitleFont: sectionframe is SMSectionframeBar or
+SMSectionframePlain, chosen once after the template by \let, because beamer finds a frame's end in the end code of the
+environment around it. The app reads the keys: alt_blocks.TITLEFRAME_RE allows the [...] and referenced_images()
+lists the logos key's files; prose_spans treats the keys as not prose; latex_help documents the keys, titlealign and
+the plain styles (tests/test_latex_help.py also counts an environment made by \let). Tests:
+tests/test_titleframe_keys.py and two more in tests/test_research_hooks.py.
+
 NEW: Templates can now drop the title bar, centre titles, draw a page border and put a picture behind the slides.
 - A template can show frame titles without a bar, left-aligned or centred; a single frame can be centred with `[titlealign=center]`.
 - A template can do without a logo, draw a thin border around every slide with the footer below it, and hide the footer box.
 - A template can put a picture behind its slides, a different one for title, section and other frames, embedded only once in the PDF.
+- The title slide takes optional lines for authors, affiliations, a row of logos and the venue or journal, which also makes a paper's title slide; a template can show it without the box, every line centred.
+- A template can turn section slides into plain dividers: the title and its text centred on the slide.

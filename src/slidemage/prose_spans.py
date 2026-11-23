@@ -61,7 +61,7 @@ PROSE_COMMANDS: dict[str, tuple[str, str]] = {
     "parbox": ("ooomT", "arg"),
     "item": ("do", "item"),
     # SlideMage (latex/SlideMage_base.tex; latex_help.py documents them)
-    "titleframe": ("TT", "title"), "quoteframe": ("TT", "body"), "quotesource": ("T", "arg"),
+    "titleframe": ("oTT", "title"), "quoteframe": ("TT", "body"), "quotesource": ("T", "arg"),
     "source": ("T", "footnote"), "SMAgendaTitle": ("T", "title"), "SMLink": ("mT", "arg"),
     "SMOrigHref": ("mT", "arg"), "SMQRCode": ("omTo", "caption"), "SMMugshot": ("mmmT", "caption"),
     "SMTikzword": ("mT", "arg"), "SMWarningSign": ("ommTmm", "arg"),

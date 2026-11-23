@@ -41,7 +41,14 @@ def defined() -> tuple[set[str], set[str]]:
     commands = set(_NEW_COMMAND_RE.findall(text)) | set(_DEF_RE.findall(text))
     for name in _NEWIF_RE.findall(text):
         commands |= {f"if{name}", f"{name}true", f"{name}false"}
-    return commands, set(_NEW_ENV_RE.findall(text))
+    environments = set(_NEW_ENV_RE.findall(text))
+    # an environment made by \let from another one (sectionframe: its bar or plain style, chosen once after the
+    # template): both its begin and its end command are let
+    lets = set(re.findall(r"\\let\\([A-Za-z]+)\\", text))
+    let_environments = {name for name in lets if "end" + name in lets}
+    environments |= let_environments
+    commands -= let_environments | {"end" + name for name in let_environments}
+    return commands, environments
 
 
 def test_every_entry_is_defined_in_the_framework(defined):

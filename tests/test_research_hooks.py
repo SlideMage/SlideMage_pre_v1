@@ -140,6 +140,58 @@ def test_the_background_picture_is_drawn_per_kind_and_embedded_once(deck):
     assert len(set().union(*kinds)) == 1
 
 
+def lines(page):
+    """Each text line of the page: (its text, its bbox)."""
+    found = []
+    for block in page.get_text("dict")["blocks"]:
+        for line in block.get("lines", []):
+            text = "".join(s["text"] for s in line["spans"]).strip()
+            if text:
+                found.append((text, pymupdf.Rect(line["bbox"])))
+    return found
+
+
+def line_with(page, text):
+    return next(rect for line, rect in lines(page) if text in line)
+
+
+def dark_fills(page, wide):
+    """Dark fills from the page's top-left corner, as the title frame's box and the section frame's bar are (the
+    background picture's own dark shapes, drawn faint, lie elsewhere)."""
+    return [d for d in page.get_drawings() if d.get("fill") is not None and max(d["fill"]) < 0.5
+            and d["rect"].width > wide and d["rect"].x0 < 0.5 and d["rect"].y0 < 0.5]
+
+
+@needs_tex
+def test_a_plain_title_frame_has_no_box_and_centres_its_lines_in_order(deck):
+    page = deck[TITLE]
+    middle = page.rect.width / 2
+    assert not dark_fills(page, 100)                                      # no title box
+    order = ["Research hooks", "The test deck", "Ann Author", "First University", "Second Institute",
+             "Journal of Tests"]
+    rects = [line_with(page, text) for text in order]
+    for text, rect in zip(order, rects):
+        assert abs((rect.x0 + rect.x1) / 2 - middle) < 1.5, text          # centred (superscripts: a little slack)
+    tops = [rect.y0 for rect in rects]
+    assert tops == sorted(tops)
+    # the logo row (0.9cm high) sits between the affiliations and the venue
+    assert rects[-1].y0 - rects[-2].y1 > 0.9 / 2.54 * 72
+    border_top = INSET_TOP * BP
+    assert rects[0].y0 > border_top and rects[-1].y1 < page.rect.height - FOOTER_BOX * BP
+
+
+@needs_tex
+def test_a_plain_divider_centres_title_and_body_and_keeps_the_footer(deck):
+    page = deck[SECTION]
+    middle = page.rect.width / 2
+    assert not dark_fills(page, 100)                                      # no bar
+    title, body = line_with(page, "A section"), line_with(page, "frame’s body")
+    assert abs((title.x0 + title.x1) / 2 - middle) < 0.5
+    assert abs((body.x0 + body.x1) / 2 - middle) < 0.5
+    assert title.y1 < body.y0
+    assert span_with(page, "Research hooks deck")                         # the footer is there
+
+
 @needs_tex
 def test_a_template_without_a_logo_draws_none(deck):
     page = deck[LEFT]

@@ -47,7 +47,12 @@ SIDEIMAGEFRAME_RE = re.compile(r"\\begin\{sideimageframe\}(?:\[[^\]]*\])?\s*\{")
 # unstripped source as transcript body text for lack of a frame to slice
 # out of -- see that module's own render_slide() comment for the other
 # half of this fix.
-TITLEFRAME_RE = re.compile(r"\\titleframe\s*\{")
+# \titleframe may carry keys first (\titleframe[author=..., logos={a.pdf,b.png}, ...]{title}{subtitle}, the research
+# theme hooks, docs/plans/research-theme.md step F2): the optional [...] (one level of nested [...] allowed, as in a
+# value with \\[2pt]) is group 1; the match still ends on the title's opening brace.
+TITLEFRAME_RE = re.compile(r"\\titleframe\s*(\[(?:[^\[\]]|\[[^\]]*\])*\])?\s*\{")
+# The logos key of those options: a braced comma list or a single path.
+TITLEFRAME_LOGOS_RE = re.compile(r"(?:^|[\[,])\s*logos\s*=\s*(?:\{([^{}]*)\}|([^,\]]*))")
 FULLBLEEDFRAME_RE = re.compile(r"\\fullbleedframe\s*\{")
 
 # \SMMugshot{coord}{path}{diameter}{caption} -- the small circular
@@ -486,6 +491,16 @@ def referenced_images(source: str) -> list[str]:
             reference = _clean_reference(part)
             if reference:
                 references.append(reference)
+
+    for match in TITLEFRAME_RE.finditer(stripped):
+        # \titleframe[logos={a.pdf, b.png}]{...}{...}: each logo of the row is an image of the slide.
+        options = match.group(1) or ""
+        logos = TITLEFRAME_LOGOS_RE.search(options)
+        if logos:
+            for part in (logos.group(1) if logos.group(1) is not None else logos.group(2)).split(","):
+                reference = _clean_reference(part)
+                if reference:
+                    references.append(reference)
 
     for match in SIDEIMAGEFRAME_RE.finditer(stripped):
         # match consumes through the *opening* brace of the title argument

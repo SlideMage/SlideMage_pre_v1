@@ -135,10 +135,17 @@ _COMMANDS = [
        example=r"\SMMugshot{personCenter}{media/photo-x.jpeg}{2.6cm}{Some Person, NP 2013}"),
 
     # -- frames that are commands --
-    _c("titleframe", r"\titleframe{title}{second line}",
-       "The deck's title slide: a yellow box with the title and a second line (author, term; \\\\ for line "
-       "breaks), no footer. A command, not an environment.",
-       example=r"\titleframe{Financial Markets}{Stefan Palan\\Summer term 2026}"),
+    _c("titleframe", r"\titleframe[keys]{title}{second line}",
+       "The deck's title slide: a box with the title and a second line (author, term; \\\\ for line breaks), no "
+       "footer. The keys add lines under it (all optional). In a template with \\SMTitleframeStyle{plain}: no box, "
+       "every line centred on the slide, the logos and the venue lower down. A command, not an environment.",
+       KeyHelp("author", "<text>", "the authors' line (italic); marks with \\textsuperscript{a}"),
+       KeyHelp("affiliation", "<text>", "the affiliations, small; \\\\ between them"),
+       KeyHelp("logos", "{<file>,<file>,...}", "a row of logos, equally spaced, all as high as logoheight"),
+       KeyHelp("logoheight", "<length>", "the logos' height (default: the template's \\SMTitleframeLogoHeight)"),
+       KeyHelp("venue", "<text>", "the last line: the venue and date, or the journal"),
+       example="\\titleframe[author={Stefan Palan}, venue={Waseda University | Tokyo | November 26, 2026}]%\n"
+               "\t{Promoting Sustainable Investments}{}"),
     _c("quoteframe", r"\quoteframe{quote}{attribution}",
        "A quote slide: the quote large and italic on a yellow block (the quotation marks are added), the "
        "attribution below it ({} for none). Put \\quotesource{...} before it for a source line.",
@@ -395,12 +402,13 @@ _ENVIRONMENTS = [
                "\\end{itemize}\n\\end{besidefigure}"),
     _e("standardframe", r"\begin{standardframe}[t|c]{title} ... \end{standardframe}",
        "The usual content slide: title bar, logo, footer; content top-aligned on the Top Margin. [c] centres it "
-       "vertically.",
+       "vertically; [t,titlealign=center] centres its title (the template's \\SMFrametitleAlign is the default).",
        example="\\begin{standardframe}{Title}\n\t\\begin{itemize}\n\t\t\\item ...\n\t\\end{itemize}\n"
                "\\end{standardframe}"),
     _e("sectionframe", r"\begin{sectionframe}{title} ... \end{sectionframe}",
        "A chapter's overview slide: a standardframe with a taller title bar (a third of the page), larger text. "
-       "Add \\sectionfigure for a side image, \\SMChapterAgenda for the chapter's slides."),
+       "Add \\sectionfigure for a side image, \\SMChapterAgenda for the chapter's slides. In a template with "
+       "\\SMSectionframeStyle{plain}: no bar, the title and the body centred on the slide (a divider)."),
     _e("figureframe", r"\begin{figureframe}[t|c]{title} ... \end{figureframe}",
        "A slide that is just a figure: standardframe's layout; \\figurecenter centres the figure horizontally, "
        "[c] vertically.",

@@ -5543,6 +5543,9 @@
 	{\SMSectionframeTitleFont #2\par}%
 	\vskip\SMTitleframeTextSep
 }{%
+	% the space of the line end before \end{sectionframe} would stay on the centred last line (the frame's own
+	% closing code comes before the paragraph ends) and push it half a space to the left
+	\ifhmode\unskip\par\fi
 	\end{standardframe}%
 	\endgroup
 }
