@@ -430,15 +430,16 @@ class WorkspaceWindow(QMainWindow):
     # -- decks -----------------------------------------------------------------
 
     @slide_language.shared_links()
-    def reload_decks(self) -> None:
+    def reload_decks(self, closing: frozenset = frozenset()) -> None:
         """Rescans the decks. The current deck stays (a fresh object for the
         same file), follows its file when archived, or falls back to the one
-        that was open last time, else the first active deck."""
+        that was open last time, else the first active deck. The decks named in
+        `closing` (just archived by the user) are not followed: their tabs close."""
         old_names = {deck.path: deck.name for deck in self.decks}
         with timing.span("reload_decks.scan"):
             self.deck_groups = load_deck_groups(self.project)
             self.decks = scan_decks(self.project)
-        self.centre.decks_rescanned(old_names, self.decks)      # each working tab follows its deck, or closes with it
+        self.centre.decks_rescanned(old_names, self.decks, closing)      # each working tab follows its deck, or closes with it
         self.topbar.set_decks(self.decks, self.deck_groups)
         self.body.setCurrentWidget(self.no_decks if not self.decks and self.stack.currentWidget() is not self.library_page
                                    else self.body.widget(0))
@@ -447,9 +448,11 @@ class WorkspaceWindow(QMainWindow):
         timing.caller("reload_decks")
         current = self.state.deck
         remembered = app_settings.get(self.project, LAST_DECK_KEY)
+        if current is not None and current.name in closing:
+            current = None
         by_path = next((d for d in self.decks if current and d.path == current.path), None)
         by_name = next((d for d in self.decks if current and d.name == current.name), None)
-        last = next((d for d in self.decks if d.name == remembered), None)
+        last = next((d for d in self.decks if d.name == remembered and d.name not in closing), None)
         first_active = next((d for d in self.decks if not d.archived), None)
         switched = self.state.set_deck(by_path or by_name or last or first_active or next(iter(self.decks), None))
         if not switched:   # a fresh scan of the open deck is no switch (state.set_deck): nothing told the views

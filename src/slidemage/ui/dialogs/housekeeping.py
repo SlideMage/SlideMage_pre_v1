@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The Housekeeping sheet (UI_REDESIGN_PLAN.md, step 9): the clean-up and update jobs of a project in one place.
 
-Cleanup: empty pdf/, remove temp files (.build/, leftover wrappers, .temp/), archive unused
-slides and media. Updating: update the slide previews, reestablish translation links. Each row
+Empty pdf/, remove temp files (.build/, leftover wrappers, .temp/), archive unused slides and media, archive decks
+(tick them on a page of their own), update the slide previews, reestablish translation links. Each row
 says what there is to do and has one button; the buttons run the window's own actions
 (ui/workspace/maintenance.py), which ask before they delete. "Archive unused content" has a page
 of its own, where the files the scan found can be ticked before anything moves, and, below them, the image
@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ... import alt_archive, deck_snapshot, housekeeping, unused_content
+from ... import alt_archive, archive as archive_mod, deck_snapshot, housekeeping, unused_content
 from ...progress import Progress
 from .. import background
 from ..kit import kit_qss as q
@@ -41,7 +41,7 @@ from ..kit.widgets import BusyIndicator, Button, ModalSheet, Surface, caption, c
 from ..text import plural
 from ..workspace.chat.format import diff_rows
 
-LIST_PAGE, ARCHIVE_PAGE, DIFF_PAGE = 0, 1, 2
+LIST_PAGE, ARCHIVE_PAGE, DIFF_PAGE, DECKS_PAGE = 0, 1, 2, 3
 DIFF_CONTEXT = 3           # unchanged lines shown around a change on the diff page
 DIFF_SIGNS = {"add": "+ ", "del": "− ", "ctx": "  ", "gap": "⋯"}
 WORKER_WAIT_MS = 10000
@@ -59,6 +59,7 @@ class _Row(QFrame):
         texts = QVBoxLayout()
         texts.setSpacing(SPACE.s_2xs)
         self.title = QLabel(title)
+        self.title.setObjectName(q.SHEET_SECTION)       # a heading, so it does not read like the status line below it
         self.sub = caption()
         texts.addWidget(self.title)
         texts.addWidget(self.sub)
@@ -89,6 +90,8 @@ class HousekeepingSheet(ModalSheet):
         self.jobs = jobs
         self.update_previews = False
         self._worker: background.Handle | None = None
+        self._deck_worker: background.Handle | None = None
+        self._decks_note = ""                  # what the last deck archiving did, shown on the deck row until the next visit
         self._scan: background.Handle | None = None
         self._unused: tuple[list, list, list] = ([], [], [])     # media, slides, image descriptions
         self._described: set[str] = set()      # unused media files (project-relative) whose description goes along
@@ -99,12 +102,15 @@ class HousekeepingSheet(ModalSheet):
         self.pages.addWidget(self._build_list())
         self.pages.addWidget(self._build_archive())
         self.pages.addWidget(self._build_diff())
+        self.pages.addWidget(self._build_decks())
         self.add_tab("", self.pages)
         self.close_button = self.add_button("Close", kind="primary", role="accept")
         self.back_button = self.add_button("Cancel")
         self.back_button.clicked.connect(self._on_back)
         self.archive_button = self.add_button("Archive", kind="primary")
         self.archive_button.clicked.connect(self._on_archive)
+        self.archive_decks_button = self.add_button("Archive", kind="primary")
+        self.archive_decks_button.clicked.connect(self._on_archive_decks)
         self.keep_archived_button = self.add_button("Keep the archived copy")
         self.keep_archived_button.clicked.connect(lambda: self._on_keep(unused_content.KEEP_ARCHIVED))
         self.keep_file_button = self.add_button("Keep this file")
@@ -122,15 +128,11 @@ class HousekeepingSheet(ModalSheet):
         self.pdf = _Row("Empty the pdf folder", "Empty", self._on_empty_pdf)
         self.temp = _Row("Remove temp files", "Remove", self._on_remove_temp)
         self.archive = _Row("Archive unused content", "Review…", lambda: self._show_page(ARCHIVE_PAGE))
+        self.decks_row = _Row("Archive decks", "Choose…", lambda: self._show_page(DECKS_PAGE))
         self.previews = _Row("Render all previews now", "Render…", self._on_previews)
         self.links = _Row("Reestablish translation links", "Check", self._on_links)
-        for heading, rows in (("Cleanup", (self.pdf, self.temp, self.archive)),
-                              ("Updating", (self.previews, self.links))):
-            label = QLabel(heading)
-            label.setObjectName(q.FIELD_LABEL)
-            layout.addWidget(label)
-            for row in rows:
-                layout.addWidget(row)
+        for row in (self.pdf, self.temp, self.archive, self.decks_row, self.previews, self.links):
+            layout.addWidget(row)
         layout.addStretch(1)
         return page
 
@@ -174,6 +176,35 @@ class HousekeepingSheet(ModalSheet):
         layout.addWidget(self.compare_button, 0, Qt.AlignmentFlag.AlignLeft)
         self.busy = BusyIndicator()
         layout.addWidget(self.busy)
+        return page
+
+    def _build_decks(self) -> QWidget:
+        page = Surface()
+        layout = QVBoxLayout(page)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(SPACE.lg)
+        self.decks_intro = QLabel()
+        self.decks_intro.setWordWrap(True)
+        layout.addWidget(self.decks_intro)
+        note = caption("A ticked deck moves to decks/archive/ and its stored previews are removed; it is no longer "
+                       "rendered, and a deck of it that is open closes. No snapshot is made: archive a deck from "
+                       "the Decks menu to snapshot it first.")
+        note.setWordWrap(True)
+        layout.addWidget(note)
+        bulk = Surface()
+        bulk_row = QHBoxLayout(bulk)
+        bulk_row.setContentsMargins(0, 0, 0, 0)
+        select_none = Button("Untick all", "ghost", compact=True)
+        select_none.clicked.connect(lambda: self._select_decks(False))
+        bulk_row.addStretch(1)
+        bulk_row.addWidget(select_none)
+        layout.addWidget(bulk)
+        self.deck_list = QListWidget()
+        self.deck_list.setFixedHeight(260)
+        self.deck_list.itemChanged.connect(lambda _item: self._update_decks_button())
+        layout.addWidget(self.deck_list)
+        self.decks_busy = BusyIndicator()
+        layout.addWidget(self.decks_busy)
         return page
 
     def _build_diff(self) -> QWidget:
@@ -252,24 +283,29 @@ class HousekeepingSheet(ModalSheet):
             "Renders every deck and view prepared by the background sweep; "
             "occupies the compile slot" if not compiling else BUSY_NOTE, enabled=not compiling)
         self.links.show_state("Re-pairs EN and DE files after renames", enabled=True)
+        self._show_deck_count()
         if self.pages.currentIndex() == ARCHIVE_PAGE:
             self._fill_archive()
 
     def _show_page(self, page: int, fill: bool = True) -> None:
         self.pages.setCurrentIndex(page)
         archive = page == ARCHIVE_PAGE
-        self.set_title({ARCHIVE_PAGE: "Archive unused content", DIFF_PAGE: "Compare with the archived copy"}.get(
-            page, "Maintenance tasks"))
+        self.set_title({ARCHIVE_PAGE: "Archive unused content", DIFF_PAGE: "Compare with the archived copy",
+                        DECKS_PAGE: "Archive decks"}.get(page, "Maintenance tasks"))
         self.close_button.setVisible(page == LIST_PAGE)
         self.back_button.setVisible(page != LIST_PAGE)
         self.back_button.setText("Change nothing" if page == DIFF_PAGE else "Cancel")
         self.archive_button.setVisible(archive)
+        self.archive_decks_button.setVisible(page == DECKS_PAGE)
         self.keep_archived_button.setVisible(page == DIFF_PAGE)
         self.keep_file_button.setVisible(page == DIFF_PAGE)
         if page != ARCHIVE_PAGE:
             self.archive_result.hide()
         if archive and fill:
             self._fill_archive()
+        if page == DECKS_PAGE:
+            self._decks_note = ""
+            self._fill_decks()
 
     def _on_back(self) -> None:
         """Back from the diff keeps the ticks of the review; Cancel on the review goes to the list, which counts
@@ -296,6 +332,90 @@ class HousekeepingSheet(ModalSheet):
 
     def _on_links(self) -> None:
         self.jobs.sync_links(lambda changed: self.links.show_state(f"{plural(changed, 'file')} updated", enabled=True))
+
+    # -- archive decks -----------------------------------------------------------------------
+
+    def _active_decks(self) -> list:
+        return [deck for deck in getattr(self.app, "decks", ()) if not deck.archived]
+
+    def _show_deck_count(self) -> None:
+        count = len(self._active_decks())
+        self.decks_row.show_state(self._decks_note or f"{plural(count, 'active deck')}; tick the ones to move to decks/archive/",
+                                  enabled=bool(count) and not self.app.compiling and self._deck_worker is None)
+
+    def _fill_decks(self) -> None:
+        open_deck = getattr(getattr(self.app, "state", None), "deck", None)
+        self.deck_list.blockSignals(True)
+        self.deck_list.clear()
+        for deck in self._active_decks():
+            item = QListWidgetItem(deck.name + ("    (open)" if open_deck is not None and deck.name == open_deck.name else ""))
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            item.setData(Qt.ItemDataRole.UserRole, deck)
+            self.deck_list.addItem(item)
+        self.deck_list.blockSignals(False)
+        self._update_decks_button()
+
+    def _ticked_decks(self) -> list:
+        return [self.deck_list.item(i).data(Qt.ItemDataRole.UserRole) for i in range(self.deck_list.count())
+                if self.deck_list.item(i).checkState() == Qt.CheckState.Checked]
+
+    def _select_decks(self, checked: bool) -> None:
+        state = Qt.CheckState.Checked if checked else Qt.CheckState.Unchecked
+        for i in range(self.deck_list.count()):
+            self.deck_list.item(i).setCheckState(state)
+
+    def _update_decks_button(self) -> None:
+        count = len(self._ticked_decks())
+        self.decks_intro.setText(f"<b>{plural(self.deck_list.count(), 'active deck')}</b>, <b>{count} ticked</b>."
+                                 if self.deck_list.count() else "No active decks.")
+        self.archive_decks_button.setText(f"Archive {plural(count, 'deck')}")
+        self.archive_decks_button.setEnabled(bool(count) and self._deck_worker is None and not self.app.compiling)
+
+    def _on_archive_decks(self) -> None:
+        """The moves (git mv in a git working tree) run off the GUI thread; the window then forgets the decks' previews
+        and closes the ones it had open."""
+        chosen = self._ticked_decks()
+        if not chosen or self._deck_worker is not None:
+            return
+        ctx = self.app.project
+
+        def archive(report) -> tuple[list, list]:
+            done, failed = [], []
+            for deck in chosen:
+                try:
+                    archive_mod.archive_deck(ctx, deck)
+                    done.append(deck)
+                    report(f"Archived {deck.name}.tex -> decks/archive/{deck.name}.tex")
+                except Exception as exc:  # noqa: BLE001 -- one deck that cannot move must not stop the others
+                    failed.append((deck.name, str(exc)))
+                    report(f"*** archiving {deck.name} failed: {exc} ***")
+            return done, failed
+
+        self._deck_worker = background.run_in_background_with_progress(
+            archive, self._on_archive_progress, self._on_decks_archived, parent=self)
+        self.archive_decks_button.setEnabled(False)
+        self.back_button.setEnabled(False)
+        self.decks_busy.start("Moving…")
+
+    def _on_decks_archived(self, result: tuple[list, list] | None, error) -> None:
+        self._deck_worker = None
+        self.decks_busy.finish()
+        self.back_button.setEnabled(True)
+        if error is not None:
+            self.app.log(f"*** archiving decks failed: {error} ***")
+            self._update_decks_button()
+            return
+        done, failed = result
+        if getattr(self.app, "background", None) is not None:
+            for deck in done:
+                self.app.background.deck_archived(deck)         # its prepared previews go, and it is no longer prepared
+        if done:
+            self.app.reload_decks(closing=frozenset(deck.name for deck in done))
+        self._decks_note = f"Archived {plural(len(done), 'deck')}" + (
+            f"; {len(failed)} could not move ({failed[0][0]}: {failed[0][1]})" if failed else "")
+        self._show_page(LIST_PAGE)
+        self.refresh()
 
     # -- archive unused content --------------------------------------------------------------
 
@@ -486,6 +606,9 @@ class HousekeepingSheet(ModalSheet):
         worker, self._worker = self._worker, None
         if worker is not None:
             worker.stop(wait_ms=WORKER_WAIT_MS)
+        deck_worker, self._deck_worker = self._deck_worker, None
+        if deck_worker is not None:
+            deck_worker.stop(wait_ms=WORKER_WAIT_MS)
         if self._scan is not None:
             self._scan.stop()
         super().done(result)

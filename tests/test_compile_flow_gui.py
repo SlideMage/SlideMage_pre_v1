@@ -355,6 +355,12 @@ def test_a_deck_switch_rebuilds_the_slide_list_once_and_so_does_a_rescan_of_the_
     assert window.state.deck.name != "gone" and len(count) == 1
 
 
+def test_a_deck_that_is_closing_is_not_followed_by_a_rescan(window):  # noqa: F811
+    window.state.set_deck(COURSE)
+    window.reload_decks(closing=frozenset({COURSE.name}))
+    assert window.state.deck is None or window.state.deck.name != COURSE.name
+
+
 def test_the_current_view_compiles_once_in_another_color_mode(env, monkeypatch):
     """v0.16.4: with one other mode the command names it and compiles at once; with several it asks."""
     from dataclasses import replace as dc_replace

@@ -293,3 +293,50 @@ def test_keeping_the_file_replaces_the_archived_copy(folders, qapp, ctx, monkeyp
     sheet.keep_file_button.click()
     assert not slide.exists() and (archive / slide.name).read_text(encoding="utf-8") == "new\n"
     assert "moved into slides/archive/" in sheet.archive_result.text()
+
+
+def test_ticked_decks_are_archived_forgotten_and_closed(folders, qapp, ctx):
+    from slidemage import deck_scan
+    (folders / "decks" / "other.tex").write_text(
+        r"\documentclass{beamer}" + "\n" + r"\def\input@path{{../}}" + "\n" + r"\graphicspath{{../}}" + "\n"
+        + r"\begin{document}" + "\n" + r"\slide{abc-EN-Kept}" + "\n" + r"\end{document}" + "\n",
+        encoding="utf-8")
+    (folders / "decks" / "deck.tex").write_text(
+        r"\documentclass{beamer}" + "\n" + r"\def\input@path{{../}}" + "\n" + r"\graphicspath{{../}}" + "\n"
+        + r"\begin{document}" + "\n" + r"\slide{abc-EN-Kept}" + "\n" + r"\end{document}" + "\n",
+        encoding="utf-8")
+
+    class DeckWindow(Window):
+        def __init__(self, project):
+            super().__init__(project)
+            self.decks = deck_scan.scan_decks(project)
+            self.state = type("State", (), {"deck": None})()
+            self.forgotten, self.reloaded = [], []
+            self.background = type("Background", (), {"deck_archived": lambda _s, deck: self.forgotten.append(deck.name)})()
+
+        def reload_decks(self, closing=frozenset()):
+            self.reloaded.append(set(closing))
+            self.decks = deck_scan.scan_decks(self.project)
+
+    window = DeckWindow(ctx)
+    names = sorted(d.name for d in window.decks if not d.archived)
+    assert "deck" in names and "other" in names
+    sheet = open_sheet(window)
+    assert sheet.decks_row.button.isEnabled()
+    sheet.decks_row.button.click()
+    assert sheet.pages.currentIndex() == sheet_module.DECKS_PAGE and sheet.windowTitle() == "Archive decks"
+    assert sheet.deck_list.count() == len(names) and sheet.archive_decks_button.text() == "Archive 0 decks"
+    assert not sheet.archive_decks_button.isEnabled()
+    item = next(sheet.deck_list.item(i) for i in range(sheet.deck_list.count())
+                if sheet.deck_list.item(i).text() == "other")
+    item.setCheckState(Qt.CheckState.Checked)
+    assert sheet.archive_decks_button.text() == "Archive 1 deck"
+    sheet.archive_decks_button.click()
+    sheet._deck_worker.wait()
+    QApplication.processEvents()
+    QApplication.sendPostedEvents()
+    wait_until(lambda: sheet._scan is None)
+    assert (folders / "decks" / "archive" / "other.tex").is_file() and not (folders / "decks" / "other.tex").exists()
+    assert (folders / "decks" / "deck.tex").is_file()
+    assert window.forgotten == ["other"] and window.reloaded == [{"other"}]
+    assert sheet.pages.currentIndex() == sheet_module.LIST_PAGE and sheet.decks_row.sub.text() == "Archived 1 deck"

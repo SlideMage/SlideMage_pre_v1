@@ -298,9 +298,10 @@ def test_archiving_a_deck_tells_the_renderer(window, monkeypatch):
     monkeypatch.setattr(window.background, "deck_archived", told.append)
     monkeypatch.setattr(__import__("slidemage.archive", fromlist=["archive_deck"]), "archive_deck", lambda *a: None)
     from slidemage.ui.workspace import deck_actions
-    monkeypatch.setattr(window, "reload_decks", lambda: None)
+    reloaded = []
+    monkeypatch.setattr(window, "reload_decks", lambda closing=frozenset(): reloaded.append(closing))
     deck_actions.do_archive_deck(window, window.state.deck)
-    assert told == [window.state.deck]
+    assert told == [window.state.deck] and reloaded == [{window.state.deck.name}]
 
 
 def test_stopping_the_window_closes_the_store(window):
@@ -768,3 +769,40 @@ def test_the_pane_shows_the_choosers_current_and_previous_page(window, monkeypat
         assert any(strict for strict, _on_main in calls) and not any(on_main for _strict, on_main in calls)
     finally:
         renderer.store.clear()
+
+
+def test_the_status_window_remembers_its_size_and_divider_per_computer(window, monkeypatch):
+    from slidemage.ui import layout_settings
+    from slidemage.ui.workspace.background_previews import LAYOUT_KEY, StatusDialog
+    store = {}
+    monkeypatch.setattr(layout_settings, "get", lambda key, default=None: store.get(key, default))
+    monkeypatch.setattr(layout_settings, "set", lambda key, value: store.__setitem__(key, value))
+    controller = window.background
+    monkeypatch.setattr(controller.renderer, "running", lambda: [
+        dict(deck="todo", slide="aaa-EN-One", view="instructor", language="EN", kind="background", seconds=5.0)])
+    first = StatusDialog(controller, window)
+    first.resize(760, 500)
+    first.show()
+    first.split.setSizes([150, 250])
+    first.reject()
+    assert store[LAYOUT_KEY]["split"] and "geometry" in store[LAYOUT_KEY]
+    second = StatusDialog(controller, window)
+    second.show()
+    assert second.width() == 760 and second.height() == 500
+    assert second.split.sizes()[1] > second.split.sizes()[0] * 0.8
+    second.reject()
+
+
+def test_every_deck_a_render_runs_for_says_rendering(window, monkeypatch):
+    controller = window.background
+    controller.renderer.progress = progress_of(DeckProgress("one", total=4, fresh=1), DeckProgress("two", total=4, fresh=1),
+                                               DeckProgress("three", total=4, fresh=1), working="one:a:instructor:EN")
+    monkeypatch.setattr(controller.renderer, "running", lambda: [
+        dict(deck="two", slide="bbb-EN-B", view="instructor", language="EN", kind="background", seconds=9.0),
+        dict(deck="one", slide="aaa-EN-A", view="instructor", language="EN", kind="background", seconds=2.0)])
+    from slidemage.ui.workspace.background_previews import StatusDialog
+    dialog = StatusDialog(controller, window)
+    status = {dialog.tree.topLevelItem(i).text(0): dialog.tree.topLevelItem(i).text(4)
+              for i in range(dialog.tree.topLevelItemCount())}
+    assert status == {"one": "3 outstanding · rendering", "two": "3 outstanding · rendering", "three": "3 outstanding"}
+    dialog.reject()

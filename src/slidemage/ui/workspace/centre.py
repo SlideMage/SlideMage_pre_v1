@@ -1124,10 +1124,11 @@ class CentreColumn(QFrame):
         self.context_changed.emit(self.tabs.active)
         return True
 
-    def decks_rescanned(self, old_names: dict, decks: list) -> None:
+    def decks_rescanned(self, old_names: dict, decks: list, closing: frozenset = frozenset()) -> None:
         """The decks were scanned again (tab-contexts.md O12): each working tab follows its deck by path, then by name (an
         archived deck moved); the working tab of a deck that is gone closes, and its other tabs lose their deck (what was
-        typed in them is not lost). `old_names` is {path: name} of the decks before the scan."""
+        typed in them is not lost). `old_names` is {path: name} of the decks before the scan; the decks named in `closing`
+        (archived by the user) are not followed."""
         by_path = {d.path for d in decks}
         by_name = {d.name: d for d in decks}
         self._closing += 1
@@ -1136,7 +1137,7 @@ class CentreColumn(QFrame):
                 old = work.context
                 if not isinstance(old, Path) or old in by_path:
                     continue
-                moved = by_name.get(old_names.get(old, ""))
+                moved = None if old_names.get(old, "") in closing else by_name.get(old_names.get(old, ""))
                 if moved is not None and self.tabs.working_tab(moved.path) is None:
                     self.tabs.retarget_deck(old, moved.path)
                     continue
