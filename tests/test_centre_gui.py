@@ -459,7 +459,7 @@ def test_the_preview_never_renders_the_buffer_of_another_slide(centre, renders):
     state.set_focused_slide("ddd")
     assert centre.source.current is not None                     # still the earlier slide
     assert centre._preview_buffer() is None
-    assert centre.preview._is_draft(centre.preview._target) is False
+    assert not centre.preview._status_draft
 
 
 def test_a_source_with_errors_is_not_rendered_after_a_save(centre, renders, monkeypatch, project):
