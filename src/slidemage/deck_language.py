@@ -25,7 +25,7 @@ from .tex_source import INPUT_RE, blanked_verbatim, masked_same_length
 
 
 # A partner has no version of its own to pin: the call that pins one becomes the plain call.
-PARTNER_MACROS = {"slideversion": "slide", "omitslideversion": "omitslide"}
+PARTNER_MACROS = deck_editor.PINNED_TO_PLAIN
 # The PDF language tags \decklanguage in SlideMage_base.tex picks itself; any other language is its own code.
 _TEX_PDF_TAGS = {"en": "en-US", "de": "de-DE"}
 

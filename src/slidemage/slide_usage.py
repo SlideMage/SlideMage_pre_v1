@@ -34,8 +34,8 @@ from . import deck_editor, deck_language, languages, slide_language, slide_versi
 from .deck_scan import Deck, deck_from_text, read_deck, scan_decks
 from .project import ProjectContext
 
-PINNED = {"slideversion": "slide", "omitslideversion": "omitslide"}
-PINNABLE = {"slide": "slideversion", "omitslide": "omitslideversion"}
+PINNED = deck_editor.PINNED_TO_PLAIN
+PINNABLE = deck_editor.PLAIN_TO_PINNED
 
 
 @dataclass

@@ -21,7 +21,7 @@ from .. import (app_settings, deck_editor, deck_scan, diagnostics, languages, op
                slide_language, transcript)
 from ..deck_scan import Deck as CoreDeck
 from ..fileio import StaleFileError as CoreStaleFileError
-from ..fileio import atomic_write, read_json, read_text_exact, write_json
+from ..fileio import JsonStore, atomic_write, read_text_exact
 from ..project import ProjectContext
 from .credentials import PluginCredentials
 from .manifest import Manifest
@@ -87,7 +87,8 @@ class PluginSettings:
 
     def __init__(self, path: Path) -> None:
         self.path = path
-        self._data: dict[str, Any] = read_json(path)
+        self._store = JsonStore(path, sort_keys=False)
+        self._data: dict[str, Any] = self._store.read()
 
     def get(self, key: str, default: Any = None) -> Any:
         return self._data.get(key, default)
@@ -97,7 +98,7 @@ class PluginSettings:
         self._data[key] = value
 
     def save(self) -> None:
-        write_json(self.path, self._data, sort_keys=False)
+        self._store.write(self._data)
 
 
 # -- the host --------------------------------------------------------------------------------------------------

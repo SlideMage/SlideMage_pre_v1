@@ -23,7 +23,7 @@ next to translation_prompts.json; every function takes the ProjectContext it bel
 The AI settings of this machine are the exception (v8.58.0, direct instruction: "save all AI model-related settings
 in the SlideMage folder structure, not the project folder structure"): MACHINE_KEYS -- the model per route and task,
 what Cloud means, the Ollama server and the API key's file fallback -- live in SlideMage's own folder
-(project.config_dir()/ai_settings.json, MACHINE_STORE_PATH), for every project on this computer, and never travel
+(project.config_dir()/ai_settings.json, machine_store_path()), for every project on this computer, and never travel
 with a synced project. load() and save() split and merge them, so callers see one dict as before; the first load
 of a project moves any it still holds out of it (a value this machine already has wins). The project keeps what
 is the project's: its Local/Cloud policy (project.json), the Cloud first-use flag, the German form of address and
@@ -31,21 +31,17 @@ the prompts.
 """
 from __future__ import annotations
 
-import copy
 import logging
 import os
-import threading
-import time
 from pathlib import Path
 from typing import Any
 
-from . import diagnostics
-from .fileio import read_json, write_json
-from .project import ProjectContext, config_dir
+from . import diagnostics, project
+from .fileio import JsonStore, clear_json_cache
+from .project import ProjectContext
 
 _log = logging.getLogger("slidemage.settings")
 OLLAMA_HOST_SETTING_KEY = "ollama_host"
-MACHINE_STORE_PATH = config_dir() / "ai_settings.json"
 # The keys of ai/ai_profile.py (models per route and task, the Cloud connection, and the per-task model keys of
 # before v8.0 that it still reads), the Ollama server and ai/credentials.py's API key fallback; ai_draft_model is
 # a leftover of an older version.
@@ -60,38 +56,20 @@ MACHINE_KEYS = frozenset({
 DEFAULT_OLLAMA_HOST = "http://localhost:11434"
 
 
-# The parsed files, kept with their (mtime, size) (v0.14.57): get() is asked on the GUI thread many times a second (the
-# AI route, the background renders' switch), and each call read and parsed both JSON files. A file changed in the last
-# 2 s is read again every time (a second write inside Windows' 15 ms mtime step can keep the stamp), and _write()
-# forgets the file it writes.
-_cache_lock = threading.Lock()
-_parsed: dict[Path, tuple[tuple[int, int], dict]] = {}
-_RACY_NS = 2_000_000_000
+def clear_cache() -> None:
+    clear_json_cache()
 
 
 def _read(path: Path) -> dict[str, Any]:
-    """read_json(path), from the cache while the file's stamp is unchanged; a copy the caller may change."""
-    try:
-        stat = os.stat(path)
-    except OSError:
-        with _cache_lock:
-            _parsed.pop(path, None)
-        return {}
-    stamp = (stat.st_mtime_ns, stat.st_size)
-    with _cache_lock:
-        cached = _parsed.get(path)
-    if cached is not None and cached[0] == stamp:
-        return copy.deepcopy(cached[1])
-    data = read_json(path)
-    if stamp[0] < time.time_ns() - _RACY_NS:
-        with _cache_lock:
-            _parsed[path] = (stamp, copy.deepcopy(data))
-    return data
+    """The file's settings, from the cache while its stamp is unchanged (fileio.JsonStore): get() is asked on the GUI
+    thread many times a second (the AI route, the background renders' switch). A copy the caller may change."""
+    return JsonStore(path, cache=True).read()
 
 
-def clear_cache() -> None:
-    with _cache_lock:
-        _parsed.clear()
+def machine_store_path() -> Path:
+    """This machine's AI settings file; computed at each call, so a config folder set after import applies. The
+    name stays ai_settings.json although the core has no AI settings left: renaming it would need a migration."""
+    return project.config_dir() / "ai_settings.json"
 
 
 def _store_path(ctx: ProjectContext) -> Path:
@@ -100,7 +78,7 @@ def _store_path(ctx: ProjectContext) -> Path:
 
 def peek(ctx: ProjectContext, key: str, default: Any = None) -> Any:
     """Read a legacy setting with machine precedence, without migrating either file."""
-    machine = _read(MACHINE_STORE_PATH)
+    machine = _read(machine_store_path())
     if key in MACHINE_KEYS and key in machine:
         return machine[key]
     return _read(_store_path(ctx)).get(key, default)
@@ -113,11 +91,11 @@ def peek_ollama_host(ctx: ProjectContext) -> str:
 def load(ctx: ProjectContext) -> dict[str, Any]:
     """The project's settings with this machine's AI settings (MACHINE_KEYS) over them."""
     project_settings = _read(_store_path(ctx))
-    machine = _read(MACHINE_STORE_PATH)
+    machine = _read(machine_store_path())
     moved = {key: project_settings.pop(key) for key in MACHINE_KEYS if key in project_settings}
     if moved:
         machine = {**moved, **machine}
-        if _write(MACHINE_STORE_PATH, machine):     # never drop the project's copy before this machine has one
+        if _write(machine_store_path(), machine):     # never drop the project's copy before this machine has one
             _write(_store_path(ctx), project_settings)
     return {**project_settings, **{key: value for key, value in machine.items() if key in MACHINE_KEYS}}
 
@@ -125,9 +103,9 @@ def load(ctx: ProjectContext) -> dict[str, Any]:
 def save(ctx: ProjectContext, settings: dict[str, Any]) -> None:
     """`settings` as load() gave it, changed: MACHINE_KEYS to this machine's file (one left out is removed), the
     rest to the project's. A file that cannot be written is logged and left as it was (_write)."""
-    machine = {key: value for key, value in _read(MACHINE_STORE_PATH).items() if key not in MACHINE_KEYS}
+    machine = {key: value for key, value in _read(machine_store_path()).items() if key not in MACHINE_KEYS}
     machine.update({key: value for key, value in settings.items() if key in MACHINE_KEYS})
-    _write(MACHINE_STORE_PATH, machine)
+    _write(machine_store_path(), machine)
     _write(_store_path(ctx), {key: value for key, value in settings.items() if key not in MACHINE_KEYS})
 
 
@@ -137,10 +115,8 @@ def _write(path: Path, data: dict) -> bool:
     (2026-11-05, Nextcloud's virtual files gave "[Errno 22] Invalid argument"). Raised from a deck switch or
     from closing the window, that error left the workspace half updated; the window says once that the
     project folder cannot be written (project_access.py)."""
-    with _cache_lock:
-        _parsed.pop(path, None)
     try:
-        write_json(path, data)
+        JsonStore(path, cache=True).write(data)
         return True
     except OSError as exc:
         _log.warning("couldn't save settings to %s: %s", path, exc)

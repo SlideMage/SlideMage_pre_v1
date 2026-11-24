@@ -5,8 +5,8 @@ ones, drop one on the window, or change the presentation settings. Imports only 
 modules, like standalone.py, so the small Presenter program can be built from it."""
 from __future__ import annotations
 
+import logging
 import sys
-import threading
 from pathlib import Path
 from typing import Callable
 
@@ -14,6 +14,7 @@ from PySide6.QtCore import QTimer, QUrl, Qt, Signal
 from PySide6.QtGui import QDesktopServices, QDragEnterEvent, QDropEvent
 from PySide6.QtWidgets import QApplication, QFileDialog, QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
+from ..background import run_in_background as _run_in_background
 from ..kit.tokens import SPACE
 from ...presentation import open_with, presenter_update, recent
 from ...version import VERSION_NUMBER
@@ -29,9 +30,17 @@ BUTTON_TEXT = {open_with.OFF: "Add to “Open with”", open_with.ON: "Remove fr
                open_with.MOVED: "Use this copy for “Open with”"}
 
 
+_log = logging.getLogger(__name__)
+
+
 def run_in_background(work: Callable[[], None]) -> None:
-    """Run `work` on a thread of its own (the update check and download; tests run it on the spot instead)."""
-    threading.Thread(target=work, daemon=True).start()
+    """Run `work` off the GUI thread (the update check and download; tests run it on the spot instead). An
+    exception `work` does not handle is logged, not lost with the thread."""
+    def done(_result, error) -> None:
+        if error is not None:
+            _log.error("Background work of the Presenter failed", exc_info=error)
+
+    _run_in_background(work, done, logger=_log)
 
 
 class PresenterStartWindow(QWidget):
@@ -164,7 +173,9 @@ class PresenterStartWindow(QWidget):
 
         try:
             presenter_update.install(release, progress=progress)
-        except (updater.UpdateError, OSError) as exc:
+        except Exception as exc:        # whatever it is, the window must leave "Downloading…"
+            if not isinstance(exc, (updater.UpdateError, OSError)):
+                _log.exception("The Presenter's update failed unexpectedly")
             self.update_failed.emit(str(exc))
             return
         self.update_installed.emit()
@@ -273,15 +284,17 @@ class PresenterStartWindow(QWidget):
         try:
             if standalone.present_pdf_file(path):
                 recent.add(path)
+        except Exception:
+            _log.exception("Presenting %s failed", path)        # the window still comes back, or the update quits
         finally:
             self.presenting = False
-            self.refresh()
-            if self.update_ready:           # an update was installed during the talk
-                QApplication.quit()
-                return
-            self.show()
-            self.raise_()
-            self.activateWindow()
+        self.refresh()
+        if self.update_ready:               # an update was installed during the talk
+            QApplication.quit()
+            return
+        self.show()
+        self.raise_()
+        self.activateWindow()
         if self.waiting:
             QTimer.singleShot(0, lambda: self.present(self.waiting.pop(0)))
 

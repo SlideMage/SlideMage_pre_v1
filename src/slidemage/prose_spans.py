@@ -32,6 +32,7 @@ import re
 import sys
 from dataclasses import dataclass
 
+from . import deck_editor
 from .alt_blocks import delimited_group_end
 from .protected_regions import protected_spans
 from .tex_source import IFFALSE_RE, VERB_RE, VERBATIM_ENV_RE, braced_argument, comment_start
@@ -88,8 +89,7 @@ NO_PROSE = frozenset({
     "SMArtifactBegin", "SMArtifactEnd", "slideID", "SMTocLabelFlushLeft", "SMEnumerateLabelFlushLeftShifted",
     "SMTocLabelExtraGap",
     "setlength", "deckversion", "decklanguage", "deckoutputfolder", "deckappendixtoc", "decktags",
-    "setfootnotesymbols", "SMSetFootnoteMarkers", "SMAutoTopMarginfalse", "slide", "slideversion", "slidefinal",
-    "conditionalslide", "slidestep", "omitslide", "omitslideversion",
+    "setfootnotesymbols", "SMSetFootnoteMarkers", "SMAutoTopMarginfalse", *deck_editor.ALL_MACROS,
 })
 # (\multilingualtext is prose, but handled on its own: its arguments carry their language. It is in NO_PROSE only
 # so that the generic path never reads it.)

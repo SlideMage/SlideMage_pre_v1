@@ -9,6 +9,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from PySide6.QtWidgets import QApplication
 
 from conftest import qapp as qapp
 from slidemage import updater
@@ -94,7 +95,7 @@ class Toast:
 
 
 @pytest.fixture
-def window(monkeypatch):
+def window(monkeypatch, qapp):
     fake = SimpleNamespace(logged=[], toast=Toast(), opened=0, threads=[], asked=[], answer="later")
     fake.log = fake.logged.append
     fake.open_plugins = lambda: setattr(fake, "opened", fake.opened + 1)
@@ -135,6 +136,7 @@ def deliver(window, mode):
 def wait_for_thread(window, count=1):
     end = time.monotonic() + 5
     while len(window.threads) < count and time.monotonic() < end:
+        QApplication.processEvents()
         time.sleep(0.01)
     return len(window.threads) >= count
 
@@ -229,16 +231,19 @@ def test_the_check_runs_on_a_thread_once_a_day(window, work_calls):
     maintenance.plugin_update_check(window)
     end = time.monotonic() + 5
     while not window.threads and time.monotonic() < end:
+        QApplication.processEvents()
         time.sleep(0.01)
     assert work_calls["fetch"] == 1 and len(window.threads) == 1
     maintenance.on_plugin_updates_done(window, window.threads[0])          # a success stamps the day
     maintenance.plugin_update_check(window)
     time.sleep(0.1)
+    QApplication.processEvents()
     assert work_calls["fetch"] == 1 and len(window.threads) == 1
     (loader.plugins_dir() / updates.CHECK_FILE).write_text(str(time.time() - 2 * 86400))
     maintenance.plugin_update_check(window)
     end = time.monotonic() + 5
     while len(window.threads) < 2 and time.monotonic() < end:
+        QApplication.processEvents()
         time.sleep(0.01)
     assert work_calls["fetch"] == 2
 

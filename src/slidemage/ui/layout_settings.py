@@ -5,21 +5,22 @@ Claude Code tab runs its tasks with."""
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
-from .. import diagnostics
-from ..fileio import read_json, write_json
-from ..project import config_dir
+from .. import diagnostics, project
+from ..fileio import JsonStore
 
 _log = logging.getLogger("slidemage.settings")
 
-STORE_PATH = config_dir() / "layout.json"
+def store_path() -> Path:
+    return project.config_dir() / "layout.json"
 
 
 def get(key: str, default: Any = None) -> Any:
-    return read_json(STORE_PATH).get(key, default)
+    return JsonStore(store_path()).read().get(key, default)
 
 
 def set(key: str, value: Any) -> None:
     diagnostics.event(_log, "setting changed", key=key)
-    write_json(STORE_PATH, {**read_json(STORE_PATH), key: value})
+    JsonStore(store_path()).update(lambda data: data.update({key: value}), strict=False)

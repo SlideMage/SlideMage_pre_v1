@@ -1207,15 +1207,15 @@ def test_images_temporarily_hides_columns_and_restores_the_users_choices(window,
     for side, hidden in (("left", left_hidden), ("right", right_hidden)):
         if hidden:
             window.commands.run(f"column:{side}", window)
-    before = layout_settings.STORE_PATH.read_text()
+    before = layout_settings.store_path().read_text()
     window._toggle_images()
     qapp.processEvents()
     assert window.slide_list.isHidden() and window.side_panels.isHidden()
     window.splitter.splitterMoved.emit(0, 1)
-    assert layout_settings.STORE_PATH.read_text() == before
+    assert layout_settings.store_path().read_text() == before
     window._toggle_images()
     qapp.processEvents()
-    assert layout_settings.STORE_PATH.read_text() == before
+    assert layout_settings.store_path().read_text() == before
     for side, column, width, hidden in (("left", window.slide_list, 400, left_hidden),
                                         ("right", window.side_panels, 520, right_hidden)):
         assert column.isHidden() == hidden
@@ -1283,7 +1283,7 @@ def test_registered_shortcuts_are_unique_and_column_shortcuts_do_not_conflict_wi
 
 def test_layout_settings_round_trip_and_create_the_folder(tmp_path, monkeypatch):
     store = tmp_path / "user" / "settings" / "layout.json"
-    monkeypatch.setattr(layout_settings, "STORE_PATH", store)
+    monkeypatch.setattr(layout_settings, "store_path", lambda: store)
     assert layout_settings.get("missing") is None
     assert layout_settings.get("missing", 42) == 42
     layout_settings.set("right_column_width", 520)
@@ -1295,7 +1295,7 @@ def test_layout_settings_round_trip_and_create_the_folder(tmp_path, monkeypatch)
 
 @pytest.mark.parametrize("contents", [b"{broken", b"\xff", b"[]", b"null"])
 def test_layout_settings_survive_a_corrupt_file(contents):
-    layout_settings.STORE_PATH.write_bytes(contents)
+    layout_settings.store_path().write_bytes(contents)
     assert layout_settings.get("right_column_width", 340) == 340
     layout_settings.set("right_column_width", 520)
     assert layout_settings.get("right_column_width") == 520
@@ -1305,7 +1305,7 @@ def test_layout_settings_treat_an_unreadable_file_as_empty(monkeypatch):
     read_text = Path.read_text
 
     def unreadable(path, *args, **kwargs):
-        if path == layout_settings.STORE_PATH:
+        if path == layout_settings.store_path():
             raise PermissionError("unreadable layout")
         return read_text(path, *args, **kwargs)
 

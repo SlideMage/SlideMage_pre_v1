@@ -15,7 +15,7 @@ from PySide6.QtWidgets import QApplication
 from .. import app_settings
 from ..plugin_api import AiChatRequest, AiChatResult, Route, AiChatError
 from ..project import ProjectContext
-from ..ui.background import start_detached
+from ..ui.background import run_in_background
 from . import ai_profile, resolver, routes
 from .providers import Cancelled, ProviderError, RouteUnavailable
 
@@ -105,8 +105,7 @@ class _Call:
                 if not accepted or self.cancelled:
                     self.finish()
                     return
-            self.worker = _Worker(self.provider, self.route, self.request)
-            start_detached(self.worker, self.worker_finished)
+            self.worker = run_in_background(self._chat, self.worker_finished, logger=log)
         except (Exception, SystemExit) as exc:
             self.finish(error=_error(exc))
 
@@ -122,11 +121,17 @@ class _Call:
             except (Exception, SystemExit):
                 log.exception("ai.chat abort failed")
 
-    def worker_finished(self) -> None:
+    def _chat(self) -> AiChatResult | None:
+        """The request itself (a worker's job): None when the provider was aborted."""
         try:
-            self.finish(self.worker.result, self.worker.error)
-        finally:
-            self.worker.deleteLater()
+            reply = self.provider.chat([{"role": "user", "content": self.request.text}],
+                                       system=self.request.instructions, max_tokens=self.request.max_tokens)
+        except Cancelled:
+            return None
+        return AiChatResult(reply.text, self.route, reply.truncated)
+
+    def worker_finished(self, result, error) -> None:
+        self.finish(result, _error(error) if error is not None else None)
 
     def finish(self, result: AiChatResult | None = None, error: AiChatError | None = None) -> None:
         if self.finished:
@@ -137,20 +142,3 @@ class _Call:
         except (Exception, SystemExit):
             log.exception("ai.chat completion callback raised")
 
-
-class _Worker(QThread):
-    result = error = None
-
-    def __init__(self, provider, route, request: AiChatRequest) -> None:
-        super().__init__()
-        self.provider, self.route, self.request = provider, route, request
-
-    def run(self) -> None:
-        try:
-            reply = self.provider.chat([{"role": "user", "content": self.request.text}],
-                                       system=self.request.instructions, max_tokens=self.request.max_tokens)
-            self.result = AiChatResult(reply.text, self.route, reply.truncated)
-        except Cancelled:
-            pass
-        except (Exception, SystemExit) as exc:
-            self.error = _error(exc)

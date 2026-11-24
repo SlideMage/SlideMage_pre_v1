@@ -128,10 +128,10 @@ def test_settings_are_parsed_once_while_the_files_are_unchanged(tmp_path, monkey
     ctx.settings_dir.mkdir(parents=True)
     store = ctx.settings_dir / "app_settings.json"
     write(store, '{"last_deck": "course"}')
-    write(app_settings.MACHINE_STORE_PATH, "{}")
+    write(app_settings.machine_store_path(), "{}")
     reads = []
     real = fileio.read_json
-    monkeypatch.setattr(app_settings, "read_json", lambda path, *a: reads.append(path) or real(path, *a))
+    monkeypatch.setattr(fileio, "read_json", lambda path, *a: reads.append(path) or real(path, *a))
     assert app_settings.get(ctx, "last_deck") == "course"
     reads.clear()
     assert app_settings.get(ctx, "last_deck") == "course" and reads == []

@@ -48,6 +48,11 @@ ALL_MACROS = {
     "slide", "slidefinal", "slideversion", "omitslide",
     "omitslideversion", "conditionalslide", "slidestep",
 }
+# The one table of the pinned-version macros (the call that pins a version <-> the plain call it pins). Everything that
+# needs to tell the slide-call macros apart reads this module (ALL_MACROS, these two, SLIDE_CALL_RE, DECK_CALL_RE):
+# slide_usage.PINNED/PINNABLE, deck_language.PARTNER_MACROS, latex_edit and prose_spans are views of it.
+PINNED_TO_PLAIN = {"slideversion": "slide", "omitslideversion": "omitslide"}
+PLAIN_TO_PINNED = {plain: pinned for pinned, plain in PINNED_TO_PLAIN.items()}
 DEFAULT_STEPS = "1"
 VIEW_INSTRUCTOR = "instructor"
 VIEW_DURING = "during-course"
@@ -69,6 +74,9 @@ SLIDE_CALL_RE = re.compile(
     r"|\\conditionalslide\s*(?:\[(?P<cs_conditions>[^\]]*)\]\s*)?\{(?P<cs_idslug>[^}]+)\}"
     r"|\\slidestep\s*\{(?P<ss_idslug>[^}]+)\}\s*(?:\[(?P<ss_conditions>[^\]]*)\]\s*)?\{(?P<ss_steps>[^}]*)\}"
 )
+
+# A line that starts with a slide call (or its \SMReview wrapper); the macro name ends there, so \slidefoo is no call.
+DECK_CALL_RE = re.compile(r"^\\(?:SMReview|" + "|".join(sorted(ALL_MACROS, key=len, reverse=True)) + r")(?![a-zA-Z@])")
 
 _LEADING_BLANK_RE = re.compile(r"^[ \t]*$")
 # \SMReview[note]{<call>}: the deck-side mark "this slide is under review in this deck" (SlideMage_base.tex). The

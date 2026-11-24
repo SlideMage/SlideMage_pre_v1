@@ -3,6 +3,7 @@
 """Installing, removing and cleaning up plugins from zip archives."""
 from __future__ import annotations
 
+import os
 import stat
 import sys
 import zipfile
@@ -149,7 +150,7 @@ def test_swap_failure_restores_old(tmp_path, monkeypatch):
     final = loader.plugins_dir() / "hello"
     (final / "marker").write_text("old")
     installer.install(make_zip(tmp_path, name="pending.zip"))
-    real = installer.os.replace
+    real = os.replace
     calls = []
 
     def flaky(src, dst):
@@ -158,7 +159,7 @@ def test_swap_failure_restores_old(tmp_path, monkeypatch):
             raise OSError("boom")
         real(src, dst)
 
-    monkeypatch.setattr(installer.os, "replace", flaky)
+    monkeypatch.setattr(os, "replace", flaky)
     with pytest.raises(installer.InstallError, match="put in place"):
         installer.install(make_zip(tmp_path, name="again.zip"))
     assert (final / "marker").read_text() == "old"
@@ -280,14 +281,14 @@ def test_remove_before_lazy_import_keeps_live_files(tmp_path, monkeypatch):
 def test_failed_startup_swap_restores_live_copy_and_keeps_pending(tmp_path, monkeypatch):
     installer.install(versioned_zip(tmp_path, "1.0.0"))
     installer.install(versioned_zip(tmp_path, "2.0.0"))
-    real = installer.os.replace
+    real = os.replace
 
     def fail_pending(src, dst):
         if src == loader.plugins_dir() / ".pending" / "hello":
             raise OSError("cannot publish")
         real(src, dst)
 
-    monkeypatch.setattr(installer.os, "replace", fail_pending)
+    monkeypatch.setattr(os, "replace", fail_pending)
     assert not installer.apply_pending()
     assert loader.read_manifest(loader.plugins_dir() / "hello").version == "1.0.0"
     assert loader.read_manifest(loader.plugins_dir() / ".pending" / "hello").version == "2.0.0"

@@ -70,7 +70,7 @@ from datetime import date
 from pathlib import Path
 
 from . import alt_blocks
-from .fileio import UnreadableFileError, read_json, read_json_strict, write_json
+from .fileio import JsonStore, UnreadableFileError, read_json_strict
 from .project import ProjectContext
 from .tex_source import COMMENT_RE
 
@@ -112,6 +112,20 @@ def read_store_strict(path: Path) -> dict:
 
 def _store_path(ctx: ProjectContext) -> Path:
     return ctx.media_dir / "alt-text.json"
+
+
+def _store(ctx: ProjectContext) -> JsonStore:
+    """The store's file: a strict update refuses a newer or damaged one, holds the process-wide lock, and checks the
+    file's text again right before the replacement (a second process may have written since)."""
+    return JsonStore(_store_path(ctx), version=FORMAT_VERSION, lock=_store_lock, newer=NewerStoreError,
+                     unreadable=UnreadableStoreError, sort_keys=False)
+
+
+def _store(ctx: ProjectContext) -> JsonStore:
+    """The store's file: a strict update refuses a newer or damaged one, holds the process-wide lock, and checks the
+    file's text again right before the replacement (a second process may have written since)."""
+    return JsonStore(_store_path(ctx), version=FORMAT_VERSION, lock=_store_lock, newer=NewerStoreError,
+                     unreadable=UnreadableStoreError, sort_keys=False)
 
 
 ROLE_DECORATIVE = "decorative"
@@ -473,23 +487,13 @@ class SlideNotes:
 
 
 def _read_raw(ctx: ProjectContext) -> dict:
-    return read_json(_store_path(ctx))
-
-
-def _read_raw_for_save(ctx: ProjectContext) -> dict:
-    """The store as it is on disk, for a save to build on. Raises NewerStoreError if a newer SlideMage wrote it,
-    UnreadableStoreError if it cannot be parsed."""
-    raw = read_store_strict(_store_path(ctx))
-    version = raw.get("version", 0)
-    if isinstance(version, int) and version > FORMAT_VERSION:
-        raise NewerStoreError
-    return raw
+    return _store(ctx).read()
 
 
 def check_writable(ctx: ProjectContext) -> None:
     """Raise NewerStoreError (or UnreadableStoreError) if saving the store would be refused: for callers that ask
     before they start work."""
-    _read_raw_for_save(ctx)
+    _store(ctx).read_strict()
 
 
 def load_slide_notes(ctx: ProjectContext) -> dict[str, SlideNotes]:
@@ -507,32 +511,41 @@ def load_slide_notes(ctx: ProjectContext) -> dict[str, SlideNotes]:
 # whole-file digest. Now every write (a batch draft, a review-tab save)
 # goes through this one shared JSON file instead, which reopens the same
 # class of lost-update race across *any* two images, not just a shared one.
-# A single process-wide lock around the whole load-mutate-save round trip
-# closes it outright: the batch thread and the GUI thread are the only two
-# writers that ever exist, both in this one process, never across
-# processes -- a Lock is sufficient, no file locking needed.
-_store_lock = threading.Lock()
+# One process-wide lock around the whole load-mutate-save round trip closes it
+# inside this process (re-entrant: sync_store() holds it around its scan and
+# calls the updates below); the store's expected_text check catches a write by
+# another process (a second window, a hook, a sync client) between the read
+# and the replacement.
+_store_lock = threading.RLock()
+
+
+def _payload(entries: dict[str, ImageEntry], slides: dict) -> dict:
+    return {
+        "version": FORMAT_VERSION,
+        "images": {image: _entry_to_dict(entries[image]) for image in sorted(entries)},
+        "slides": slides,
+    }
+
+
+def _replace(raw: dict, payload: dict) -> None:
+    raw.clear()
+    raw.update(payload)
 
 
 def update_store(ctx: ProjectContext, mutate) -> bool:
     """Atomically load, let `mutate(entries) -> bool` change it in place,
     and save only if it returned True. Single-entry edits use this path;
     sync_store() takes the same lock around its full scan and bulk update."""
-    return _update(ctx, mutate, load_store, save_store)
+    entries: dict[str, ImageEntry] = {}
 
+    def change(raw: dict):
+        entries.clear()
+        entries.update(_entries_from_raw(raw))
+        if not mutate(entries):
+            return False
+        _replace(raw, _payload(entries, raw.get("slides", {})))
 
-def delete_entry(ctx: ProjectContext, image: str) -> bool:
-    """Drops `image`'s whole entry (role/short/long/takeaway_default/
-    used_on -- everything) from the store, atomically, with no copy. Nothing in SlideMage calls this any more:
-    alt_archive.archive_images() moves the entry to the alt-text archive instead. It was the Images tab's
-    "Replace image…" flow (2026-09-18): once every slide that used to
-    reference `image` has been repointed at a new file, its old description
-    describes a picture nothing shows any more -- this is what "yes, delete
-    it" in that flow's confirmation actually does. Returns False (no-op) if
-    `image` wasn't in the store to begin with."""
-    def mutate(entries: dict[str, ImageEntry]) -> bool:
-        return entries.pop(image, None) is not None
-    return update_store(ctx, mutate)
+    return _store(ctx).update(change, after=lambda _raw: _write_compile_csv(ctx, entries))
 
 
 def update_slide_notes(ctx: ProjectContext, mutate) -> bool:
@@ -540,7 +553,16 @@ def update_slide_notes(ctx: ProjectContext, mutate) -> bool:
     "slides" section instead of "images" -- same shared file, same lock,
     so a slide-notes save and an image save can never interleave and lose
     each other's change."""
-    return _update(ctx, mutate, load_slide_notes, _save_slide_notes)
+    def change(raw: dict):
+        notes = _notes_from_raw(raw)
+        if not mutate(notes):
+            return False
+        raw["version"] = FORMAT_VERSION
+        raw["slides"] = _slides_payload(notes)
+        # No _write_compile_csv() call: the compile-time CSV mirror only holds image role/short_alt columns
+        # (SlideMage_alt.lua doesn't know slide summaries exist), so a slides-only change has nothing to regenerate.
+
+    return _store(ctx).update(change)
 
 
 def update_both(ctx: ProjectContext, mutate_entries, mutate_notes) -> bool:
@@ -548,70 +570,45 @@ def update_both(ctx: ProjectContext, mutate_entries, mutate_notes) -> bool:
     mutations (`mutate_entries(entries) -> bool`, `mutate_notes(notes) -> bool`) are applied, and the file is
     written once when either changed -- a slide rename that moves a slide's uses and its summary, so a failure
     can never leave one moved and the other not."""
-    with _store_lock:
-        raw = _read_raw_for_save(ctx)
-        entries = _entries_from_raw(raw)
-        notes = {slide_id: SlideNotes(summary=(d.get("summary") or "")) for slide_id, d in (raw.get("slides") or {}).items()}
+    entries: dict[str, ImageEntry] = {}
+    entries_changed = False
+
+    def change(raw: dict):
+        nonlocal entries_changed
+        entries.clear()
+        entries.update(_entries_from_raw(raw))
+        notes = _notes_from_raw(raw)
         entries_changed = bool(mutate_entries(entries))
         notes_changed = bool(mutate_notes(notes))
         if not (entries_changed or notes_changed):
             return False
-        _store_path(ctx).parent.mkdir(parents=True, exist_ok=True)
-        payload = {
-            "version": FORMAT_VERSION,
-            "images": {image: _entry_to_dict(entries[image]) for image in sorted(entries)},
-            "slides": {slide_id: {"summary": n.summary} for slide_id, n in sorted(notes.items()) if n.summary},
-        }
-        write_json(_store_path(ctx), payload, sort_keys=False)
-        if entries_changed:
-            _write_compile_csv(ctx, entries)
-        return True
+        _replace(raw, _payload(entries, _slides_payload(notes)))
+
+    return _store(ctx).update(change, after=lambda _raw: entries_changed and _write_compile_csv(ctx, entries))
 
 
-def _update(ctx: ProjectContext, mutate, load, save) -> bool:
-    with _store_lock:
-        data = load(ctx)
-        changed = mutate(data)
-        if changed:
-            save(ctx, data)
-        return changed
+def _notes_from_raw(raw: dict) -> dict[str, SlideNotes]:
+    return {slide_id: SlideNotes(summary=(d.get("summary") or "")) for slide_id, d in (raw.get("slides") or {}).items()}
+
+
+def _slides_payload(notes: dict[str, SlideNotes]) -> dict:
+    # Empty summaries aren't worth a row -- keeps the file from accumulating dead entries for a slide someone typed
+    # into and then cleared.
+    return {slide_id: {"summary": n.summary} for slide_id, n in sorted(notes.items()) if n.summary}
 
 
 def _save_slide_notes(ctx: ProjectContext, notes: dict[str, SlideNotes]) -> None:
-    raw = _read_raw_for_save(ctx)
-    _store_path(ctx).parent.mkdir(parents=True, exist_ok=True)
-    raw["version"] = FORMAT_VERSION
-    # Empty summaries aren't worth a row -- keeps the file from
-    # accumulating dead entries for a slide someone typed into and then
-    # cleared.
-    raw["slides"] = {
-        slide_id: {"summary": n.summary}
-        for slide_id, n in sorted(notes.items()) if n.summary
-    }
-    # No _write_compile_csv() call here, unlike save_store() -- the
-    # compile-time CSV mirror only ever holds image role/short_alt columns
-    # (SlideMage_alt.lua doesn't know slide summaries exist), so a
-    # slides-only change has nothing in it worth regenerating.
-    write_json(_store_path(ctx), raw, sort_keys=False)
+    def change(raw: dict) -> None:
+        raw["version"] = FORMAT_VERSION
+        raw["slides"] = _slides_payload(notes)
+    _store(ctx).update(change)
 
 
 def save_store(ctx: ProjectContext, entries: dict[str, ImageEntry]) -> None:
-    existing_slides = _read_raw_for_save(ctx).get("slides", {})
-    _store_path(ctx).parent.mkdir(parents=True, exist_ok=True)
-    # save_store() only ever receives the "images" half (that's the shape
-    # every existing caller works with) -- reading the file's current
-    # "slides" section first and carrying it forward unchanged is what
-    # stops an image save from silently wiping out slide summaries saved
-    # through update_slide_notes(), and vice versa.
-    payload = {
-        "version": FORMAT_VERSION,
-        "images": {
-            image: _entry_to_dict(entries[image]) for image in sorted(entries)
-        },
-        "slides": existing_slides,
-    }
-    write_json(_store_path(ctx), payload, sort_keys=False)
-    _write_compile_csv(ctx, entries)
+    """Replace the "images" half of the store. The file's current "slides" section is carried forward unchanged,
+    which stops an image save from wiping slide summaries saved through update_slide_notes(), and vice versa."""
+    _store(ctx).update(lambda raw: _replace(raw, _payload(entries, raw.get("slides", {}))),
+                       after=lambda _raw: _write_compile_csv(ctx, entries))
 
 
 # `media/alt-text.csv` used to be the store itself (alt_manifest.py); it is
