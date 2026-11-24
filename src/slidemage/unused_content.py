@@ -280,8 +280,8 @@ def _archive_alt_text(ctx: ProjectContext, media: list[Path], slides: list[Path]
         result = alt_archive.archive_slides(ctx, sorted(gone.items()), alt_archive.REASON_SLIDE_ARCHIVED)
         images = [path.relative_to(ctx.root).as_posix() for path in media]
         archived = alt_archive.archive_images(ctx, images, alt_archive.REASON_IMAGE_ARCHIVED)
-    except alt_images.NewerStoreError:
-        log("Image descriptions were not moved to the alt-text archive: they were saved by a newer SlideMage.")
+    except alt_images.NewerStoreError as exc:     # also UnreadableStoreError: a damaged store or archive
+        log(f"Image descriptions were not moved to the alt-text archive: {exc}")
         return
     except OSError as exc:
         log(f"Image descriptions were not moved to the alt-text archive: {exc}")

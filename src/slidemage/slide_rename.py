@@ -41,8 +41,6 @@ from . import ai_review, alt_archive, alt_images, deck_editor, deck_headers, dec
 from .project import ProjectContext
 from .processes import delete_file, move_file
 
-_MACROS = "|".join(sorted(deck_editor.ALL_MACROS))
-
 
 def compute_new_id_slug(id_slug: str, language: str, codes: tuple[str, ...]) -> str:
     """<id>-<slug> or <id>-<OLDLANG>-<slug> -> <id>-<language>-<slug>; `codes` are the project's languages."""
@@ -60,33 +58,22 @@ def compute_new_id_slug(id_slug: str, language: str, codes: tuple[str, ...]) -> 
     return f"{slide_id}-{language}-{slug}"
 
 
-def _reference_pattern(id_slug: str) -> re.Pattern:
-    # Anchored on both sides (macro-name-open-brace prefix, closing brace
-    # suffix) so the id-slug has to be the *entire* argument, not merely a
-    # substring of some other, longer id-slug/slug.
-    return re.compile(
-        r"(\\(?:" + _MACROS + r")(?:\[[^\]]*\])?\{)"
-        + re.escape(id_slug) + r"(\})"
-    )
+def _references(text: str, id_slug: str) -> int:
+    """How many \\slide-family calls in `text` load `id_slug`, in every form the deck parser reads
+    (deck_editor.calls_in_text), commented-out calls included: the calls a rename rewrites."""
+    return sum(call.id_slug == id_slug for call in deck_editor.calls_in_text(text))
 
 
 def count_references(ctx: ProjectContext, id_slug: str) -> int:
     """How many \\slide-family calls, across every deck (including
     #workdeck.tex), currently reference this id-slug -- for a
     confirmation dialog before set_slide_language() rewrites them."""
-    pattern = _reference_pattern(id_slug)
-    total = 0
-    deck_paths = deck_language.call_files(ctx)
-    for deck_path in deck_paths:
-        text = read_text_exact(deck_path)
-        total += len(pattern.findall(text))
-    return total
+    return sum(_references(read_text_exact(deck_path), id_slug) for deck_path in deck_language.call_files(ctx))
 
 
 def _rewrite_references_in_file(deck_path: Path, id_slug: str, new_id_slug: str) -> int:
     text = read_text_exact(deck_path)
-    pattern = _reference_pattern(id_slug)
-    new_text, n = pattern.subn(r"\g<1>" + new_id_slug + r"\g<2>", text)
+    new_text, n = deck_editor.rewrite_call_references(text, {id_slug: new_id_slug})
     if n:
         write_text_exact(deck_path, new_text)
     return n
@@ -397,15 +384,10 @@ def rename_slide_id(ctx: ProjectContext, old_id: str, new_id: str, reserved: boo
             mapping[old_slug] = new_id + old_slug[len(old_id):]
 
     if mapping:
-        pattern = re.compile(
-            r"(\\(?:" + _MACROS + r")(?:\[[^\]]*\])?\{)("
-            + "|".join(re.escape(s) for s in mapping) + r")(\})"
-        )
-        deck_paths = deck_language.call_files(ctx)
-        for deck_path in deck_paths:
+        for deck_path in deck_language.call_files(ctx):
             text = read_text_exact(deck_path)
-            new_text = pattern.sub(lambda m: m.group(1) + mapping[m.group(2)] + m.group(3), text)
-            if new_text != text:
+            new_text, changed = deck_editor.rewrite_call_references(text, mapping)
+            if changed:
                 write_text_exact(deck_path, new_text)
 
     link = re.compile(r"(\\hyperlink\{)" + re.escape(old_id) + r"(\})")
@@ -460,48 +442,18 @@ def deck_names_referencing(ctx: ProjectContext, id_slug: str) -> list[str]:
     "check whether the slide is used in any decks and ask whether the
     user really wants to delete"), so the user sees exactly what's about
     to lose a reference before confirming, not just a bare count."""
-    pattern = _reference_pattern(id_slug)
-    names: list[str] = []
-    deck_paths = deck_language.call_files(ctx)
-    for deck_path in deck_paths:
-        text = read_text_exact(deck_path)
-        if pattern.search(text):
-            names.append(deck_path.stem)
-    return names
-
-
-def _line_removal_pattern(id_slug: str) -> re.Pattern:
-    # The whole call with every argument its own macro takes -- not just
-    # \{id_slug\} -- then the rest of the line up to and including its
-    # newline, so the call is removed cleanly without leaving a blank
-    # line's worth of dangling whitespace behind (unlike a bare substring
-    # removal would), and without leaving a stray \r on a CRLF file (this
-    # project's own convention -- see .gitattributes) now that the newline
-    # itself is matched as \r?\n rather than a bare \n.
-    #
-    # 2026-09-27, direct instruction ("merge Jürgen's delete slide bug"):
-    # the previous version assumed every macro's argument list ends at
-    # \{id_slug\} itself -- true for \slide/\slidefinal/\omitslide/
-    # \conditionalslide[versions]{id_slug}, but not for \slideversion{}/
-    # \omitslideversion{}'s own trailing {version}, or \slidestep{id_slug}
-    # [versions]{steps}'s own [versions]{steps} tail (id_slug comes first
-    # there, unlike \conditionalslide's [versions]{id_slug} order) -- so
-    # deleting a slide referenced only that way silently left the deck's
-    # own \\slideversion{}/\\slidestep{} call (and, for \\slideversion{},
-    # the frozen version file it pins) pointing at a file that no longer
-    # exists on disk, with no error and nothing removed.
-    slug = re.escape(id_slug)
-    call = (
-        r"\\(?:slideversion|omitslideversion)\{" + slug + r"\}\{[^}]*\}"
-        r"|\\slidestep\{" + slug + r"\}(?:\[[^\]]*\])?\{[^}]*\}"
-        r"|\\(?:slide|slidefinal|omitslide|conditionalslide)(?:\[[^\]]*\])?\{" + slug + r"\}"
-    )
-    return re.compile(r"(?m)^[ \t]*(?:" + call + r")[ \t]*(?:\r?\n)?")
+    return [deck_path.stem for deck_path in deck_language.call_files(ctx)
+            if _references(read_text_exact(deck_path), id_slug)]
 
 
 def _remove_references_in_file(deck_path: Path, id_slug: str) -> int:
+    # Whole calls with every argument their macro takes (\slideversion's {version}, \slidestep's
+    # [versions]{steps}), the \SMReview wrapper SlideMage writes around them, and the line with its own \r\n when
+    # the call is alone on it -- in every form the deck parser reads (deck_editor.remove_call_references), so no
+    # deck is left loading a file that is gone (2026-09-27: the macro's whole argument list; 2026-11-24: the
+    # wrapper and spaces before a brace, which a regex of this module's own had missed).
     text = read_text_exact(deck_path)
-    new_text, n = _line_removal_pattern(id_slug).subn("", text)
+    new_text, n = deck_editor.remove_call_references(text, id_slug)
     if n:
         write_text_exact(deck_path, new_text)
     return n

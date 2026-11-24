@@ -28,7 +28,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .project import ProjectContext
-from .fileio import read_json, write_json
+from .fileio import read_json, read_json_strict, write_json
 
 KIND_IMAGE_DRAFT = "image_draft"
 
@@ -57,7 +57,7 @@ def set_custom_prompt(ctx: ProjectContext, kind: str, prompt: str, default: str 
     hardcoded one): saving the stock text verbatim is the same as never
     having customized it, and a stored copy would silently diverge once the
     default is revised in a code update."""
-    raw = _load_raw(ctx)
+    raw = read_json_strict(_store_path(ctx))     # written back: a damaged file must not read as empty
     prompt = prompt.strip()
     if prompt and prompt != default.strip():
         raw[kind] = prompt

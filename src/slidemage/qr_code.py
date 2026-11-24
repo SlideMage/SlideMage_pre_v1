@@ -35,7 +35,7 @@ import segno
 from segno import helpers
 
 from . import alt_images, slide_import
-from .fileio import read_json, write_json
+from .fileio import read_json, read_json_strict, write_json
 from .project import ProjectContext
 
 KIND_URL = "url"
@@ -484,7 +484,7 @@ def load_spec(ctx: ProjectContext, image: str) -> tuple[QRSpec, dict] | None:
 
 
 def _record(ctx: ProjectContext, image: str, spec: QRSpec, caption_mode: str, caption: str) -> None:
-    store = read_json(_store_path(ctx))
+    store = read_json_strict(_store_path(ctx))
     store[image] = {"kind": spec.kind, "fields": {k: v for k, v in spec.fields.items() if str(v).strip()},
                     "error": spec.error, "border": spec.border, "caption_mode": caption_mode,
                     **({"caption": caption} if caption_mode == CAPTION_CUSTOM else {})}
@@ -526,6 +526,7 @@ def create(ctx: ProjectContext, spec: QRSpec, *, height: float = DEFAULT_HEIGHT,
             raise ValueError(f"{replace} is not a .{fmt} file in media/.")
     else:
         path = free_path(ctx.media_dir, name or suggest_name(spec, caption if caption_mode == CAPTION_CUSTOM else ""), fmt)
+    read_json_strict(_store_path(ctx))     # a damaged store is refused before the code is written (_record)
     save(code, path, fmt, spec.border)
     image = path.relative_to(ctx.root).as_posix()
     _record(ctx, image, spec, caption_mode, caption)

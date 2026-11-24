@@ -130,12 +130,42 @@ def write_texts(edits: dict[Path, tuple[str | None, str]]) -> None:
 
 def read_json(path: Path, kind: type = dict) -> Any:
     """The JSON in `path`; an empty `kind()` (a dict unless asked otherwise) when the file is missing,
-    unreadable, not JSON, or not a `kind`."""
+    unreadable, not JSON, or not a `kind`. For showing what is stored: a read that an update writes back
+    uses read_json_strict(), or a damaged file would be replaced by the part being saved."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):  # ValueError covers bad JSON and bytes that are not UTF-8
         return kind()
     return data if isinstance(data, kind) else kind()
+
+
+class UnreadableFileError(ValueError):
+    """A file exists but is not the JSON it should be (a merge conflict, an interrupted sync, a truncated
+    write). An update refuses to write it: what it writes would replace everything it could not read."""
+
+    def __init__(self, path: Path, detail: str) -> None:
+        super().__init__(f"{path.name} cannot be read ({detail}), so it was not changed. Repair it or restore an "
+                         f"earlier copy (from git or your sync service's history), then try again.")
+        self.path = path
+
+
+def read_json_strict(path: Path, kind: type = dict) -> Any:
+    """The JSON in `path` for a read-modify-write: an empty `kind()` only when the file does not exist.
+    Raises UnreadableFileError when it is not valid UTF-8 JSON or not a `kind`, and OSError when it cannot be
+    read."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return kind()
+    except UnicodeDecodeError:
+        raise UnreadableFileError(path, "not UTF-8 text") from None
+    try:
+        data = json.loads(text)
+    except ValueError as exc:
+        raise UnreadableFileError(path, f"not valid JSON: {exc}") from None
+    if not isinstance(data, kind):
+        raise UnreadableFileError(path, f"not a JSON {'object' if kind is dict else kind.__name__}")
+    return data
 
 
 def write_json(path: Path, data: Any, *, indent: int | None = 2, sort_keys: bool = True,

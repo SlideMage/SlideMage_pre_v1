@@ -42,8 +42,8 @@ from datetime import date
 from typing import Iterable
 
 from . import alt_blocks, alt_images
-from .alt_images import ImageEntry, NewerStoreError
-from .fileio import read_json, write_json
+from .alt_images import ImageEntry, NewerStoreError, read_store_strict
+from .fileio import write_json
 from .project import ProjectContext
 
 ARCHIVE_VERSION = 1
@@ -65,7 +65,9 @@ def archive_path(ctx: ProjectContext):
 
 
 def _read(ctx: ProjectContext) -> dict:
-    raw = read_json(archive_path(ctx))
+    """The archive; strict, because every update writes back what it read: a file that cannot be parsed raises
+    UnreadableStoreError (a NewerStoreError) instead of reading as empty and being replaced."""
+    raw = read_store_strict(archive_path(ctx))
     version = raw.get("version", 0)
     if isinstance(version, int) and version > ARCHIVE_VERSION:
         raise NewerStoreError
