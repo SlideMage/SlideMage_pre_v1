@@ -31,7 +31,6 @@ import time
 import tempfile
 import weakref
 from dataclasses import dataclass, field, replace
-from collections import OrderedDict
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -62,7 +61,7 @@ from ..kit.widgets import Button, Chip, ElidedLabel, PopoverMenu, SplitButton, S
 from . import render_check
 from .menus import VIEW_LABELS
 from .preview_model import (DISPLAY_BYTES, DISPLAY_ENTRIES, DISPLAY_WIDTH, PREFETCHED, PRELOAD_BYTES, PRELOAD_PAUSE,  # noqa: F401
-                            PRELOAD_RETRY, DisplayCache, PreviewModel, preload_page)
+                            PRELOAD_RETRY, STEP_CACHE, DisplayCache, PreviewModel, preload_page)
 from .reveal_bar import RevealBar, RowSpec
 from .state import VIEWS, WorkspaceState
 
@@ -79,7 +78,6 @@ PAGE_SIDE_INSET = 8      # the page inside its area, left and right: the shadow'
 PROBE_MS = 1500          # idle time before the step bar counts a slide's steps in the background
 SETTLE_MS = 150          # the selection must rest this long before the step bar starts counting the slide's steps
 CHECKING = "Checking current source and settings…"
-STEP_CACHE = 12          # page lists kept (each is a slide's steps as compressed images)
 NEIGHBOURS = 4           # slides around the one on show whose steps are counted while the pane is idle
 SCROLLING_MS = 300       # slide changes closer than this are scrolling: no checks until the selection rests
 LOADING = "Loading…"
@@ -232,7 +230,7 @@ class _Lifetime:
             owner._generation += 1
             owner.model.pixmaps.clear()
             owner._stored = None
-            owner._step_pixmap = owner._step_image = None
+            owner.model.steps.pixmap = owner.model.steps.image = None
         if self.job is not None:
             self.job.cancel.set()
             _discard_job(self.job)
@@ -411,7 +409,6 @@ class PreviewPane(Surface):
         self._prefetch_done.connect(self._on_prefetched)
         self._changed_at = 0.0                # when the slide on show last changed (time.monotonic)
         self._defer_checks = False            # scrolling: show what is held, check once the selection rests
-        self._count_after: dict[tuple, Callable[[], None]] = {}   # steps key -> the render to queue if the store has none
         self._remote = {}
         self._shown_mtime = 0
         self._debounce = QTimer(self)
@@ -439,14 +436,6 @@ class PreviewPane(Surface):
         self._adhoc_full = False       # the temporary render is a whole slide (the step bar may use it)
         # The step bar: page lists of all-steps renders, rendered one at a time in the background.
         self._steps = StepRenderQueue(self._steps_busy, self._steps_done, read_pages=lambda pages: pages)
-        self._step_pages: OrderedDict[tuple, list[bytes]] = OrderedDict()
-        self._step_choice: dict[Path, int] = {}      # the step picked per slide; none: the last one
-        self._step_pixmap: Optional[tuple[tuple, int, QPixmap]] = None
-        self._step_image: Optional[tuple[tuple, int, QImage]] = None   # the picked step of a stored render, decoded off-thread
-        self._scans: dict[tuple, reveal_steps.SlideScan] = {}
-        self._step_failed: set[tuple] = set()      # page lists that did not render: not asked for again
-        self._step_recheck: set[tuple] = set()     # saved page lists shown until the store confirms or replaces them
-        self._step_stored: set[tuple] = set()      # page lists read from the store, not rendered in this session
         self._context_modes: dict[tuple, Optional[str]] = {}   # (target key, view, language) -> deck_context mode
         self._auto_rendered: set[tuple] = set()    # (target key, view, language, mtime) of slides rendered on show
         # An edit of the open deck, (failed title, summary, change(path, text), cleanup) -> done: the slide list's
@@ -645,7 +634,7 @@ class PreviewPane(Surface):
             self._stored_asked = None
             # Ask the store again for the saved step lists, but keep showing them until it answers: dropping them
             # here put "Counting…" in the step bar and the last step on the page every 5 s.
-            self._step_recheck = {key for key in self._step_pages if key[0] != 'draft'}
+            self.model.steps.recheck_saved()
             self._refresh()
 
     def _image(self, target: PreviewTarget) -> Optional[tuple[QPixmap, bool, str]]:
@@ -677,7 +666,7 @@ class PreviewPane(Surface):
         if not self._defer_checks and self._stored_asked != (self._generation, ident):
             self._stored_asked = (self._generation, ident)
             renderer = self._renders.renderer(target.context)
-            choice = self._step_choice.get(target.source_path)
+            choice = self.model.steps.choice.get(target.source_path)
 
             def select():
                 state, record = render_lookup.select(dict(resolver=renderer.resolver, unit=spec.unit, spec=spec),
@@ -1024,24 +1013,24 @@ class PreviewPane(Surface):
 
     def _scan_of(self, path: Path, text: Optional[str], stamp) -> reveal_steps.SlideScan:
         key = (str(path), stamp if text is not None else _mtime(path))
-        scan = self._scans.get(key)
-        if scan is None:
-            if text is None:
+
+        def make() -> reveal_steps.SlideScan:
+            source = text
+            if source is None:
                 try:
-                    text = slide_source.read_slide_source(path)[0]
+                    source = slide_source.read_slide_source(path)[0]
                 except OSError:
-                    text = ""
-            scan = self._scans[key] = reveal_steps.scan_slide(text)
-            while len(self._scans) > 64:
-                self._scans.pop(next(iter(self._scans)))
-        return scan
+                    source = ""
+            return reveal_steps.scan_slide(source)
+
+        return self.model.steps.scan(key, make)
 
     def _awaiting_step(self, target: PreviewTarget) -> bool:
         """Whether the slide is to open at a step picked before, whose page is not read yet."""
-        if self._step_choice.get(target.source_path) is None:
+        if self.model.steps.choice.get(target.source_path) is None:
             return False
         key, _text, _draft, scan = self._current_steps(target)
-        return key not in self._step_pages and scan.may_reveal and key not in self._step_failed
+        return key not in self.model.steps.pages and scan.may_reveal and key not in self.model.steps.failed
 
     def _current_steps(self, target: PreviewTarget):
         """(key, text, draft, scan) of the page list that belongs to what the pane shows now."""
@@ -1063,7 +1052,7 @@ class PreviewPane(Surface):
         draft = bool(job.note)
         text = job.buffer_text if draft else job.revision_text
         key = self._steps_key(target, job.view, job.language, draft or bool(target.needs_context), text)
-        if key in self._step_pages or self._steps.pending(key):
+        if key in self.model.steps.pages or self._steps.pending(key):
             return
         self._request_steps(target, key, job.request.spec.revision.text if job.request is not None else text,
                             draft, FOREGROUND)
@@ -1078,7 +1067,7 @@ class PreviewPane(Surface):
                 return
         if key[0] == 'draft':
             self._queue_steps(target, key, text, draft, priority)
-        elif key not in self._step_pages:      # the store's pages first (off the GUI thread), a render if it has none
+        elif key not in self.model.steps.pages:      # the store's pages first (off the GUI thread), a render if it has none
             self._adopt_stored_steps(target, key, lambda: self._queue_steps(target, key, text, draft, priority))
 
     def _queue_steps(self, target: PreviewTarget, key: tuple, text: str, draft: bool, priority: int) -> None:
@@ -1100,15 +1089,15 @@ class PreviewPane(Surface):
                             render: Optional[Callable[[], None]] = None) -> None:
         """Read the chooser's step pages off-thread; `render` runs if none were found for this selection."""
         background = getattr(self.app, "background", None)
-        if key in self._step_pages and key not in self._step_recheck:
+        if key in self.model.steps.pages and key not in self.model.steps.recheck:
             return
         if background is None:
             if render is not None:
                 render()
             return
         if render is not None:
-            self._count_after[key] = render
-        choice = self._step_choice.get(target.source_path)
+            self.model.steps.count_after[key] = render
+        choice = self.model.steps.choice.get(target.source_path)
 
         def read():
             renderer = background.renderer
@@ -1127,29 +1116,11 @@ class PreviewPane(Surface):
         self._look_up(('steps', key), key, read, lambda found: self._steps_found(key, found))
 
     def _steps_found(self, key: tuple, found) -> None:
-        render = self._count_after.pop(key, None)
-        recheck = key in self._step_recheck
-        self._step_recheck.discard(key)
-        if found is None:
-            if recheck and key in self._step_stored:
-                # The store no longer has them as current (settings, dependencies): count again. Pages this session
-                # rendered stay: a slide that needs its deck never has standalone steps stored (that looped).
-                self._step_pages.pop(key, None)
-                self._step_stored.discard(key)
-                self._step_pixmap = None
-                self._refresh()
-            if render is not None:
-                render()
-            return
-        pages, step, image = found
-        if recheck and self._step_pages.get(key) == pages:
-            return                          # the 5 s re-check found what is shown
-        self._step_pixmap = None
-        self._keep_steps(key, pages)
-        self._step_stored.add(key)
-        if image is not None:
-            self._step_image = (key, step, image)
-        self._refresh()
+        outcome, render = self.model.steps.read(key, found)
+        if outcome in ('dropped', 'kept'):
+            self._refresh()
+        if render is not None:
+            render()
 
     def _settled(self) -> None:
         """The selection rested: the step bar may count the slide now, if it is still waiting for its steps."""
@@ -1172,14 +1143,14 @@ class PreviewPane(Surface):
             self._probe.start(PROBE_MS)       # the user's own render first; ask again afterwards
             return
         key, text, draft, scan = self._current_steps(target)
-        if key not in self._step_pages and key not in self._step_failed:
+        if key not in self.model.steps.pages and key not in self.model.steps.failed:
             self._request_steps(target, key, text, draft, BACKGROUND)
         if scan.version_dependent and self._reveal.expanded:
             self._request_other_views(target, key, text, draft, self._served_views())
         view, language = self.state.view, self.language
         for other, _row in self.neighbours()[:NEIGHBOURS]:
             other_key = self._steps_key(other, view, language, False, None)
-            if other_key not in self._step_pages and other_key not in self._step_failed:
+            if other_key not in self.model.steps.pages and other_key not in self.model.steps.failed:
                 self._request_steps(other, other_key, None, False, BACKGROUND)
 
     def _block_calls(self, row: Optional[SlideRow]) -> tuple[list, list]:
@@ -1209,27 +1180,16 @@ class PreviewPane(Surface):
                              views: list[str]) -> None:
         for view in views:
             other = key[:3] + (view,) + key[4:]
-            if view != key[3] and other not in self._step_pages and other not in self._step_failed:
+            if view != key[3] and other not in self.model.steps.pages and other not in self.model.steps.failed:
                 self._request_steps(target, other, text, draft, BACKGROUND)
 
     def _on_steps_ready(self, key: tuple, pages: list[bytes], error: str) -> None:
         if self._closed:
             return
-        if error:
-            self._step_failed.add(key)
+        if not self.model.steps.rendered(key, pages, error):
             self.app.log(f"    (reveal steps not counted: {error})")
             return
-        self._step_failed.discard(key)
-        self._keep_steps(key, pages)
         self._refresh()
-
-    def _keep_steps(self, key: tuple, pages: list[bytes]) -> None:
-        self._step_pages[key] = pages
-        self._step_pages.move_to_end(key)
-        self._step_stored.discard(key)
-        while len(self._step_pages) > STEP_CACHE:
-            old, _ = self._step_pages.popitem(last=False)
-            self._step_stored.discard(old)
 
     def _on_tick_toggled(self, view: str, step: int) -> None:
         """A tick of the step bar was clicked: add the step to (or take it from) what `view` typesets at this place of
@@ -1238,7 +1198,7 @@ class PreviewPane(Surface):
         if target is None or row is None or deck is None or edit is None:
             return
         key, _text, draft, scan = self._current_steps(target)
-        pages = self._step_pages.get(key)
+        pages = self.model.steps.pages.get(key)
         if pages is None:
             return
         rows = self._step_rows(target, row, key, len(pages), scan, draft)
@@ -1252,7 +1212,7 @@ class PreviewPane(Surface):
             return
         calls, block = self._block_calls(row)
         served = [v for v in VIEWS if any(c.included_in(v) for c in block)]
-        counts = {v: len(self._step_pages.get(key[:3] + (v,) + key[4:]) or ()) or
+        counts = {v: len(self.model.steps.pages.get(key[:3] + (v,) + key[4:]) or ()) or
                   (len(pages) if not scan.version_dependent else 0) for v in served}
         call = row.deck_call
         id_slug, project = call.id_slug, self.app.project
@@ -1281,14 +1241,14 @@ class PreviewPane(Surface):
     def set_step_choice(self, path: Path, step: Optional[int]) -> None:
         """Which step the slide in `path` opens at (None: its last one)."""
         if step is None:
-            self._step_choice.pop(path, None)
+            self.model.steps.choice.pop(path, None)
         else:
-            self._step_choice[path] = step
+            self.model.steps.choice[path] = step
 
     def _on_step_selected(self, step: int) -> None:
         target = self._target
         if target is not None:
-            self._step_choice[target.source_path] = step
+            self.model.steps.choice[target.source_path] = step
             self._refresh()
 
     def _step_rows(self, target: PreviewTarget, row: Optional[SlideRow], key: tuple, n: int,
@@ -1298,7 +1258,7 @@ class PreviewPane(Surface):
         served = [v for v in VIEWS if any(c.included_in(v) for c in block)]
         counts: dict[str, int] = {}
         for view in VIEWS:
-            pages = self._step_pages.get(key[:3] + (view,) + key[4:])
+            pages = self.model.steps.pages.get(key[:3] + (view,) + key[4:])
             counts[view] = len(pages) if pages is not None else (n if not scan.version_dependent else 0)
         rows: dict[str, RowSpec] = {}
         for view in VIEWS:
@@ -1323,7 +1283,7 @@ class PreviewPane(Surface):
             return False, ("The slide's own frame decides which steps exist (\\begin{frame}<spec> or "
                            "allowframebreaks); \\slidestep has no effect on it.")
         if draft:
-            saved = self._step_pages.get(self._steps_key(self._target, key[3], key[4], False, None)) \
+            saved = self.model.steps.pages.get(self._steps_key(self._target, key[3], key[4], False, None)) \
                 if self._target is not None else None
             if saved is None or len(saved) != counts[view]:
                 return False, "Save the slide to edit its steps: the editor buffer may have other steps."
@@ -1345,12 +1305,12 @@ class PreviewPane(Surface):
             bar.setVisible(False)
             return
         key, text, draft, scan = self._current_steps(target)
-        if ((key not in self._step_pages or key in self._step_recheck) and key[0] != 'draft'
-                and key not in self._step_failed and not self._defer_checks):
+        if ((key not in self.model.steps.pages or key in self.model.steps.recheck) and key[0] != 'draft'
+                and key not in self.model.steps.failed and not self._defer_checks):
             self._adopt_stored_steps(target, key)           # a current render in the store: no counting at all
-        pages = self._step_pages.get(key)
+        pages = self.model.steps.pages.get(key)
         if pages is None:
-            if scan.may_reveal and key not in self._step_failed:
+            if scan.may_reveal and key not in self.model.steps.failed:
                 bar.show_counting()
                 # The user is looking at "Counting": do it now, ahead of any neighbour's count, not after the idle wait
                 # - once the selection has rested (`_settled`): moving through slides starts no count.
@@ -1360,28 +1320,28 @@ class PreviewPane(Surface):
                 bar.setVisible(False)
             self._probe.start(PROBE_MS)
             return
-        self._step_pages.move_to_end(key)
+        self.model.steps.pages.move_to_end(key)
         self._probe.start(PROBE_MS)
         n = len(pages)
         view = self.state.view
         rows = self._step_rows(target, row, key, n, scan, draft)
-        step = min(max(self._step_choice.get(target.source_path, n), 1), n)
+        step = min(max(self.model.steps.choice.get(target.source_path, n), 1), n)
         bar.set_state(view, step, rows, draft)
         if bar.expanded and scan.version_dependent:
             self._probe.start(0)
         restricted = (target.macro == "slidestep" or scan.own_frame_spec is not None or scan.frame_breaks
                       or (scan.final_flag and view != reveal_steps.INSTRUCTOR))
         if n > 1 and (step != n or restricted or not has_image):
-            if self._step_pixmap is None or self._step_pixmap[:2] != (key, step):
-                if self._step_image is not None and self._step_image[:2] == (key, step):
-                    pixmap = QPixmap.fromImage(self._step_image[2])       # decoded by the display worker
+            if self.model.steps.pixmap is None or self.model.steps.pixmap[:2] != (key, step):
+                if self.model.steps.image is not None and self.model.steps.image[:2] == (key, step):
+                    pixmap = QPixmap.fromImage(self.model.steps.image[2])       # decoded by the display worker
                 else:
                     pixmap = QPixmap()
                     pixmap = pixmap if pixmap.loadFromData(pages[step - 1]) else None
-                self._step_image = None
-                self._step_pixmap = (key, step, pixmap) if pixmap is not None else None
-            if self._step_pixmap is not None and self._step_pixmap[:2] == (key, step):
-                self._page.show_image(self._step_pixmap[2])
+                self.model.steps.image = None
+                self.model.steps.pixmap = (key, step, pixmap) if pixmap is not None else None
+            if self.model.steps.pixmap is not None and self.model.steps.pixmap[:2] == (key, step):
+                self._page.show_image(self.model.steps.pixmap[2])
 
     def _rebuild_menu(self) -> None:
         all_enabled = self.can_render_all
@@ -1492,11 +1452,7 @@ class PreviewPane(Surface):
         for _identity, future in self._lookups.values():
             future.cancel()
         self._lookups.clear()
-        self._count_after.clear()
-        self._step_pages.clear()
-        self._step_recheck.clear()
-        self._step_stored.clear()
-        self._step_pixmap = self._step_image = None
+        self.model.steps.invalidate()
         self._stored = None
         self._record = None
         if self._batch_cancel is None:

@@ -1029,16 +1029,16 @@ def test_the_poll_recheck_keeps_the_step_list_until_the_store_answers(pane, qapp
     key = view._current_steps(target)[0]
     pages = [b'step 1', b'step 2', b'step 3']
     view._steps_found(key, (pages, 2, None))                              # read from the store
-    view._step_choice[target.source_path] = 2
-    view._step_pixmap = shown = (key, 2, QPixmap(8, 8))
+    view.model.steps.choice[target.source_path] = 2
+    view.model.steps.pixmap = shown = (key, 2, QPixmap(8, 8))
     view.show()
     view._poll_selection()
-    assert view._step_pages[key] is pages and key in view._step_recheck    # still shown while the store is asked
+    assert view.model.steps.pages[key] is pages and key in view.model.steps.recheck    # still shown while the store is asked
     view._steps_found(key, (list(pages), 2, None))
-    assert view._step_pixmap is shown and not view._step_recheck          # same pages: nothing redrawn
+    assert view.model.steps.pixmap is shown and not view.model.steps.recheck          # same pages: nothing redrawn
     view._poll_selection()
     view._steps_found(key, None)
-    assert key not in view._step_pages                                    # no longer stored: counted again
+    assert key not in view.model.steps.pages                                    # no longer stored: counted again
 
 
 def test_steps_rendered_here_survive_the_poll_when_the_store_has_none(pane, qapp, monkeypatch):
@@ -1049,14 +1049,14 @@ def test_steps_rendered_here_survive_the_poll_when_the_store_has_none(pane, qapp
     view.show()
     view._poll_selection()
     view._steps_found(key, None)
-    assert view._step_pages[key] == [b'step 1', b'step 2']
+    assert view.model.steps.pages[key] == [b'step 1', b'step 2']
     asked = []
     monkeypatch.setattr(view, '_request_steps', lambda *a: asked.append(a[1]))
     monkeypatch.setattr(view, 'neighbours', lambda: [(target, None)])
     view._poll_selection()
     view._probe_steps()
     assert asked == []
-    del view._step_pages[key]
+    del view.model.steps.pages[key]
     view._probe_steps()
     assert asked == [key, key]                                            # the slide and its neighbour (itself here)
 

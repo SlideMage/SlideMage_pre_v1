@@ -418,7 +418,7 @@ def test_keyboard_shortcuts_step_the_bar(centre, steps_renders):
 def test_while_idle_the_neighbouring_slides_get_their_steps_counted_too(centre, steps_renders):
     centre.state.set_focused_slide("aaa")
     preview = centre.preview
-    wait_for(lambda: len(preview._step_pages) == 3, 40)             # aaa and its two neighbours, bbb and ccc
+    wait_for(lambda: len(preview.model.steps.pages) == 3, 40)             # aaa and its two neighbours, bbb and ccc
     counted = sorted({call[1] for call in steps_renders})
     assert counted == ["aaa-EN-One", "bbb-EN-Two", "ccc-DE-Drei"]
     assert all(call[3].get("all_steps") for call in steps_renders)
@@ -478,7 +478,7 @@ def test_a_failing_background_render_is_not_asked_for_again(centre, steps_render
     monkeypatch.setattr(preview_target, "render_text", broken)     # saved renders take this path too
     centre.state.set_focused_slide("aaa")
     preview = centre.preview
-    wait_for(lambda: len(preview._step_failed) == 3, 40)
+    wait_for(lambda: len(preview.model.steps.failed) == 3, 40)
     count = len(steps_renders)
     for _ in range(40):
         QApplication.processEvents()

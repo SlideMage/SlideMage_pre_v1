@@ -24,12 +24,13 @@ import hashlib
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Optional
+from pathlib import Path
+from typing import Callable, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 
-from ... import render_lookup, slide_snapshot
+from ... import render_lookup, reveal_steps, slide_snapshot
 from ...preview_requests import PreviewRequest, SourceRevision
 
 DISPLAY_WIDTH = slide_snapshot.FULL_SIZE[0]   # a page held for display is at most a render's full width: a large or
@@ -40,6 +41,8 @@ PREFETCHED = 20          # stored pages of the nearest slides held decoded, read
 PRELOAD_BYTES = 512 << 20   # stored page images of the rest of the deck's view held compressed, decoded when shown
 PRELOAD_PAUSE = 0.01     # seconds the read-ahead worker rests before each store lookup, so the GUI thread gets its turn
 PRELOAD_RETRY = 120.0    # seconds before a slide whose store had no page is asked again
+STEP_CACHE = 12          # page lists kept (each is a slide's steps as compressed images)
+SCAN_CACHE = 64          # slide scans kept
 
 
 @dataclass
@@ -239,6 +242,89 @@ class ReadAhead:
             self.prefetched.popitem(last=False)
 
 
+class StepState:
+    """The step bar's state: page lists of all-steps renders (a slide's steps as compressed images), the step picked
+    per slide, and what is known about them. GUI thread only. Keys are `PreviewPane._steps_key`: a saved list's
+    includes the pane's generation, so a list of before an invalidation is never found again."""
+
+    def __init__(self) -> None:
+        self.pages: OrderedDict[tuple, list[bytes]] = OrderedDict()
+        self.choice: dict[Path, int] = {}      # the step picked per slide; none: the last one
+        self.pixmap: Optional[tuple[tuple, int, QPixmap]] = None
+        self.image: Optional[tuple[tuple, int, QImage]] = None   # the picked step of a stored render, decoded off-thread
+        self.scans: dict[tuple, reveal_steps.SlideScan] = {}
+        self.failed: set[tuple] = set()        # page lists that did not render: not asked for again
+        self.recheck: set[tuple] = set()       # saved page lists shown until the store confirms or replaces them
+        self.stored: set[tuple] = set()        # page lists read from the store, not rendered in this session
+        self.count_after: dict[tuple, Callable[[], None]] = {}   # steps key -> the render to queue if the store has none
+
+    def invalidate(self) -> None:
+        """The selection, view or language changed (or the slide was edited): the lists of before are not the
+        pane's any more. What the user picked and what failed stay (a failure is asked again with a new key)."""
+        self.count_after.clear()
+        self.pages.clear()
+        self.recheck.clear()
+        self.stored.clear()
+        self.pixmap = self.image = None
+
+    def recheck_saved(self) -> None:
+        """Ask the store again for the saved lists, but keep showing them until it answers."""
+        self.recheck = {key for key in self.pages if key[0] != 'draft'}
+
+    def keep(self, key: tuple, pages: list[bytes]) -> None:
+        """Hold the list rendered here (not from the store); at most STEP_CACHE, the longest unused giving way."""
+        self.pages[key] = pages
+        self.pages.move_to_end(key)
+        self.stored.discard(key)
+        while len(self.pages) > STEP_CACHE:
+            old, _ = self.pages.popitem(last=False)
+            self.stored.discard(old)
+
+    def rendered(self, key: tuple, pages: list[bytes], error: str) -> bool:
+        """The step queue delivered a list (or its failure). True when `pages` was kept."""
+        if error:
+            self.failed.add(key)
+            return False
+        self.failed.discard(key)
+        self.keep(key, pages)
+        return True
+
+    def read(self, key: tuple, found) -> tuple[str, Optional[Callable[[], None]]]:
+        """The store answered for `key` with `found` = (pages, step, QImage or None), or None. Returns (what
+        happened, the render to queue if the store had none): 'dropped' (a list the store held is no longer there:
+        counted again), 'none', 'same' (the 5 s re-check found what is shown; the render is not wanted) or 'kept' (the render is not wanted either)."""
+        render = self.count_after.pop(key, None)
+        recheck = key in self.recheck
+        self.recheck.discard(key)
+        if found is None:
+            if recheck and key in self.stored:
+                # The store no longer has them as current (settings, dependencies): count again. Pages this session
+                # rendered stay: a slide that needs its deck never has standalone steps stored (that looped).
+                self.pages.pop(key, None)
+                self.stored.discard(key)
+                self.pixmap = None
+                return 'dropped', render
+            return 'none', render
+        pages, step, image = found
+        if recheck and self.pages.get(key) == pages:
+            return 'same', None
+        self.pixmap = None
+        self.keep(key, pages)
+        self.stored.add(key)
+        if image is not None:
+            self.image = (key, step, image)
+        return 'kept', None
+
+    def scan(self, key: tuple, make: Callable[[], reveal_steps.SlideScan]) -> reveal_steps.SlideScan:
+        """The scan held for `key`, else `make()`; at most SCAN_CACHE, the oldest giving way."""
+        scan = self.scans.get(key)
+        if scan is None:
+            scan = self.scans[key] = make()
+            while len(self.scans) > SCAN_CACHE:
+                self.scans.pop(next(iter(self.scans)))
+        return scan
+
+
 class PreviewModel:
     """The state of one Preview pane. The pane calls the `invalidate_*` method that says what changed."""
 
@@ -246,6 +332,7 @@ class PreviewModel:
         # Decoded pages of this session's saved renders, shown while a return visit is validated.
         self.pixmaps = DisplayCache()
         self.ahead = ReadAhead()
+        self.steps = StepState()
 
     def close(self) -> None:
         """The pane closes: let go of everything held. Python objects only (the C++ widget may be gone)."""

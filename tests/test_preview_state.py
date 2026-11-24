@@ -33,15 +33,15 @@ class Probe:
 
     @property
     def step_pages(self):
-        return self.view._step_pages
+        return self.view.model.steps.pages
 
     @property
     def step_choice(self):
-        return self.view._step_choice
+        return self.view.model.steps.choice
 
     @property
     def step_recheck(self):
-        return self.view._step_recheck
+        return self.view.model.steps.recheck
 
     @property
     def adhoc(self):

@@ -739,7 +739,7 @@ def test_the_pane_shows_the_choosers_current_and_previous_page(window, monkeypat
     preview.show_slide(target, None, "One", "")
     deadline = time.monotonic() + 10
     while (preview._adhoc is None or preview._busy
-           or preview._current_steps(target)[0] not in preview._step_pages
+           or preview._current_steps(target)[0] not in preview.model.steps.pages
            or preview._steps.pending(preview._current_steps(target)[0])) and time.monotonic() < deadline:
         QApplication.processEvents()
         time.sleep(.01)
