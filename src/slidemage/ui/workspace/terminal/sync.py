@@ -22,10 +22,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Signal
 
 from ....ai import project_watch
 from ...background import run_in_background
+from ...polling import PollTimer
 from ..source_file import SAME
 
 POLL_MS = 1000
@@ -54,8 +55,7 @@ class ExternalEditWatch(QObject):
         self._known: project_watch.Scan = {}
         self._generation = 0            # bumped by every scan on the spot: an older background scan is dropped
         self._scanning = False          # a background scan is out: the timer starts no second one
-        self._timer = QTimer(self)
-        self._timer.setInterval(POLL_MS)
+        self._timer = PollTimer(self, POLL_MS)      # paused while minimized: the next look is at once on return
         self._timer.timeout.connect(self._poll_in_background)
         self._scanned.connect(self._on_scanned)
 

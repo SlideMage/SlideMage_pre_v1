@@ -17,7 +17,8 @@ themselves; the rest come from reading the code.
 `fix/review-a3-a5-a8-a6`, together with the two unused imports C4 mentions. A4 and A7 have design notes waiting for
 decisions: `docs/plans/rename-delete-transactions.md` (D1-D3) and `docs/plans/update-install-safety.md` (U1, U2).
 B6 fixed (one cache root per project, `project.project_cache_dir`).
-Open: A4, A7 (after the decisions), A9, B (except B6), C, D.
+D2 fixed (`ui/polling.py`: polling timers pause while minimized, run slower on battery).
+Open: A4, A7 (after the decisions), A9, B (except B6), C, D (except D2).
 
 ## Summary: what to do before 1.0
 

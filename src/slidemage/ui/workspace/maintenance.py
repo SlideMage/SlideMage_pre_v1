@@ -42,6 +42,7 @@ from ...plugins import session as plugin_session
 from ...plugins import updates as plugin_updates
 from ...plugins import upgrade as plugin_upgrade
 from ..background import run_in_background
+from ..polling import PollTimer
 from ..dialogs.about import AboutSheet
 from ..dialogs.housekeeping import ARCHIVE_PAGE, LIST_PAGE, HousekeepingJobs, HousekeepingSheet
 from ..dialogs.open_project import NewerProjectSheet
@@ -101,8 +102,7 @@ def _fire(work, what: str, *args) -> None:
 
 def schedule_access_check(window) -> None:
     window.project_access_checked.connect(partial(on_access_checked, window))
-    timer = QTimer(window)
-    timer.setInterval(ACCESS_CHECK_INTERVAL_MS)
+    timer = PollTimer(window, ACCESS_CHECK_INTERVAL_MS, battery_factor=1)   # an outage is told on return at the latest
     timer.timeout.connect(partial(check_project_access, window))
     timer.start()
     QTimer.singleShot(ACCESS_CHECK_DELAY_MS, partial(check_project_access, window))

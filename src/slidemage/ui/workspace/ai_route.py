@@ -23,6 +23,7 @@ from PySide6.QtWidgets import QApplication
 
 from ...ai import ai_profile, routes
 from . import ai_popups
+from ..polling import PollTimer
 from .ai_popups import DecisionPopover, PopupSpec
 
 LOCAL, CLOUD = ai_profile.LOCAL, ai_profile.CLOUD
@@ -43,8 +44,7 @@ class AiRoute(QObject):
         self._watch = QTimer(self)
         self._watch.setInterval(POLL_MS)
         self._watch.timeout.connect(self._on_watch)
-        self._running = QTimer(self)
-        self._running.setInterval(RUNNING_MS)
+        self._running = PollTimer(self, RUNNING_MS)      # the switch's "running": pauses while hidden, catches up on return
         self._running.timeout.connect(self._show_running)
         self._running.start()
 
