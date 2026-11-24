@@ -37,7 +37,7 @@ def test_the_timed_scans_run_off_the_gui_thread_and_report_the_changes(qapp, tmp
     new = tmp_path / "slides" / "abc-EN-New-current.tex"
     new.write_text("x", encoding="utf-8")
     assert wait_for(lambda: bool(seen))
-    assert seen[0].added == (new,) and "edit-watch-scan" in threads
+    assert seen[0].added == (new,) and any(name != threading.main_thread().name for name in threads)
     watch.stop(last_look=False)
 
 
@@ -46,7 +46,7 @@ def test_a_scan_on_the_spot_wins_over_one_still_running(qapp, tmp_path, monkeypa
     release, real_scan = threading.Event(), project_watch.scan
 
     def scan(root):
-        if threading.current_thread().name == "edit-watch-scan":
+        if threading.current_thread() is not threading.main_thread():
             stale = real_scan(root)                  # what the disk held when this slow scan began
             release.wait(5)
             return stale

@@ -11,7 +11,6 @@ A click on the slide goes the other way (`picked`): to the field of the color ro
 on Layout, to the layout setting of that part of the slide; where several are, a small menu asks which."""
 from __future__ import annotations
 
-import threading
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -24,6 +23,7 @@ from ... import compiler, theme_fields, theme_measures, theme_probe, theme_sampl
 from ...theme_file import ThemeFile
 from ...theme_form_model import parse_modes_header
 from .. import layout_settings
+from ..background import run_in_background
 from ..kit.tokens import SPACE
 from ..kit.widgets import Button, SegmentedControl, Surface, caption, text_label
 
@@ -226,14 +226,15 @@ class ThemeSampleView(Surface):
         self.status.setText("Rendering the sample slides…")
         self._update_busy()
 
-        def work() -> None:
-            try:
-                result = self._render(self.project, text, self.key, mode, cancel=cancel, **self._home_args())
-            except Exception as exc:        # a failed render must not end the thread silently
-                result = theme_sample.SampleResult(None, f"The sample slides could not be rendered: {exc}", mode)
+        def work():
+            return self._render(self.project, text, self.key, mode, cancel=cancel, **self._home_args())
+
+        def done(result, error) -> None:
+            if error is not None:       # a failed render still ends the busy state
+                result = theme_sample.SampleResult(None, f"The sample slides could not be rendered: {error}", mode)
             self.rendered.emit(result)
 
-        threading.Thread(target=work, daemon=True, name="theme-sample").start()
+        run_in_background(work, done, parent=self)
 
     def _update_busy(self) -> None:
         """The spinner turns while the slides render or a color-usage probe runs; the form stays usable."""
@@ -501,18 +502,15 @@ class ThemeSampleView(Surface):
         self._update_busy()
         render, read = self._render, self._read_usage
 
-        def work() -> None:
-            usage = None
-            try:
-                result = render(self.project, probe_text, f"{self.key}--probe-{kind}", mode,
-                                cancel=compiler.CancelToken(), **self._home_args())
-                if result.pdf is not None:
-                    usage = read(result.pdf, mapping, kind, mode)
-            except Exception:       # no map: the slides stay undimmed, the form still works
-                usage = None
-            self.probed.emit(key, usage)
+        def work():
+            result = render(self.project, probe_text, f"{self.key}--probe-{kind}", mode,
+                            cancel=compiler.CancelToken(), **self._home_args())
+            return read(result.pdf, mapping, kind, mode) if result.pdf is not None else None
 
-        threading.Thread(target=work, daemon=True, name="theme-probe").start()
+        def done(usage, _error) -> None:
+            self.probed.emit(key, usage)    # an error: no map, the slides stay undimmed, the form still works
+
+        run_in_background(work, done, parent=self)
 
     def _on_probed(self, key, usage) -> None:
         self._probing.discard(key)

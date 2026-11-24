@@ -21,7 +21,6 @@ from ..kit.tokens import SPACE
 
 import os
 import sys
-import threading
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -55,6 +54,7 @@ from ..dialogs.import_presentation import ImportPresentationSheet
 from ..dialogs.open_project import OpenProjectSheet
 from ..dialogs.settings import DECK_GROUPS, GENERAL, PLUGIN_LIST, PLUGINS, PROJECT, SettingsSheet
 from ..ai_models import LocalModelList
+from ..background import run_in_background
 from ..kit.kit_qss import WARNING_LABEL
 from ..kit.theme import ThemeManager
 from ..kit.widgets import Toast
@@ -859,7 +859,7 @@ class WorkspaceWindow(QMainWindow):
         list), then log a summary line and tell the list, which keeps
         `previous_text` for its Undo."""
         with timing.span("after_deck_edit", summary=summary):
-            threading.Thread(target=self._regenerate_headers_bg, daemon=True).start()
+            run_in_background(self._regenerate_headers_bg, self._headers_regenerated, parent=self)
             with timing.span("after_deck_edit.resync"):
                 self.resync_deck(deck_path)
             with timing.span("after_deck_edit.slide_list"):
@@ -907,12 +907,17 @@ class WorkspaceWindow(QMainWindow):
         if current is not None and current[1] is owner:
             del self._route_tasks[route_id]
 
-    def _regenerate_headers_bg(self) -> None:
+    def _regenerate_headers_bg(self):
+        """The header sync (a worker's job): (slide files changed, decks), told by `_headers_regenerated`."""
         with timing.span("header_sync"):
-            changed, n_decks = deck_headers.regenerate_headers(self.project)
-        self.log(
-            f"==== Header sync: {changed} slide file(s) updated across {n_decks} deck(s) ===="
-        )
+            return deck_headers.regenerate_headers(self.project)
+
+    def _headers_regenerated(self, result, error) -> None:
+        if error is not None:
+            self.log(f"Header sync failed: {error}")
+        elif result is not None:
+            changed, n_decks = result
+            self.log(f"==== Header sync: {changed} slide file(s) updated across {n_decks} deck(s) ====")
 
     def _leave_source_only(self, mode: str) -> None:
         """A click on Preview, Split or Details in a tab that has the Source view alone: back to the slide tab, in

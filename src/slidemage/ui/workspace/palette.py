@@ -17,13 +17,13 @@ slide", the second "Text in project files", which opens the file at the line of 
 """
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Optional
 
 import shiboken6
-from PySide6.QtCore import QEvent, QObject, QThread, QTimer, Qt, Signal
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
 from PySide6.QtGui import QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import QApplication, QFrame, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
@@ -33,6 +33,8 @@ from .. import background
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
 from ..kit.widgets import Chip, MenuRow, apply_shadow, clear_layout, set_property
+
+log = logging.getLogger(__name__)
 
 MIN_TEXT_QUERY = 3    # characters before the files are searched
 DEBOUNCE_MS = 200     # a pause after the last key before they are
@@ -131,22 +133,6 @@ def hit_entries(window, hits: list[slide_search.SearchHit]) -> list[Entry]:
                   GROUP_ICONS[TEXT_HITS], f"line {hit.line}", detail=hit.snippet) for hit in hits]
 
 
-class _SearchWorker(QThread):
-    """Searches the project's files for `query`; stopped through requestInterruption()."""
-
-    found = Signal(str, list)
-
-    def __init__(self, root: Path, query: str) -> None:
-        super().__init__()
-        self.root = root
-        self.query = query
-
-    def run(self) -> None:
-        hits = slide_search.search_project(self.query, self.root, cancelled=self.isInterruptionRequested)
-        if not self.isInterruptionRequested():
-            self.found.emit(self.query, hits)
-
-
 class CommandPalette(QWidget):
     def __init__(self, window) -> None:
         """`window` is the command context: it also has `slide_list`, `decks` and `open_slide_editor`."""
@@ -159,7 +145,7 @@ class CommandPalette(QWidget):
         self._hits: list[slide_search.SearchHit] = []
         self._hits_query = ""
         self._expanded: set[str] = set()     # the groups whose Show all was chosen, for the text typed now
-        self._worker: Optional[_SearchWorker] = None
+        self._worker: Optional[background.Handle] = None
         self._previous_focus: Optional[QWidget] = None   # gets the keyboard back when the palette closes
         self.setObjectName(q.PALETTE)
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -247,7 +233,7 @@ class CommandPalette(QWidget):
         self._debounce.stop()
         worker, self._worker = self._worker, None
         if worker is not None:
-            background.stop_worker(worker, wait_ms=wait_ms)
+            worker.stop(wait_ms=wait_ms)        # also drops its result
 
     def _place(self) -> None:
         window = self._window
@@ -403,9 +389,18 @@ class CommandPalette(QWidget):
         if len(query) < MIN_TEXT_QUERY:
             return
         self.stop_search()
-        self._worker = _SearchWorker(self._window.project.root, query)
-        self._worker.found.connect(self._on_found)
-        self._worker.start()
+        root = self._window.project.root
+
+        def search(cancel):
+            return slide_search.search_project(query, root, cancelled=cancel.is_set)
+
+        def done(hits, error) -> None:
+            if error is not None:
+                log.error("The text search for %r failed", query, exc_info=error)
+                return
+            self._on_found(query, hits)
+
+        self._worker = background.run_in_background(search, done, parent=self, logger=log)
 
     def _on_found(self, query: str, hits: list) -> None:
         if self.isVisible() and query == self._query():
