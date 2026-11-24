@@ -252,3 +252,22 @@ def test_a_theme_from_a_file_has_no_switch(tab):
     themes.install_file(ASSET)
     tab.refresh()
     assert tab.theme_rows["sample-theme"].auto_check is None
+
+
+def test_help_check_for_updates_offers_a_theme_update_even_when_updates_are_off(window, github, tmp_path, monkeypatch):
+    github.release("1.0.0", ASSET.read_bytes())
+    theme_sources.install(theme_sources.newest_eligible(GH)[0])
+    github.release("1.1.0", build(tmp_path, "1.1.0"))
+    updater.set_update_mode("off")
+    offered = choose(monkeypatch, "later")
+    maintenance.on_theme_updates_done(window, theme_sources.check_updates(), manual=True)
+    assert len(offered) == 1 and themes.installed()[0].manifest.version == "1.0.0"
+
+
+def test_help_check_for_updates_says_when_the_themes_are_up_to_date(window, github, monkeypatch):
+    github.release("1.0.0", ASSET.read_bytes())
+    theme_sources.install(theme_sources.newest_eligible(GH)[0])
+    updater.set_update_mode("ask")
+    offered = choose(monkeypatch, "install")
+    maintenance.on_theme_updates_done(window, theme_sources.check_updates(), manual=True)
+    assert offered == [] and any("up to date" in str(shown) for shown in window.toast.shown)

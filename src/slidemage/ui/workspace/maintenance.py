@@ -246,7 +246,34 @@ def on_open_version_history(window) -> None:
     AboutSheet(window).exec()
 
 
+def check_extension_updates(window) -> None:
+    """Help → Check for updates also looks for updates of the installed themes, citation formats and plugins: now, not once a day, and
+    whatever the update mode (a click asks). What is found is offered as at the start of the app; when there is nothing,
+    a notice says so. Only what is installed from GitHub (themes, citation formats) or through SlideMage (plugins) is looked at."""
+    mode = updater.get_update_mode()
+    if theme_sources.github_themes():
+        def themes_done(result, error: Exception | None) -> None:
+            on_theme_updates_done(window, error if error is not None else result, manual=True)
+
+        run_in_background(theme_sources.check_updates, themes_done)
+    if citation_sources.github_citations():
+        def citations_done(result, error: Exception | None) -> None:
+            on_citation_updates_done(window, error if error is not None else result, manual=True)
+
+        run_in_background(citation_sources.check_updates, citations_done)
+    if plugin_updates.installed_plugins(plugin_session.loaded()):
+        # Off: a click may look and offer, but nothing is installed by itself.
+        work_mode = updater.UPDATE_MODE_ASK if mode == updater.UPDATE_MODE_OFF else mode
+
+        def plugins_done(result, error: Exception | None) -> None:
+            on_plugin_updates_done(window, error if error is not None else result, manual=True)
+
+        run_in_background(partial(plugin_update_work, work_mode), plugins_done)
+
+
 def on_check_for_updates(window) -> None:
+    check_extension_updates(window)
+
     def done(releases, error) -> None:
         if error is not None:
             QMessageBox.warning(window, "Check for updates", str(error))
@@ -857,13 +884,16 @@ def plugin_update_work(mode: str) -> PluginUpdates | Exception:
     return PluginUpdates(names, offered, installed, failed)
 
 
-def on_plugin_updates_done(window, result) -> None:
+def on_plugin_updates_done(window, result, manual: bool = False) -> None:
     """A failed check is only logged and tried again at the next start. Updates installed automatically are said in a
     notice; each other update is offered in a dialog that stays until answered (Install now / Not now / Skip this
     version), and is kept in `window.plugin_updates_pending` for the assistant's note until it is installed or
-    skipped. The check runs at most once a day, so a "Not now" is asked again the next day."""
+    skipped. The check runs at most once a day, so a "Not now" is asked again the next day. `manual`: Help → Check
+    for updates asked, so an app update mode of off does not hide what is found, and "nothing new" is said."""
     if isinstance(result, Exception):
         window.log(f"Plugin update check failed: {result}")
+        if manual:
+            window.toast.show_message(f"The plugin update check failed: {result}", error=True, timeout_ms=8000)
         return
     plugin_updates.mark_checked()
     for line in result.failed:
@@ -872,7 +902,9 @@ def on_plugin_updates_done(window, result) -> None:
         window.log("Plugin updates installed: " + ", ".join(result.installed))
         window.toast.show_message("Plugin updates installed: " + ", ".join(result.installed)
                                   + ". They take effect after a restart.", timeout_ms=10000)
-    if updater.get_update_mode() == updater.UPDATE_MODE_OFF:
+    if manual and not (result.updates or result.installed or result.failed):
+        window.toast.show_message("Your plugins are up to date.", timeout_ms=6000)
+    if updater.get_update_mode() == updater.UPDATE_MODE_OFF and not manual:
         return
     pending = getattr(window, "plugin_updates_pending", None)
     if pending is None:
@@ -950,21 +982,29 @@ def theme_update_check(window) -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
-def on_theme_updates_done(window, result) -> None:
+def on_theme_updates_done(window, result, manual: bool = False) -> None:
     """A failed check is only logged (Settings → Extensions says why); a newer release is offered, or installed
-    when the theme's own "Update automatically" is on (2026-11-16), whatever the app's update mode."""
+    when the theme's own "Update automatically" is on (2026-11-16), whatever the app's update mode. `manual`: Help →
+    Check for updates asked, so an update mode of off does not hide what is found (it is offered, never installed by
+    itself), and "nothing new" is said."""
+    off = updater.get_update_mode() == updater.UPDATE_MODE_OFF
     if isinstance(result, Exception):
         window.log(f"Theme update check failed: {result}")
+        if manual:
+            window.toast.show_message(f"The theme update check failed: {result}", error=True, timeout_ms=8000)
         return
     offers, errors = result
     for key, error in errors.items():
         window.log(f"Theme update check failed for {key}: {error}")
-    if updater.get_update_mode() == updater.UPDATE_MODE_OFF:
+    if manual and not offers:
+        window.toast.show_message("Your themes are up to date." if not errors else
+                                  "A theme update check failed; the log says why.", timeout_ms=6000)
+    if off and not manual:
         for offer in offers:
             offer.fetched.discard()
         return
     for offer in offers:
-        if _auto(theme_sources, offer.key):
+        if _auto(theme_sources, offer.key) and not off:
             install_theme_update(window, offer)
         else:
             offer_theme_update(window, offer)
@@ -1038,21 +1078,29 @@ def citation_update_check(window) -> None:
     threading.Thread(target=work, daemon=True).start()
 
 
-def on_citation_updates_done(window, result) -> None:
+def on_citation_updates_done(window, result, manual: bool = False) -> None:
     """A failed check is only logged (Settings → Extensions says why); a newer release is offered, or installed
-    when the format's own "Update automatically" is on (2026-11-16), whatever the app's update mode."""
+    when the format's own "Update automatically" is on (2026-11-16), whatever the app's update mode. `manual`: Help →
+    Check for updates asked, so an update mode of off does not hide what is found (it is offered, never installed by
+    itself), and "nothing new" is said."""
+    off = updater.get_update_mode() == updater.UPDATE_MODE_OFF
     if isinstance(result, Exception):
         window.log(f"Citation format update check failed: {result}")
+        if manual:
+            window.toast.show_message(f"The citation format update check failed: {result}", error=True, timeout_ms=8000)
         return
     offers, errors = result
     for key, error in errors.items():
         window.log(f"Citation format update check failed for {key}: {error}")
-    if updater.get_update_mode() == updater.UPDATE_MODE_OFF:
+    if manual and not offers:
+        window.toast.show_message("Your citation formats are up to date." if not errors else
+                                  "A citation format update check failed; the log says why.", timeout_ms=6000)
+    if off and not manual:
         for offer in offers:
             offer.fetched.discard()
         return
     for offer in offers:
-        if _auto(citation_sources, offer.key):
+        if _auto(citation_sources, offer.key) and not off:
             install_citation_update(window, offer)
         else:
             offer_citation_update(window, offer)
