@@ -1,6 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
 """fileio.py: complete-or-nothing writes and tolerant JSON reads."""
+import errno
 import hashlib
 import os
 import pytest
@@ -144,6 +145,19 @@ def test_write_text_exact_writes_through_a_symlink(tmp_path):
         pytest.skip("no symlinks here")
     write_text_exact(link, "b")
     assert link.is_symlink() and target.read_bytes() == b"b"
+
+
+def test_exclusive_create_without_hard_links_still_never_overwrites(tmp_path, monkeypatch):
+    def no_links(staged, target):
+        raise OSError(errno.ENOTSUP, "hard links are not supported")
+
+    monkeypatch.setattr(os, "link", no_links)
+    target = tmp_path / "new.tex"
+    atomic_write(target, "text\n", exclusive=True)
+    assert target.read_bytes() == b"text\n" and [p.name for p in tmp_path.iterdir()] == ["new.tex"]
+    with pytest.raises(FileExistsError):
+        atomic_write(target, "other", exclusive=True)
+    assert target.read_bytes() == b"text\n"
 
 
 def test_missing_expected_file_is_stale(tmp_path):

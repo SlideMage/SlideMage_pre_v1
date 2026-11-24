@@ -5,6 +5,7 @@ keeps is written complete beside its target and renamed into place, so a crash o
 sees half a file."""
 
 import copy
+import errno
 import hashlib
 import json
 import logging
@@ -108,25 +109,48 @@ def swap_into_place(staging: Path, final: Path, old_dir: Path) -> None:
         raise
 
 
+# os.link failing for these reasons means the volume has no hard links (FAT, exFAT, some network shares).
+_NO_HARD_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EMLINK}
+_NO_HARD_LINKS_WINERROR = {1, 50}      # ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+
+
+def _create_exclusive(path: Path, payload: bytes) -> None:
+    """Create `path` with `payload`; an existing file raises FileExistsError and is never touched."""
+    with open(path, "xb") as handle:
+        try:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+
 def atomic_write(path: Path, data: str | bytes, *, expected_text: str | None = None, mode: int | None = None,
                  exclusive: bool = False) -> None:
     """Write `data` (text is encoded as UTF-8; its line endings are kept as given, nothing is converted) to a
     temporary file beside `path`, flush it to disk, then replace `path` with it. Missing folders are created. An expected_text mismatch
     immediately before replacement raises StaleFileError and leaves the current file untouched. `mode` sets the
     new file's permission bits (default: the private ones of a temporary file). With exclusive=True,
-    publish with a hard link that requires an absent target."""
+    publish with a hard link that requires an absent target (an exclusive create where hard links are unsupported)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = data.encode("utf-8") if isinstance(data, str) else data
     fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(temporary_name)
     try:
         with os.fdopen(fd, "wb") as handle:
-            handle.write(data.encode("utf-8") if isinstance(data, str) else data)
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
         if mode is not None:
             os.chmod(temporary, mode)
         if exclusive:
-            os.link(temporary, path)
+            try:
+                os.link(temporary, path)
+            except OSError as error:
+                if error.errno not in _NO_HARD_LINKS and getattr(error, "winerror", 0) not in _NO_HARD_LINKS_WINERROR:
+                    raise
+                _create_exclusive(path, payload)
         else:
             replace_with_retry(temporary, path, attempts=8, expected_text=expected_text)
     finally:
