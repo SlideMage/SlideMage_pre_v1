@@ -82,6 +82,7 @@ def test_forgotten_stores_are_removed_only_after_thirty_days(tmp_path):
     store = RenderStore(ctx)
     current = store.root
     store.close()
+    stores = current.parent.parent
     assert (current / "project.txt").read_text(encoding="utf-8") == str(ctx.root.resolve())
     (current / "project.txt").unlink()     # even an unmarked old store of the open project stays
     old = time.time() - 31 * 86400
@@ -90,15 +91,15 @@ def test_forgotten_stores_are_removed_only_after_thirty_days(tmp_path):
                               ("missing-recent", time.time(), tmp_path / "missing"),
                               ("unmarked-old", old, None),
                               ("existing-old", old, tmp_path)):
-        sibling = current.parent / name
-        sibling.mkdir()
-        index = sibling / "index.sqlite"
+        sibling = stores / name
+        (sibling / "render-store").mkdir(parents=True)
+        index = sibling / "render-store" / "index.sqlite"
         index.touch()
         os.utime(index, (age, age))
         if folder is not None:
-            (sibling / "project.txt").write_text(str(folder), encoding="utf-8")
+            (sibling / "render-store" / "project.txt").write_text(str(folder), encoding="utf-8")
     housekeeping.prune_render_stores(ctx)
-    assert {p.name for p in current.parent.iterdir()} == {current.name, "missing-recent", "existing-old"}
+    assert {p.name for p in stores.iterdir()} == {current.parent.name, "missing-recent", "existing-old"}
 
 
 # -- the window's actions --------------------------------------------------------------------------

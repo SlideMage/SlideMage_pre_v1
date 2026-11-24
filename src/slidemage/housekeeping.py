@@ -77,21 +77,26 @@ def remove_temp_files(ctx: ProjectContext, found: TempFiles,
 
 
 def prune_render_stores(ctx: ProjectContext) -> None:
-    """Remove stores unused for 30 days whose project folder no longer exists; keep the open project's store."""
-    stores = project.cache_dir() / "render-store"
-    current = stores / project.project_id(ctx.root)
+    """Remove the caches of projects unused for 30 days whose project folder no longer exists; keep the open
+    project's. A project's whole cache root goes (one rmtree); render stores that earlier versions left in
+    `render-store/<id>/` are judged the same way."""
+    current = project.project_cache_dir(ctx.root)
     before = time.time() - 30 * 86400
-    for store in stores.glob("*"):
-        if store == current or not store.is_dir() or store.is_symlink():
+    candidates = [(folder, folder / project.RENDER_STORE) for folder in (project.cache_dir() / "projects").glob("*")]
+    candidates += [(store, store) for store in (project.cache_dir() / "render-store").glob("*")]
+    for folder, store in candidates:
+        if folder == current or folder == project.legacy_cache_roots(ctx.root)[2]:
+            continue
+        if not folder.is_dir() or folder.is_symlink():
             continue
         try:
             if (store / "index.sqlite").stat().st_mtime >= before:
                 continue
             marker = store / "project.txt"
             if marker.exists():
-                folder = marker.read_text(encoding="utf-8")
-                if folder and Path(folder).is_dir():
+                project_folder = marker.read_text(encoding="utf-8")
+                if project_folder and Path(project_folder).is_dir():
                     continue
         except (OSError, UnicodeError):
             continue
-        shutil.rmtree(store, ignore_errors=True)
+        shutil.rmtree(folder, ignore_errors=True)
