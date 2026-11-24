@@ -738,13 +738,13 @@ def test_the_pane_shows_the_choosers_current_and_previous_page(window, monkeypat
     monkeypatch.setattr(render_lookup, 'select', choose)
     preview.show_slide(target, None, "One", "")
     deadline = time.monotonic() + 10
-    while (preview._adhoc is None or preview._busy
-           or preview._current_steps(target)[0] not in preview._step_pages
+    while (preview.model.adhoc.value is None or preview._busy
+           or preview._current_steps(target)[0] not in preview.model.steps.pages
            or preview._steps.pending(preview._current_steps(target)[0])) and time.monotonic() < deadline:
         QApplication.processEvents()
         time.sleep(.01)
-    assert preview._adhoc is not None and preview._record is None
-    temporary = preview._adhoc[1].toImage()
+    assert preview.model.adhoc.value is not None and preview._record is None
+    temporary = preview.model.adhoc.value[1].toImage()
     source = target.source_path.read_text(encoding='utf-8')
     try:
         for state, count in (('current', 2), ('previous', 2), ('current', 3)):
@@ -753,7 +753,7 @@ def test_the_pane_shows_the_choosers_current_and_previous_page(window, monkeypat
             else:
                 tex.pages = count
                 assert render_unit(renderer, unit)
-            preview._stored_asked = None
+            preview.model.lookups.asked = None
             preview._refresh()
             expected_state, record = select(dict(resolver=renderer.resolver, unit=unit), strict=True)
             assert expected_state == state and record['unit'] == unit.label

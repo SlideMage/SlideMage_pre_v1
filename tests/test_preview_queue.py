@@ -55,8 +55,8 @@ def pane(qapp, tmp_path, monkeypatch):
     # trigger cyclic collection of this fixture's widgets and pixmaps.
     from PySide6.QtCore import QCoreApplication, QEvent
     view._dispose()
-    view._pixmaps.clear()
-    view._adhoc = None
+    view.model.pixmaps.clear()
+    view.model.adhoc.value = None
     view._page.pixmap = None
     from shiboken6 import isValid
     if isValid(view):
@@ -460,13 +460,13 @@ def test_session_pixmaps_are_bounded_and_keep_the_most_recent(pane, tmp_path):
     view, target, _ = pane
     pixmap = QPixmap(1, 1)
     for i in range(13):
-        view._pixmaps.put((("old", i), "instructor", "EN"), pixmap, 0, None, "")
+        view.model.pixmaps.put((("old", i), "instructor", "EN"), pixmap, 0, None, "")
     pdf = pdf_at(tmp_path / "recent.pdf")
     view._start(lambda: pdf, view._job(target))
     view._run(*view.launched[0])
-    assert len(view._pixmaps) == 12
-    assert (target.key, "instructor", "EN") in view._pixmaps
-    assert (("old", 0), "instructor", "EN") not in view._pixmaps
+    assert len(view.model.pixmaps) == 12
+    assert (target.key, "instructor", "EN") in view.model.pixmaps
+    assert (("old", 0), "instructor", "EN") not in view.model.pixmaps
 
 
 def test_actual_parent_destruction_closes_lifetime_and_discards_worker_result(
@@ -615,7 +615,7 @@ def test_composite_preview_does_not_publish_an_obsolete_image(pane, tmp_path, mo
         else:
             path.unlink()
     view.finish_render(request)
-    assert view._adhoc is None and not view._pixmaps
+    assert view.model.adhoc.value is None and not view.model.pixmaps
 
 
 @pytest.mark.parametrize('debounce', [False, True])
@@ -750,13 +750,13 @@ def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_p
         path.write_text('new saved revision')
     elif change == 'buffer':
         view.buffer[0] = 'new unsaved revision'
-        view._adhoc = (key, old_pixmap, 'Rendered from the editor buffer, not the saved file')
-        view._adhoc_text = view.buffer[0]
+        view.model.adhoc.value = (key, old_pixmap, 'Rendered from the editor buffer, not the saved file')
+        view.model.adhoc.text = view.buffer[0]
     elif change == 'generation':
         view._invalidate()
         # A newer pane render owns the page, even with unchanged source.
-        view._adhoc = (key, old_pixmap, 'Newer render')
-        view._adhoc_text = view.buffer[0]
+        view.model.adhoc.value = (key, old_pixmap, 'Newer render')
+        view.model.adhoc.text = view.buffer[0]
     release.set()
     for _ in range(500):
         qapp.processEvents()
@@ -775,7 +775,7 @@ def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_p
     elif change != 'other-view':
         assert view._page.pixmap is None or view._page.pixmap.toImage() == old_image
     if change == 'buffer':
-        assert view._adhoc_text == 'new unsaved revision'
+        assert view.model.adhoc.text == 'new unsaved revision'
     workspace.close()
 
 
@@ -903,7 +903,7 @@ def test_palette_force_render_resolves_current_focus_when_preview_is_hidden(pane
 # -- the display cache: a return visit shows its page at once, while validation runs ----------------------
 
 
-def test_display_cache_holds_display_size_pages_within_its_byte_budget():
+def test_display_cache_holds_display_size_pages_within_its_byte_budget(qapp):
     from PySide6.QtGui import QPixmap
     cache = preview_view.DisplayCache()
     big = cache.put(("a",), QPixmap(2560, 1440), 0, None, "")
@@ -922,9 +922,9 @@ def test_display_cache_holds_display_size_pages_within_its_byte_budget():
 def test_pane_cache_is_cleared_with_the_pane(pane):
     from PySide6.QtGui import QPixmap
     view, target, _ = pane
-    view._pixmaps.put((target.key, "instructor", "EN"), QPixmap(8, 8), 0, None, "")
+    view.model.pixmaps.put((target.key, "instructor", "EN"), QPixmap(8, 8), 0, None, "")
     view._dispose()
-    assert len(view._pixmaps) == 0
+    assert len(view.model.pixmaps) == 0
 
 
 def test_page_view_paints_from_a_scaled_copy_kept_until_the_size_changes(qapp):
@@ -993,7 +993,7 @@ def test_the_poll_recheck_of_an_unchanged_slide_keeps_its_page_and_note(pane, qa
     def settled():
         view._image(target)
         deadline = time.monotonic() + 10
-        while 'page' in view._lookups and time.monotonic() < deadline:
+        while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
             qapp.processEvents()
         return view._image(target)[2]
 
@@ -1009,12 +1009,12 @@ def test_typing_keeps_the_last_page_marked_as_older(pane, qapp):
 
     view, target, path = pane
     page = QPixmap(8, 8)
-    view._pixmaps.put((target.key, view.state.view, view.language), page, preview_view._mtime(path),
+    view.model.pixmaps.put((target.key, view.state.view, view.language), page, preview_view._mtime(path),
                       preview_view.text_sha256('BODY'), 'digest')
     view.buffer[0] = 'BODY typed'
     view._image(target)
     deadline = time.monotonic() + 10
-    while 'page' in view._lookups and time.monotonic() < deadline:
+    while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
         qapp.processEvents()
     shown, current, note = view._image(target)
     assert shown.cacheKey() == page.cacheKey() and not current and note == preview_view.SOURCE_CHANGED
@@ -1029,16 +1029,16 @@ def test_the_poll_recheck_keeps_the_step_list_until_the_store_answers(pane, qapp
     key = view._current_steps(target)[0]
     pages = [b'step 1', b'step 2', b'step 3']
     view._steps_found(key, (pages, 2, None))                              # read from the store
-    view._step_choice[target.source_path] = 2
-    view._step_pixmap = shown = (key, 2, QPixmap(8, 8))
+    view.model.steps.choice[target.source_path] = 2
+    view.model.steps.pixmap = shown = (key, 2, QPixmap(8, 8))
     view.show()
     view._poll_selection()
-    assert view._step_pages[key] is pages and key in view._step_recheck    # still shown while the store is asked
+    assert view.model.steps.pages[key] is pages and key in view.model.steps.recheck    # still shown while the store is asked
     view._steps_found(key, (list(pages), 2, None))
-    assert view._step_pixmap is shown and not view._step_recheck          # same pages: nothing redrawn
+    assert view.model.steps.pixmap is shown and not view.model.steps.recheck          # same pages: nothing redrawn
     view._poll_selection()
     view._steps_found(key, None)
-    assert key not in view._step_pages                                    # no longer stored: counted again
+    assert key not in view.model.steps.pages                                    # no longer stored: counted again
 
 
 def test_steps_rendered_here_survive_the_poll_when_the_store_has_none(pane, qapp, monkeypatch):
@@ -1049,14 +1049,14 @@ def test_steps_rendered_here_survive_the_poll_when_the_store_has_none(pane, qapp
     view.show()
     view._poll_selection()
     view._steps_found(key, None)
-    assert view._step_pages[key] == [b'step 1', b'step 2']
+    assert view.model.steps.pages[key] == [b'step 1', b'step 2']
     asked = []
     monkeypatch.setattr(view, '_request_steps', lambda *a: asked.append(a[1]))
     monkeypatch.setattr(view, 'neighbours', lambda: [(target, None)])
     view._poll_selection()
     view._probe_steps()
     assert asked == []
-    del view._step_pages[key]
+    del view.model.steps.pages[key]
     view._probe_steps()
     assert asked == [key, key]                                            # the slide and its neighbour (itself here)
 

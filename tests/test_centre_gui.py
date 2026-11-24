@@ -136,7 +136,7 @@ def wait_idle(centre):
     while time.monotonic() < deadline:
         pause(10)
         recorded = recorded or recording()
-        if preview._busy or bool(preview._lookups) or recording():
+        if preview._busy or bool(preview.model.lookups.slots) or recording():
             idle_since = None
         else:
             idle_since = idle_since or time.monotonic()
