@@ -211,8 +211,8 @@ def test_a_damaged_review_file_stops_the_rename_before_anything_changes(ctx):
 
 def test_update_both_writes_the_store_once(ctx, monkeypatch):
     writes = []
-    original = alt_images.write_json
-    monkeypatch.setattr(alt_images, "write_json", lambda *a, **k: (writes.append(a[0]), original(*a, **k))[1])
+    original = fileio.JsonStore.write
+    monkeypatch.setattr(fileio.JsonStore, "write", lambda self, *a, **k: (writes.append(self.path), original(self, *a, **k))[1])
     alt_images.update_both(ctx, lambda entries: entries[IMAGE].used_on.update({"x": SlideUse()}) or True,
                            lambda notes: notes.update({"x": SlideNotes(summary="s")}) or True)
     assert len(writes) == 1

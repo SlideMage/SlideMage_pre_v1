@@ -28,7 +28,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .project import ProjectContext
-from .fileio import read_json, read_json_strict, write_json
+from .fileio import JsonStore
 
 KIND_IMAGE_DRAFT = "image_draft"
 
@@ -40,7 +40,7 @@ def _store_path(ctx: ProjectContext) -> Path:
 def _load_raw(ctx: ProjectContext) -> dict[str, str]:
     """The stored prompts; a file that cannot be read or is not the documented shape counts as empty,
     and entries that are not text are dropped."""
-    data = read_json(_store_path(ctx))
+    data = JsonStore(_store_path(ctx)).read()
     return {kind: prompt for kind, prompt in data.items() if isinstance(prompt, str)}
 
 
@@ -57,10 +57,11 @@ def set_custom_prompt(ctx: ProjectContext, kind: str, prompt: str, default: str 
     hardcoded one): saving the stock text verbatim is the same as never
     having customized it, and a stored copy would silently diverge once the
     default is revised in a code update."""
-    raw = read_json_strict(_store_path(ctx))     # written back: a damaged file must not read as empty
     prompt = prompt.strip()
-    if prompt and prompt != default.strip():
-        raw[kind] = prompt
-    else:
-        raw.pop(kind, None)
-    write_json(_store_path(ctx), raw)
+
+    def change(raw: dict) -> None:       # a damaged file is refused, not read as empty (update is strict)
+        if prompt and prompt != default.strip():
+            raw[kind] = prompt
+        else:
+            raw.pop(kind, None)
+    JsonStore(_store_path(ctx)).update(change)

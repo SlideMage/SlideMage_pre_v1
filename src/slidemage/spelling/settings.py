@@ -12,7 +12,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from .. import project
-from ..fileio import read_json, write_json
+from ..fileio import JsonStore
 from .catalogue import DEFAULT_VARIANTS, VARIANTS
 
 DEFAULT_GERMAN_VARIANT = DEFAULT_VARIANTS["de"]
@@ -29,7 +29,7 @@ def variant(language: str) -> str:
     language = language.lower()
     if language not in VARIANTS:
         return ""
-    stored = read_json(store_path())
+    stored = JsonStore(store_path()).read()
     value = stored.get(f"{language}_variant", stored.get(_OLD_KEYS.get(language, "")))
     return value if value in VARIANTS[language] else DEFAULT_VARIANTS[language]
 
@@ -38,9 +38,10 @@ def set_variant(language: str, value: str) -> None:
     language = language.lower()
     if value not in VARIANTS.get(language, {}):
         raise ValueError(f"{language} variant must be one of {', '.join(VARIANTS.get(language, {}))}, not {value!r}")
-    stored = read_json(store_path())
-    stored.pop(_OLD_KEYS.get(language, ""), None)
-    write_json(store_path(), {**stored, f"{language}_variant": value})
+    def change(stored: dict) -> None:
+        stored.pop(_OLD_KEYS.get(language, ""), None)
+        stored[f"{language}_variant"] = value
+    JsonStore(store_path()).update(change, strict=False)
 
 
 def german_variant() -> str:

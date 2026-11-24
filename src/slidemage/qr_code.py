@@ -35,7 +35,7 @@ import segno
 from segno import helpers
 
 from . import alt_images, slide_import
-from .fileio import read_json, read_json_strict, write_json
+from .fileio import JsonStore
 from .project import ProjectContext
 
 KIND_URL = "url"
@@ -475,7 +475,7 @@ def _store_path(ctx: ProjectContext) -> Path:
 
 def load_spec(ctx: ProjectContext, image: str) -> tuple[QRSpec, dict] | None:
     """The spec a project file was made from and its other settings (caption mode/text, height)."""
-    entry = read_json(_store_path(ctx)).get(image)
+    entry = JsonStore(_store_path(ctx)).read().get(image)
     if not isinstance(entry, dict) or entry.get("kind") not in KINDS:
         return None
     spec = QRSpec(entry["kind"], {k: str(v) for k, v in (entry.get("fields") or {}).items()},
@@ -484,11 +484,10 @@ def load_spec(ctx: ProjectContext, image: str) -> tuple[QRSpec, dict] | None:
 
 
 def _record(ctx: ProjectContext, image: str, spec: QRSpec, caption_mode: str, caption: str) -> None:
-    store = read_json_strict(_store_path(ctx))
-    store[image] = {"kind": spec.kind, "fields": {k: v for k, v in spec.fields.items() if str(v).strip()},
-                    "error": spec.error, "border": spec.border, "caption_mode": caption_mode,
-                    **({"caption": caption} if caption_mode == CAPTION_CUSTOM else {})}
-    write_json(_store_path(ctx), store)
+    entry = {"kind": spec.kind, "fields": {k: v for k, v in spec.fields.items() if str(v).strip()},
+             "error": spec.error, "border": spec.border, "caption_mode": caption_mode,
+             **({"caption": caption} if caption_mode == CAPTION_CUSTOM else {})}
+    JsonStore(_store_path(ctx)).update(lambda store: store.update({image: entry}))
 
     def describe(entries: dict[str, alt_images.ImageEntry]) -> bool:
         entry = entries.setdefault(image, alt_images.ImageEntry(image=image))
@@ -526,7 +525,7 @@ def create(ctx: ProjectContext, spec: QRSpec, *, height: float = DEFAULT_HEIGHT,
             raise ValueError(f"{replace} is not a .{fmt} file in media/.")
     else:
         path = free_path(ctx.media_dir, name or suggest_name(spec, caption if caption_mode == CAPTION_CUSTOM else ""), fmt)
-    read_json_strict(_store_path(ctx))     # a damaged store is refused before the code is written (_record)
+    JsonStore(_store_path(ctx)).read_strict()     # a damaged store is refused before the code is written (_record)
     save(code, path, fmt, spec.border)
     image = path.relative_to(ctx.root).as_posix()
     _record(ctx, image, spec, caption_mode, caption)

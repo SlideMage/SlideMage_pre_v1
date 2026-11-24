@@ -25,7 +25,7 @@ def test_ai_settings_go_to_the_machine_and_the_rest_stays_in_the_project(tmp_pat
     app_settings.set(ctx, app_settings.OLLAMA_HOST_SETTING_KEY, "http://gpu-box:11434")
     app_settings.set(ctx, "last_deck", "course")
     assert set(_project_file(ctx)) == {"last_deck"}
-    machine = read_json(app_settings.MACHINE_STORE_PATH)
+    machine = read_json(app_settings.machine_store_path())
     assert machine["ai_models"] == {"ollama": {"chat": "qwen3:8b"}} and machine["ollama_host"] == "http://gpu-box:11434"
     assert app_settings.get(ctx, "last_deck") == "course"
     assert ai_profile.model_choice(ctx, ai_profile.OLLAMA, ai_profile.CHAT) == "qwen3:8b"
@@ -54,5 +54,5 @@ def test_a_project_folder_that_refuses_new_files_does_not_stop_a_setting_change(
     app_settings.set(ctx, "last_deck", "course")                       # no exception
     # This machine's file is still written.
     app_settings.set(ctx, app_settings.OLLAMA_HOST_SETTING_KEY, "http://gpu-box:11434")
-    assert read_json(app_settings.MACHINE_STORE_PATH)["ollama_host"] == "http://gpu-box:11434"
+    assert read_json(app_settings.machine_store_path())["ollama_host"] == "http://gpu-box:11434"
     assert "couldn't save settings" in caplog.text

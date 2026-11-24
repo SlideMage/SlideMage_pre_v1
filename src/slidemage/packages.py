@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Protocol
 
+from . import fileio
 from .plugins import installer
 from .version import VERSION_NUMBER
 
@@ -208,7 +209,7 @@ def install_file(kind: PackageKind, archive: Path, *, expected_sha256: str | Non
         final = base / manifest.id
         try:
             old_dir = base / ".old" / f"{manifest.id}-{uuid.uuid4().hex[:8]}"
-            installer.swap_into_place(staging, final, old_dir)
+            fileio.swap_into_place(staging, final, old_dir)
         except OSError as e:
             raise kind.error(f"The {kind.name} could not be put in place (is a compile using it?): {e}") from None
         return manifest
@@ -225,7 +226,7 @@ def remove(kind: PackageKind, key: str) -> None:
     old = kind.folder() / ".old" / f"{key}-{uuid.uuid4().hex[:8]}"
     try:
         old.parent.mkdir(parents=True, exist_ok=True)
-        os.replace(folder, old)
+        fileio.replace_with_retry(folder, old)
     except OSError as e:
         raise kind.error(f"The {kind.name} could not be removed (is a compile using it?): {e}") from None
     cleanup(kind)

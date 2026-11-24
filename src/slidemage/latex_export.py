@@ -21,17 +21,16 @@ Free of Qt.
 """
 from __future__ import annotations
 
-import os
 import re
 import shutil
 import tempfile
-import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
 from . import citations, themes, unused_content
 from .deck_scan import Deck
+from .fileio import replace_with_retry
 from .progress import Progress
 from .project import ProjectContext, is_snapshot
 from .slide_templates import framework_dirs
@@ -229,19 +228,6 @@ def _copy(source: Path, dest: Path, root_paths: bool) -> None:
         shutil.copy2(source, dest)
 
 
-def _rename(source: Path, target: Path, tries: int = 50) -> None:
-    """os.replace, tried again for a few seconds while Windows denies it: a virus scanner or the search indexer
-    briefly holds files that were just written."""
-    for attempt in range(tries):
-        try:
-            os.replace(source, target)
-            return
-        except PermissionError:
-            if attempt == tries - 1:
-                raise
-            time.sleep(0.1)
-
-
 def export_deck(ctx: ProjectContext, deck: Deck, dest_dir: Path,
                 log: Optional[Callable[[str], None]] = None,
                 on_progress: Optional[Callable[[Progress], None]] = None) -> ExportResult:
@@ -265,12 +251,12 @@ def export_deck(ctx: ProjectContext, deck: Deck, dest_dir: Path,
         # The old folder goes aside and is deleted only once the new one is in place, so a failure keeps it.
         old = Path(tempfile.mkdtemp(prefix=f".{target.name}-old-", dir=dest_dir)) / "old" if target.exists() else None
         if old is not None:
-            _rename(target, old)
+            replace_with_retry(target, old)
         try:
-            _rename(scratch, target)
+            replace_with_retry(scratch, target)
         except BaseException:
             if old is not None:
-                _rename(old, target)
+                replace_with_retry(old, target)
             raise
     except BaseException:
         shutil.rmtree(scratch, ignore_errors=True)

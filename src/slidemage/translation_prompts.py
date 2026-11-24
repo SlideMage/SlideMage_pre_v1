@@ -42,7 +42,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import languages
-from .fileio import read_json, write_json
+from .fileio import JsonStore
 from .project import ProjectContext
 
 
@@ -97,7 +97,7 @@ def _store_path(ctx: ProjectContext) -> Path:
 
 
 def _load_raw(ctx: ProjectContext) -> dict:
-    return read_json(_store_path(ctx))
+    return JsonStore(_store_path(ctx)).read()
 
 
 def _config_from_dict(cfg: dict) -> PromptConfig:
@@ -132,7 +132,7 @@ def _save(ctx: ProjectContext, default: Optional[PromptConfig], prompts: ModelPr
         for model, by_source in prompts.items()
         if by_source
     }
-    write_json(_store_path(ctx), raw)
+    JsonStore(_store_path(ctx)).write(raw)
 
 
 def get_prompt(ctx: ProjectContext, model: str, source_lang: str, target_lang: str) -> Optional[PromptConfig]:

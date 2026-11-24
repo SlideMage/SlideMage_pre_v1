@@ -202,7 +202,7 @@ def _isolated_layout_settings(monkeypatch, tmp_path_factory):
     from slidemage.ui import layout_settings
 
     store = tmp_path_factory.mktemp("layout") / "layout.json"
-    monkeypatch.setattr(layout_settings, "STORE_PATH", store)
+    monkeypatch.setattr(layout_settings, "store_path", lambda: store)
     # The spell check is off in tests: on, every slide opened in the Source view would download a dictionary
     # (tests/test_spell_check_gui.py switches it on, with a checker that needs none). The key is
     # spell_check.SPELL_CHECK_KEY, written out so that this does not load Qt for every test.
@@ -215,7 +215,8 @@ def _isolated_machine_ai_settings(monkeypatch, tmp_path_factory):
     user's own."""
     from slidemage import app_settings
 
-    monkeypatch.setattr(app_settings, "MACHINE_STORE_PATH", tmp_path_factory.mktemp("machine") / "ai_settings.json")
+    store = tmp_path_factory.mktemp("machine") / "ai_settings.json"
+    monkeypatch.setattr(app_settings, "machine_store_path", lambda: store)
 
 
 def command_context(deck=None, *, compiling=False, selected=(), decks=()):
