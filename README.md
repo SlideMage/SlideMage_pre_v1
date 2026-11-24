@@ -258,6 +258,25 @@ copy, add a GitHub token with read access to it (Settings → General → Update
 `$SLIDEMAGE_GITHUB_TOKEN`). Closing SlideMage asks about Update version too, when that setting is on (see below). A source checkout is updated with `git pull`
 instead and never checks on start.
 
+**Signed releases.** Every zip a release carries has a signature file next to it, `<zip name>.sig`, made by
+`release.yml` with an Ed25519 private key that only the repository secret `SLIDEMAGE_RELEASE_SIGNING_KEY` holds. The
+signature covers the asset's name and its SHA-256 (`src/slidemage/release_signing.py`). An installation checks it
+against the public keys built into the app (`TRUSTED_PUBLIC_KEYS`), and the download against the checksum GitHub
+reports, before it installs anything; a release without a valid checksum, signature or key is refused with a pointer to
+its release page. The release job fails when the secret is missing, so no unsigned release goes out.
+
+- **Setting up (once):** `python packaging/make_signing_key.py` makes a key pair on your computer and prints the
+  steps: the private key becomes the repository secret (and goes into your password manager), the public key replaces
+  the placeholder in `TRUSTED_PUBLIC_KEYS`. Never put the private key in a file of the repository or in a chat. Until
+  the public key is in a release, no update installs.
+- **Rotating the key** (suspected leak, or a new maintainer): (1) make a new pair; (2) release a version whose
+  `TRUSTED_PUBLIC_KEYS` lists the old and the new public key, **signed with the old key** (the secret still holds it),
+  so installations in the field accept it; (3) replace the secret with the new private key; (4) the next releases are
+  signed with the new key; (5) once the installations have moved on, drop the old public key in a later release.
+  If the old key leaked, step 2 cannot be trusted for installations that have not updated yet: they must reinstall
+  from the release page.
+
+
 **Project format.** Opening a project writes
 `<project>/.slidemage/project.json` (`{"format": 1, "last_app_version":
 "vX.Y.Z"}`) -- commit it with the project. If a project was last used

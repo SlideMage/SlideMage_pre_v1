@@ -1,7 +1,7 @@
 # Design note: update downloads checked by hash, flat install with rollback (A7)
 
-Status: **design, not started** (2026-11-24). From finding A7 of `docs/Code_Review_2026-11-24-v1.0.md`. The decisions
-for the user are in section 5.
+Status: **built** (2026-11-24, branch `claude/fix-a7-signed-updates-136ba6`), see section 7. From finding A7 of
+`docs/Code_Review_2026-11-24-v1.0.md`. Decisions: section 5 (U1 refuse, U2 signed releases now).
 
 ## 1. What the code does today (checked)
 
@@ -90,3 +90,38 @@ the file. Only a signature checked against a key built into the app covers that 
 3. Fragment (`kind: fixed`). No compat entry: the change concerns downloads only.
 
 About half a session at Sonnet/high. Nothing changes in `release.yml` unless U2 (b) is chosen.
+
+## 7. What was built (2026-11-24)
+
+Decisions taken: **U1 (a)**, a release without a valid digest is refused; **U2 (b)**, signed releases now.
+
+- **Hash and length** (`updater.py`): `Release` gained `asset_name`, `asset_digest` (`sha256:<64 hex>` only, else `None`)
+  and `signature_url`. `download()` refuses before any request when the digest or the signature asset is missing, or no
+  usable key is built in. It streams into the file while hashing, then refuses a short stream (below `Content-Length` or
+  `asset.size`) and a digest mismatch, and deletes the file. The messages say "Nothing was installed" and name the
+  release page. The Presenter path (`presenter_update.install`) and the folder build use the same `download()`.
+- **Flat install** (`install_zip`): refuses duplicate file names; every replaced file goes to `<name>.old` and back
+  through `fileio.replace_with_retry`; any failure undoes all swaps (newest first, new files deleted) and the error says
+  whether the previous version is intact. After success only the executable's `.old` stays.
+- **Signatures** (`release_signing.py`, `ed25519.py`, `packaging/sign_release.py`, `packaging/make_signing_key.py`):
+  - Signed message: `"SlideMage release v1\n<asset name>\n<sha256 hex>\n"`. Signing the hash, not the file, keeps the
+    check cheap and the asset name in the message stops a signature of one asset being used for another.
+  - `<zip>.sig` holds the 64-byte Ed25519 signature as one line of base64. The secret
+    `SLIDEMAGE_RELEASE_SIGNING_KEY` is the 32-byte private key as base64.
+  - `release.yml`: "Signing key present" fails a tag run early when the secret is empty (build and Presenter jobs); a
+    "Sign" step before each attach step signs the zip, and `.zip.sig` is uploaded with it. `sign_release.py` fails
+    without the secret, and when the key's public half is not in `TRUSTED_PUBLIC_KEYS`.
+  - Verification is pure Python (`ed25519.py`, after the RFC 8032 reference code, no new dependency), tested with the
+    RFC's vectors 1 and 2 and with throwaway keys. It is not constant-time, which does not matter for verifying.
+  - `TRUSTED_PUBLIC_KEYS` is a tuple; any key may verify. The shipped entry is a placeholder, so **no update installs
+    until the maintainer puts the real public key in** (README, "Releases and updates", has the steps and the rotation
+    procedure).
+- **Not covered:** a rollback to an older, validly signed release (no version or time in the signed message); the
+  signature file and the zip come from the same GitHub release, so a stolen signing key still wins. Rotation after a
+  leak needs a reinstall for installations that have not updated yet.
+- **First release with the check:** older installations have no check and update to it as before; that release carries
+  the real public key, and every later one is verified. It needs the secret set and the key entered first (the
+  workflow and `sign_release.py` fail otherwise). The first release cannot be verified by any installation that
+  predates it.
+- Tests: `tests/test_updater.py`, `test_updater_folder.py`, `test_presenter_update.py`, `test_ed25519.py`,
+  `test_signing_scripts.py`; the shared fake release is `tests/signed_release.py`.
