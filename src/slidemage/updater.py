@@ -60,7 +60,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import diagnostics, fileio, release_signing, tls_trust
-from .project import config_dir
+from .project import MARKER, config_dir
 from .version import to_zero_x
 
 REPO = "SlideMage/SlideMage"
@@ -528,9 +528,28 @@ def _sibling(folder: Path, suffix: str) -> Path:
     return folder.with_name(folder.name + suffix)
 
 
+def projects_in(folder: Path) -> list[Path]:
+    """The SlideMage projects (folders with slide_ids.csv) in or below `folder`."""
+    found = []
+    for root, dirs, files in os.walk(folder):
+        if MARKER in files:
+            found.append(Path(root))
+            dirs.clear()
+    return sorted(found)
+
+
 def stage_folder_update(zip_path: Path, install_dir: Path, binary_name: str) -> Path:
     """Unpack the folder zip into "<install_dir>.update" and return it. The zip holds one folder (or its content
-    directly); a path that would leave the staging folder is refused. Nothing in `install_dir` is touched."""
+    directly); a path that would leave the staging folder is refused. Nothing in `install_dir` is touched.
+
+    Refused while a project lies in `install_dir` or in the "<install_dir>.old" an earlier update left: the swap
+    moves the one and deletes the other (issue #85)."""
+    held = projects_in(install_dir) + projects_in(_sibling(install_dir, OLD_SUFFIX))
+    if held:
+        listed = "\n".join(f"  {path}" for path in held)
+        raise UpdateError(f"These projects lie inside the program folder {install_dir} or the folder an earlier "
+                          f"update left next to it:\n{listed}\n\nAn update replaces those folders. Move the "
+                          "projects somewhere else, open them from there, then update again.")
     staging = _sibling(install_dir, UPDATE_SUFFIX)
     try:
         shutil.rmtree(staging, ignore_errors=True)
@@ -637,6 +656,14 @@ def start_helper(script: Path) -> subprocess.Popen:
     return subprocess.Popen(["/bin/sh", str(script)], start_new_session=True, **quiet)
 
 
-def remove_leftover_folder(install_dir: Path) -> None:
-    """Delete the "<folder>.old" a previous folder update left behind."""
-    shutil.rmtree(_sibling(install_dir, OLD_SUFFIX), ignore_errors=True)
+def remove_leftover_folder(install_dir: Path) -> list[Path]:
+    """Delete the "<folder>.old" a previous folder update left behind, unless it holds projects (an update by a
+    SlideMage without the check in stage_folder_update moved them there, issue #85): then it is kept, and the
+    projects are returned so the user can be told where they are."""
+    old = _sibling(install_dir, OLD_SUFFIX)
+    held = projects_in(old)
+    if held:
+        _log.warning("Kept %s: it holds the projects %s", old, ", ".join(map(str, held)))
+    else:
+        shutil.rmtree(old, ignore_errors=True)
+    return held
