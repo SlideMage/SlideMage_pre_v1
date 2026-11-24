@@ -104,7 +104,7 @@ def migrate(root: Path) -> dict[Path, Optional[bytes]]:
 
 CHANGE = Change(
     id=CHANGE_ID,
-    since="NEXT",
+    since="v0.18.0",
     severity=BREAKS,
     title="\\multilingualtext takes the texts per language as keys: \\multilingualtext{EN={...}, DE={...}}",
     description=(

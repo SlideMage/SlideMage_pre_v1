@@ -19,6 +19,7 @@ and reports what went wrong. A new or copied slide opens in the Source view afte
 """
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -97,6 +98,9 @@ class AddSlideSheet(ModalSheet):
         self._slides, self._groups, self._pool, self._blocks, self._icons = [], {}, set(), {}, {}
         self._picker_work = None
         self._picker_ready = False
+        self._picker_error: Optional[str] = None
+        self._icon_work = None
+        self._icon_cancel: Optional[threading.Event] = None
 
         body = Surface()
         self._layout = QVBoxLayout(body)
@@ -303,6 +307,8 @@ class AddSlideSheet(ModalSheet):
     def problem(self) -> Optional[str]:
         """Why Add cannot go ahead yet, or None."""
         source = self.current_source()
+        if source != "new" and not self._picker_ready:
+            return self._picker_error or "Loading the project's slides…"
         if source == "block":
             return None if self.picked() in self._blocks else "Pick a block from the list."
         if source == "new":
@@ -373,32 +379,59 @@ class AddSlideSheet(ModalSheet):
         renders = self.app.centre.preview._renders
 
         def load(cancel):
-            resolver = renders.renderer(ctx).resolver
             slides = slide_add.project_slides(ctx)
             groups = library_data.group_ids(ctx)
             blocks = topic_blocks.read_blocks(ctx)
             pool = library_data.pooled_ids(library_data.read(ctx), (b.calls for b in blocks.values()), groups)
-            icons = {}
-            for slide in slides:
-                if cancel.is_set():
-                    break
-                icons[slide.id_slug] = load_picture(ctx, slide.id_slug, [deck], resolver, language)
-            return slides, groups, pool, blocks, icons
+            return slides, groups, pool, blocks
 
         def done(result, error):
             self._picker_work = None
             if error is not None:
-                self._set_status(f"Could not load the library: {error}", error=True)
+                self._picker_error = f"Could not load the library: {error}"
+                self._set_status(self._picker_error, error=True)
                 return
-            self._slides, self._groups, self._pool, self._blocks, self._icons = result
+            self._slides, self._groups, self._pool, self._blocks = result
             self._picker_ready = True
             if self.current_source() != "new":
                 self._fill_list()
                 if self.current_source() in ("duplicate", "translate") and self._context:
                     self._select(self._context)
                 self._on_picked()
+            self._load_icons(ctx, deck, language, renders)
 
         self._picker_work = background.run_in_background(load, done, parent=self)
+
+    def _load_icons(self, ctx, deck, language, renders) -> None:
+        """The previews of the slides, one by one after the list is shown: a project of a thousand slides
+        takes a minute to go through, and the list must not wait for it."""
+        cancel = threading.Event()
+        slides = [slide.id_slug for slide in self._slides]
+
+        def load(report):
+            resolver = renders.renderer(ctx).resolver
+            for slug in slides:
+                if cancel.is_set():
+                    break
+                report((slug, load_picture(ctx, slug, [deck], resolver, language)))
+
+        def progress(value) -> None:
+            slug, image = value
+            self._icons[slug] = image
+            if image is None or image.isNull():
+                return
+            for row in range(self.listbox.count()):
+                item = self.listbox.item(row)
+                if item.data(Qt.ItemDataRole.UserRole) == slug:
+                    item.setIcon(QIcon(QPixmap.fromImage(image)))
+                    item.setToolTip(f"{slug}\nInstructor reference")
+                    break
+
+        def done(result, error) -> None:
+            self._icon_work = None
+
+        self._icon_cancel = cancel
+        self._icon_work = background.run_in_background_with_progress(load, progress, done, parent=self, cancel=cancel)
 
     def _fill_list(self) -> None:
         query = self.search.text().strip().lower()
@@ -713,6 +746,9 @@ class AddSlideSheet(ModalSheet):
         if self._picker_work is not None:
             self._picker_work.stop(wait_ms=0)
             self._picker_work = None
+        if self._icon_work is not None:
+            self._icon_work.stop(wait_ms=0)
+            self._icon_work = None
         worker, self._worker = self._worker, None
         if worker is not None:
             translator = self._translator

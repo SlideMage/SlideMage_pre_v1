@@ -82,6 +82,7 @@ class Contributions:
     settings_sections: list[SettingsSection] = field(default_factory=list)
     sidebar_boxes: list[SidebarBox] = field(default_factory=list)
     render_priorities: list[Callable[[Any], bool]] = field(default_factory=list)
+    slide_reference_checks: list[Callable[[frozenset[str]], list[str]]] = field(default_factory=list)
     entry_points: dict[str, Callable[[list[str]], int]] = field(default_factory=dict)
     ai_routes: list[Any] = field(default_factory=list)
 
@@ -163,6 +164,10 @@ class Registrar:
     def add_render_priority(self, soon: Callable[[Any], bool]) -> None:
         self._check_open()
         self.contributions.render_priorities.append(soon)
+
+    def add_slide_reference_check(self, check: Callable[[frozenset[str]], list[str]]) -> None:
+        self._check_open()
+        self.contributions.slide_reference_checks.append(check)
 
     def add_entry_point(self, name: str, fn: Callable[[list[str]], int]) -> None:
         self._check_open()
