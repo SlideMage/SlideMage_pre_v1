@@ -89,7 +89,7 @@ def test_fetch_picks_platform_asset_and_explains_404(monkeypatch):
         raise urllib.error.HTTPError(updater.RELEASES_URL, 404, "Not Found", {}, None)
 
     monkeypatch.setattr(updater.urllib.request, "urlopen", not_found)
-    with pytest.raises(updater.UpdateError, match=updater.TOKEN_ENV_VAR):
+    with pytest.raises(updater.UpdateError, match="No published release found"):
         updater.plan_update(updater.fetch_releases(), "v3.29.0")
 
 
@@ -112,16 +112,51 @@ def test_token_saved_privately_and_env_var_wins(tmp_path, monkeypatch):
     assert not token_file.exists()
 
 
-def test_refused_token_names_the_missing_permission(tmp_path, monkeypatch):
+@pytest.mark.parametrize("code", [401, 403])
+def test_a_refused_token_does_not_block_the_apps_own_update(tmp_path, monkeypatch, caplog, code):
+    # The releases are public; the token is for private themes. An expired one blocked the update check (2026-11-24).
     monkeypatch.setattr(updater, "config_dir", lambda: tmp_path)
-    monkeypatch.setenv(updater.TOKEN_ENV_VAR, "github_pat_x")
+    monkeypatch.delenv(updater.TOKEN_ENV_VAR, raising=False)
+    updater.save_token("github_pat_expired")
+    payload = [{"tag_name": "v3.30.0", "html_url": "https://example.invalid/r", "assets": []}]
+    sent = []
+
+    def urlopen(request, **_k):
+        sent.append(request.get_header("Authorization"))
+        if request.get_header("Authorization"):
+            raise urllib.error.HTTPError(updater.RELEASES_URL, code, "Refused", {}, None)
+        return io.BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", urlopen)
+    with caplog.at_level("WARNING", logger="slidemage.update"):
+        assert [r.tag for r in updater.fetch_releases()] == ["v3.30.0"]
+    assert sent == ["Bearer github_pat_expired", None]
+    assert "refused the saved token" in caplog.text and "Settings → General" in caplog.text
+
+    sent.clear()
+    updater.fetch_releases()
+    assert sent == [None]                                   # the rest of the run asks without it
+
+    updater.save_token("github_pat_new")                    # a new token is tried again
+    sent.clear()
+    updater.fetch_releases()
+    assert sent == ["Bearer github_pat_new", None]
+    updater.save_token("")
+
+
+def test_without_a_token_a_refusal_is_reported_and_not_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "config_dir", lambda: tmp_path)
+    monkeypatch.delenv(updater.TOKEN_ENV_VAR, raising=False)
+    calls = []
 
     def forbidden(*_a, **_k):
-        raise urllib.error.HTTPError(updater.RELEASES_URL, 403, "Forbidden", {}, None)
+        calls.append(1)
+        raise urllib.error.HTTPError(updater.RELEASES_URL, 403, "rate limit exceeded", {}, None)
 
     monkeypatch.setattr(updater.urllib.request, "urlopen", forbidden)
-    with pytest.raises(updater.UpdateError, match="Contents: Read-only"):
-        updater.plan_update(updater.fetch_releases(), "v3.29.0")
+    with pytest.raises(updater.UpdateError, match="GitHub answered 403 rate limit exceeded"):
+        updater.fetch_releases()
+    assert len(calls) == 1
 
 
 def _release(tag, body=""):
