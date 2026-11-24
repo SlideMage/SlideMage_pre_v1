@@ -105,6 +105,10 @@ class Workspace:
         """A tool wrote `path` on disk (`previous_text` None: it is new). The application refreshes
         what shows it: the slide list, a clean buffer, the deck header sync."""
 
+    def deck_inserted(self, path: Path, before: str, after: str, summary: str) -> None:
+        """Refresh a deck after a committed insertion and offer to undo its exact edit."""
+        self.file_changed(path, before)
+
     def review_changed(self) -> None:
         """Refresh slide labels after Claude provenance changes, including buffer edits."""
 

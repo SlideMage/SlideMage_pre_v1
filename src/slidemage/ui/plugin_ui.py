@@ -157,7 +157,16 @@ class WindowHostUi:
         return [s for s in (r() for r in self._sheets) if s is not None and s.deck.path == path]
 
     def deck_edit_blocker(self, path: Any) -> str | None:
-        return DIRTY_SHEET_MESSAGE if any(s.dirty() for s in self._sheets_of(path)) else None
+        window = self.window
+        if window is None:
+            return None
+
+        def blocker() -> str | None:
+            if window.centre.is_dirty(path):
+                return f"{path.name} has unsaved edits. Save them before editing the deck."
+            return DIRTY_SHEET_MESSAGE if any(s.dirty() for s in self._sheets_of(path)) else None
+
+        return window.assistant.workspace.on_gui(blocker, "The window is closing.")
 
     def after_deck_edit(self, path: Any, summary: str, entry: DeckUndo) -> None:
         """Record the edit with the window and refresh open sheets from its rescan."""

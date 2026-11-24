@@ -26,8 +26,8 @@ A slide and its translations are a translation group, a star: one original (the 
 that is nobody's translation), each translation naming it, and the original naming each
 translation. Only the project's languages count as a language (languages.py).
 
-Written by slide_add.create_copy() for a translation (both sides at
-once) and kept honest afterward by slide_rename.regenerate_translation_links().
+Slide insertion links a new translation to its source. The translation-link maintenance command
+refreshes those references and normalizes each group's headers to a star.
 """
 from __future__ import annotations
 
@@ -193,7 +193,8 @@ class TranslationLinks:
     """One scan per resolution, including links recorded on only one side. `codes` are the project's
     languages (languages.Languages.codes); only they count as a slide's language."""
 
-    def __init__(self, slides_dir: Path, codes: tuple[str, ...]) -> None:
+    def __init__(self, slides_dir: Path, codes: tuple[str, ...], *,
+                 new_slide: tuple[Path, str] | None = None) -> None:
         self.slides_dir = slides_dir
         self.codes = codes
         self._listed_ns = time.time_ns()
@@ -201,6 +202,11 @@ class TranslationLinks:
         self.paths, self.stamps = _listing(slides_dir)
         self.listing_s = time.perf_counter() - began                                      # for the debug log
         self.headers: dict[str, str] = {}
+        self._new_slide = new_slide is not None
+        if new_slide is not None:
+            path, text = new_slide
+            self.paths[bare_id(path.name)] = path
+            self.headers[path.name.removesuffix(CURRENT_SUFFIX)] = text
         self._groups: dict[str, Group] | None = None
         self.read_files, self.read_chars, self.read_seconds, self.slowest = 0, 0, 0.0, 0.0   # for the debug log
 
@@ -262,7 +268,7 @@ class TranslationLinks:
             # The groups depend on the project's languages and the current files' text alone: unchanged stamps give
             # the groups of the last scan (the Group objects are frozen and shared, never changed).
             key, stamps = (self.slides_dir, self.codes), frozenset(self.stamps.items())
-            settled = not any(self._racy(stamp) for stamp in self.stamps.values())
+            settled = not self._new_slide and not any(self._racy(stamp) for stamp in self.stamps.values())
             with _cache_lock:
                 cached = _groups_cache.get(key)
             reused = settled and cached is not None and cached[0] == stamps

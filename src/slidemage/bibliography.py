@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from .fileio import read_text_exact, write_text_exact
+from .fileio import read_text_exact, write_texts
 from .tex_source import braced_argument
 
 
@@ -43,7 +43,7 @@ def sort_entries(path: Path) -> bool:
     new_text = _sorted(raw)
     if new_text is None or new_text == raw:
         return False
-    write_text_exact(path, new_text, expected_text=raw)
+    write_texts({path: (raw, new_text)})
     return True
 
 
@@ -53,7 +53,7 @@ def _eol(text: str) -> str:
 
 def _sorted(raw: str) -> str | None:
     """`raw` (a .bib's text as it is on disk) with its entries sorted by key, in the file's own line endings (a CRLF
-    file stays CRLF); None when it has no entry. Callers write it with write_text_exact: replaced, never truncated."""
+    file stays CRLF); None when it has no entry."""
     eol = _eol(raw)
     text = raw.replace("\r\n", "\n")
     first_entry = re.search(r"^@", text, re.MULTILINE)
@@ -198,6 +198,10 @@ def load(path: Path) -> dict[str, BibEntry]:
     except OSError:
         return {}
 
+    return _entries(text)
+
+
+def _entries(text: str) -> dict[str, BibEntry]:
     entries: dict[str, BibEntry] = {}
     for match in _ENTRY_RE.finditer(text):
         kind, key = match.group(1).lower(), match.group(2).strip()
@@ -301,15 +305,17 @@ def add_entry(kind: str, key: str, fields: dict[str, str], path: Path) -> str:
     convention, so a same-key-different-case entry would be confusing
     dead weight rather than a legitimately distinct citation). Returns
     the newly written entry's own text."""
-    existing = load(path)
-    if key.lower() in {k.lower() for k in existing}:
+    try:
+        before = read_text_exact(path)
+    except FileNotFoundError:
+        before = None
+    raw = before or ""
+    if key.lower() in {k.lower() for k in _entries(raw)}:
         raise ValueError(f"citation key {key!r} already exists in {path.name}")
     entry_text = format_entry(kind, key, fields)
-    exists = path.is_file()
-    raw = read_text_exact(path) if exists else ""
     eol = _eol(raw)
     appended = raw.rstrip("\r\n") + eol + eol + entry_text.replace("\n", eol) + eol
-    write_text_exact(path, _sorted(appended) or appended, expected_text=raw if exists else None)   # one write
+    write_texts({path: (before, _sorted(appended) or appended)})
     return entry_text
 
 

@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from slidemage import alt_blocks, deck_editor, project, slide_add, slide_ids, slide_import, slide_versioning
+from slidemage import alt_blocks, deck_editor, fileio, project, slide_add, slide_ids, slide_import, slide_versioning
 from slidemage.ai.providers import ChatReply, ProviderError
 
 from conftest import TEMPLATE, use_new_slide_files
@@ -120,14 +120,13 @@ def test_a_duplicate_keeps_the_language_and_does_not_link(ctx, files, relinked):
     assert slide_add.create_copy(ctx, "old-slide", "Copy").id_slug.endswith("-EN-Copy")   # never left untagged
 
 
-def test_a_translation_is_linked_both_ways(ctx, files, relinked):
+def test_a_translation_is_linked_both_ways(ctx, files):
     source = files / "abc-EN-Demo-current.tex"
     source.write_bytes(b"%% Included in decks: talk\r\n%%\r\n\r\nText\r\n")
     created = slide_add.create_copy(ctx, "abc-EN-Demo", "Demo", "DE")
     assert created.path.read_bytes().decode("utf-8").startswith(
         "%% Included in decks: (none)\r\n%%\r\n%% Translation of: abc-EN-Demo\r\n%%\r\n\r\nText")
     assert f"%% DE translation: {created.id_slug}" in source.read_text()
-    assert relinked == [True]
     translated = slide_add.create_copy(ctx, "abc-EN-Demo", "Demo-2", "DE", body="Text auf Deutsch\r\n")
     assert translated.path.read_bytes().decode("utf-8").endswith("\r\n\r\nText auf Deutsch\r\n")
 
@@ -515,6 +514,7 @@ def test_import_presentation_writes_files_and_appends_deck_calls(sample_presenta
     assert [s.layout for s in summary.imported] == ["standardframe", "figureframe"]
 
     new_deck_text = deck_path.read_bytes().decode("utf-8")
+    assert summary.after == new_deck_text
     for slide in summary.imported:
         assert f"\\slide{{{slide.id_slug}}}" in new_deck_text
         slide_file = project_root / "slides" / f"{slide.id_slug}-current.tex"
@@ -531,7 +531,7 @@ def test_import_presentation_writes_files_and_appends_deck_calls(sample_presenta
 
 def test_new_slide_file_failure_does_not_leave_an_id_row(ctx, monkeypatch):
     before = slide_ids.existing_ids_from_csv(ctx)
-    monkeypatch.setattr(slide_ids, "create_slide_file", lambda *args: (_ for _ in ()).throw(OSError("write failed")))
+    monkeypatch.setattr(fileio, "atomic_write", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("write failed")))
     with pytest.raises(OSError, match="write failed"):
         slide_add.create_new(ctx, "Failed", "EN")
     assert slide_ids.existing_ids_from_csv(ctx) == before
@@ -539,7 +539,14 @@ def test_new_slide_file_failure_does_not_leave_an_id_row(ctx, monkeypatch):
 
 
 def test_new_slide_id_failure_removes_the_created_file(ctx, monkeypatch):
-    monkeypatch.setattr(slide_ids, "append_slide_id", lambda *args: (_ for _ in ()).throw(OSError("id write failed")))
+    publish = fileio.atomic_write
+
+    def fail_registry(path, data, **kwargs):
+        if path == ctx.slide_ids_csv:
+            raise OSError("id write failed")
+        return publish(path, data, **kwargs)
+
+    monkeypatch.setattr(fileio, "atomic_write", fail_registry)
     with pytest.raises(OSError, match="id write failed"):
         slide_add.create_new(ctx, "Failed", "EN")
     assert not list(ctx.slides_dir.glob("*-Failed-current.tex"))
