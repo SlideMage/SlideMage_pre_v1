@@ -280,3 +280,54 @@ def test_a_missing_caffeinate_never_fails_the_show(monkeypatch):
     awake.start()
     assert not awake.active
     awake.stop()
+
+
+# -- the download is checked like SlideMage's own (A7) ---------------------------------------------------------
+
+def _presenter_install_setup(monkeypatch, tmp_path, body, signed_body):
+    from signed_release import make_release, serve, sign
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(sys, "executable", str(tmp_path / "SlideMagePresenter"))
+    asset = "SlideMagePresenter-linux.zip"
+    serve(monkeypatch, body, sign(signed_body, asset))
+    calls = []
+
+    def stage(zip_path, folder, name):
+        calls.append(("stage", Path(zip_path).read_bytes()))
+        return tmp_path / "staging"
+
+    monkeypatch.setattr(updater, "stage_folder_update", stage)
+    monkeypatch.setattr(updater, "spawn_folder_swap", lambda *a, **k: calls.append(("swap",)))
+    return make_release(signed_body, asset_name=asset), calls
+
+
+def test_the_presenter_installs_a_download_that_matches_its_release(monkeypatch, tmp_path):
+    from signed_release import zip_bytes
+
+    data = zip_bytes({"SlideMagePresenter": b"new"})
+    rel, calls = _presenter_install_setup(monkeypatch, tmp_path, data, data)
+    presenter_update.install(rel)
+    assert calls == [("stage", data), ("swap",)]
+
+
+def test_the_presenter_refuses_a_download_that_was_changed(monkeypatch, tmp_path):
+    from signed_release import zip_bytes
+
+    data = zip_bytes({"SlideMagePresenter": b"new"})
+    evil = zip_bytes({"SlideMagePresenter": b"EVL"})
+    rel, calls = _presenter_install_setup(monkeypatch, tmp_path, evil, data)
+    with pytest.raises(updater.UpdateError, match="SHA-256"):
+        presenter_update.install(rel)
+    assert calls == []
+
+
+def test_the_presenter_refuses_a_release_without_digest_or_signature(monkeypatch, tmp_path):
+    from signed_release import zip_bytes
+
+    data = zip_bytes({"SlideMagePresenter": b"new"})
+    rel, calls = _presenter_install_setup(monkeypatch, tmp_path, data, data)
+    for broken in (dict(asset_digest=None), dict(signature_url=None)):
+        with pytest.raises(updater.UpdateError):
+            presenter_update.install(updater.Release(**{**rel.__dict__, **broken}))
+    assert calls == []

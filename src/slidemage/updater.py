@@ -27,6 +27,10 @@ assets (PRESENTER_ASSETS, SlideMagePresenter-<os>.zip) attached to the same rele
 change it. It updates with the same stage_folder_update() and spawn_folder_swap(). On macOS it is an unsigned
 .app and does not replace itself: can_self_update() is False there and it shows the release page instead.
 
+Nothing is installed unless download() has checked the zip: its length, the SHA-256 GitHub reports for the asset
+and the signature in "<zip>.sig" against the keys built into the app (release_signing.py, ed25519.py).
+install_zip() is all or nothing: it undoes its swaps when one fails.
+
 v4.1.0 (direct instruction): an update mode per user and machine --
 "off" (never check on start), "ask" (default: check on start and ask) or
 "auto" (check on start and install) -- stored next to the token in
@@ -39,9 +43,11 @@ or when its major version number is higher than the running one.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -53,7 +59,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional
 
-from . import diagnostics, tls_trust
+from . import diagnostics, fileio, release_signing, tls_trust
 from .project import config_dir
 from .version import to_zero_x
 
@@ -111,6 +117,9 @@ class Release:
     asset_url: Optional[str]   # API url of this platform's zip, if attached
     asset_size: int
     body: str = ""             # the release notes (Markdown)
+    asset_name: str = ""       # the zip's file name on the release page
+    asset_digest: Optional[str] = None   # "sha256:<64 hex>" as GitHub reports it for the zip; None = missing or malformed
+    signature_url: Optional[str] = None  # API url of "<zip name>.sig" (release_signing), if attached
 
 
 @dataclass
@@ -328,15 +337,28 @@ def _get_json(url: str, timeout: float):
         raise UpdateError(tls_trust.certificate_message(exc, url) or f"Couldn't reach GitHub: {exc}") from exc
 
 
+_DIGEST_RE = re.compile(r"sha256:[0-9a-fA-F]{64}")
+
+
+def _valid_digest(value) -> Optional[str]:
+    """`value` as "sha256:<64 lowercase hex>" when it has that form, else None (a malformed digest counts as missing)."""
+    return value.lower() if isinstance(value, str) and _DIGEST_RE.fullmatch(value) else None
+
+
 def _release_from(data: dict, flavour: Optional[str] = None) -> Release:
     asset_name = asset_names(flavour)[0]
-    asset = next((a for a in data.get("assets", []) if a.get("name") == asset_name), None)
+    assets = [a for a in data.get("assets", []) if isinstance(a, dict)]
+    asset = next((a for a in assets if a.get("name") == asset_name), None)
+    signature = next((a for a in assets if asset_name and a.get("name") == asset_name + release_signing.SIGNATURE_SUFFIX), None)
     return Release(
         tag=data.get("tag_name", ""),
         page_url=data.get("html_url", f"https://github.com/{REPO}/releases"),
         asset_url=asset["url"] if asset else None,
         asset_size=asset.get("size", 0) if asset else 0,
         body=data.get("body") or "",
+        asset_name=(asset_name or "") if asset else "",
+        asset_digest=_valid_digest(asset.get("digest")) if asset else None,
+        signature_url=signature.get("url") if signature else None,
     )
 
 
@@ -353,47 +375,100 @@ def fetch_releases(limit: int = 30, timeout: float = 10, flavour: Optional[str] 
     ]
 
 
+def _refusal(release: Release, what: str) -> UpdateError:
+    return UpdateError(f"{what} Nothing was installed. You can download SlideMage {release.tag} from {release.page_url} instead.")
+
+
+def _fetch_signature(release: Release, timeout: float) -> str:
+    """The text of the release's ".sig" asset (a few dozen bytes)."""
+    if release.signature_url is None:
+        raise _refusal(release, f"Release {release.tag} has no signature for this download, so it can't be checked.")
+    try:
+        with urllib.request.urlopen(_request(release.signature_url, "application/octet-stream"), timeout=timeout) as response:
+            return response.read(4096).decode("ascii", "replace")
+    except urllib.error.HTTPError as exc:
+        raise UpdateError(f"Download failed: {exc.code} {exc.reason}.") from exc
+    except (urllib.error.URLError, OSError) as exc:
+        raise UpdateError(tls_trust.certificate_message(exc, release.signature_url) or f"Download failed: {exc}") from exc
+
+
 def download(
     release: Release, dest: Path, progress: Callable[[int, int], bool], timeout: float = 30,
 ) -> None:
-    """Stream the release zip into `dest`. `progress(done, total)` is
-    called after every chunk; returning False cancels (UpdateError)."""
+    """Stream the release zip into `dest` and check it: complete (the length GitHub announced), the SHA-256 GitHub
+    reports for the asset, and the release's signature against the keys built into the app
+    (release_signing). A release without a valid digest or without a valid signature is refused, and a file that
+    fails any check is deleted. `progress(done, total)` is called after every chunk; returning False cancels
+    (UpdateError)."""
     if release.asset_url is None:
         raise UpdateError(f"Release {release.tag} has no download for this platform.")
+    expected = _valid_digest(release.asset_digest)
+    if expected is None:
+        raise _refusal(release, f"GitHub gave no checksum for release {release.tag}'s download, so it can't be checked.")
+    if not release_signing.parse_keys(release_signing.TRUSTED_PUBLIC_KEYS):
+        raise _refusal(release, "This SlideMage has no release signing key built in, so a download can't be checked.")
+    signature = _fetch_signature(release, timeout)
+    digest = hashlib.sha256()
+    done = 0
+    total = 0
     try:
         with diagnostics.timed(_log, "download", url=release.asset_url), urllib.request.urlopen(
             _request(release.asset_url, "application/octet-stream"), timeout=timeout,
         ) as response, open(dest, "wb") as out:
             total = int(response.headers.get("Content-Length") or release.asset_size or 0)
-            done = 0
             while chunk := response.read(256 * 1024):
                 out.write(chunk)
+                digest.update(chunk)
                 done += len(chunk)
                 if not progress(done, total):
                     raise UpdateError("Download canceled.")
+        announced = [n for n in (total, release.asset_size) if n]
+        if any(done < n for n in announced):
+            raise _refusal(release, f"The download ended early ({done} of {max(announced)} bytes).")
+        actual = "sha256:" + digest.hexdigest()
+        if actual != expected:
+            _log.warning("download of %s: SHA-256 %s, expected %s", release.tag, actual, expected)
+            raise _refusal(release, "The download does not match the release (SHA-256).")
+        try:
+            release_signing.verify_release(release.asset_name, digest.hexdigest(), signature)
+        except release_signing.SignatureError as exc:
+            _log.warning("download of %s: signature check failed: %s", release.tag, exc)
+            raise _refusal(release, f"The release signature is not valid ({exc}).") from exc
+        _log.info("download of %s verified: %s, signature ok", release.tag, actual)
     except urllib.error.HTTPError as exc:
+        dest.unlink(missing_ok=True)
         raise UpdateError(f"Download failed: {exc.code} {exc.reason}.") from exc
     except (urllib.error.URLError, OSError) as exc:
+        dest.unlink(missing_ok=True)
         raise UpdateError(tls_trust.certificate_message(exc, release.asset_url) or f"Download failed: {exc}") from exc
+    except UpdateError:
+        dest.unlink(missing_ok=True)
+        raise
 
 
 def install_zip(zip_path: Path, executable: Path, binary_name: str) -> None:
-    """Unpack every file in `zip_path` next to `executable`, replacing
-    what's there. The zip's `binary_name` entry replaces `executable`
-    itself, whatever the running binary has been renamed to."""
+    """Unpack every file in `zip_path` next to `executable`, replacing what's there. The zip's `binary_name` entry
+    replaces `executable` itself, whatever the running binary has been renamed to.
+
+    All or nothing: every replaced file is first moved aside as "<name>.old", and when any swap fails all of them
+    are put back. After success only the executable's ".old" stays (on Windows the running file cannot be deleted;
+    remove_leftover_binary() removes it at the next start)."""
     target_dir = executable.parent
     try:
         with zipfile.ZipFile(zip_path) as archive, tempfile.TemporaryDirectory(
             dir=target_dir, prefix=".slidemage-update-",
         ) as staging:
             members = [m for m in archive.infolist() if not m.is_dir()]
-            if not any(Path(m.filename).name == binary_name for m in members):
+            # Flat install: only the file name counts, never a path inside the zip (so nothing can land outside
+            # target_dir) -- which is why two members with the same name would overwrite each other.
+            names = [Path(m.filename).name for m in members]
+            if binary_name not in names:
                 raise UpdateError(f"The release zip doesn't contain {binary_name}.")
+            duplicates = sorted({n for n in names if names.count(n) > 1})
+            if duplicates:
+                raise UpdateError(f"The release zip has several files named {', '.join(duplicates)}.")
             staged: list[tuple[Path, Path]] = []
-            for member in members:
-                # Flat install: only the file name counts, never a path
-                # inside the zip (so nothing can land outside target_dir).
-                name = Path(member.filename).name
+            for member, name in zip(members, names):
                 source = Path(staging) / name
                 with archive.open(member) as src, open(source, "wb") as dst:
                     shutil.copyfileobj(src, dst)
@@ -401,14 +476,41 @@ def install_zip(zip_path: Path, executable: Path, binary_name: str) -> None:
                 if target == executable and os.name != "nt":
                     source.chmod(0o755)
                 staged.append((source, target))
-            for source, target in staged:
-                if target == executable and target.exists():
-                    old = target.with_name(target.name + OLD_SUFFIX)
+            swapped: list[tuple[Path, Optional[Path]]] = []      # (target, its ".old", or None when it was new)
+            try:
+                for source, target in staged:
+                    old: Optional[Path] = None
+                    if target.exists():
+                        old = target.with_name(target.name + OLD_SUFFIX)
+                        old.unlink(missing_ok=True)
+                        fileio.replace_with_retry(target, old)
+                    swapped.append((target, old))
+                    fileio.replace_with_retry(source, target)
+            except OSError as exc:
+                problems = _undo_swaps(swapped)
+                raise UpdateError(
+                    f"Couldn't install the update: {exc}. "
+                    + ("The previous version could not be fully restored: " + "; ".join(problems) if problems
+                       else "The previous version is intact.")
+                ) from exc
+            for target, old in swapped:
+                if old is not None and target != executable:
                     old.unlink(missing_ok=True)
-                    os.replace(target, old)
-                os.replace(source, target)
     except (zipfile.BadZipFile, OSError) as exc:
         raise UpdateError(f"Couldn't install the update: {exc}") from exc
+
+
+def _undo_swaps(swapped: list[tuple[Path, Optional[Path]]]) -> list[str]:
+    """Put every swapped file back (newest first); what could not be restored is returned as text."""
+    problems = []
+    for target, old in reversed(swapped):
+        try:
+            target.unlink(missing_ok=True)
+            if old is not None:
+                fileio.replace_with_retry(old, target)
+        except OSError as exc:
+            problems.append(f"{target.name}: {exc}")
+    return problems
 
 
 def remove_leftover_binary(executable: Path) -> None:

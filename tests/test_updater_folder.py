@@ -145,3 +145,18 @@ def test_the_windows_helper_gives_up_on_a_folder_it_cannot_move_and_starts_the_o
     script.write_text(text, encoding="utf-8", newline="")
     assert updater.start_helper(script).wait(timeout=60) == 0
     assert install.is_dir() and staging.is_dir() and not script.exists()
+
+
+def test_the_folder_release_carries_its_own_digest_and_signature(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "linux")
+    data = {"tag_name": "v9", "assets": [
+        {"name": "SlideMage-linux.zip", "url": "single", "size": 1, "digest": "sha256:" + "1" * 64},
+        {"name": "SlideMage-linux.zip.sig", "url": "single-sig"},
+        {"name": "SlideMage-linux-folder.zip", "url": "folder", "size": 2, "digest": "sha256:" + "2" * 64},
+        {"name": "SlideMage-linux-folder.zip.sig", "url": "folder-sig"},
+    ]}
+    folder = updater._release_from(data, updater.FOLDER)
+    assert (folder.asset_url, folder.asset_digest, folder.signature_url) == ("folder", "sha256:" + "2" * 64, "folder-sig")
+    assert folder.asset_name == "SlideMage-linux-folder.zip"
+    single = updater._release_from(data, updater.SINGLE)
+    assert (single.asset_url, single.signature_url) == ("single", "single-sig")

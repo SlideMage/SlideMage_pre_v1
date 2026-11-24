@@ -47,6 +47,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # release_notes.py needs the previous tag
+      # Every zip is signed (packaging/sign_release.py, src/slidemage/release_signing.py): installations refuse a
+      # release without a valid signature. Fail now, before the long build, when the secret is missing.
+      - name: Signing key present
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          SLIDEMAGE_RELEASE_SIGNING_KEY: ${{ secrets.SLIDEMAGE_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$SLIDEMAGE_RELEASE_SIGNING_KEY" ]; then
+            echo "::error::The repository secret SLIDEMAGE_RELEASE_SIGNING_KEY is missing: no unsigned release goes out (packaging/make_signing_key.py explains the setup)"
+            exit 1
+          fi
       # Info -> "Check for updates…" compares the release tag with the
       # running build's VERSION_NUMBER, so the two must be the same.
       - name: Tag matches VERSION_NUMBER
@@ -144,11 +156,19 @@ jobs:
       - name: Package the folder
         run: |
           python -c "import os, shutil; os.makedirs('out', exist_ok=True); shutil.make_archive('out/${{ matrix.asset_name }}-folder', 'zip', 'dist', 'SlideMage-folder')"
+      - name: Sign
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          SLIDEMAGE_RELEASE_SIGNING_KEY: ${{ secrets.SLIDEMAGE_RELEASE_SIGNING_KEY }}
+        run: python packaging/sign_release.py "out/${{ matrix.asset_name }}-folder.zip"
       - name: Attach the folder to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/${{ matrix.asset_name }}-folder.zip
+          files: |
+            out/${{ matrix.asset_name }}-folder.zip
+            out/${{ matrix.asset_name }}-folder.zip.sig
           fail_on_unmatched_files: true
           body_path: release_notes.md
           # release_notes.py writes the changelog link itself, under a
@@ -210,11 +230,19 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: Compress-Archive -Path "${{ matrix.binary_path }}" -DestinationPath "out/${{ matrix.asset_name }}.zip"
+      - name: Sign
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          SLIDEMAGE_RELEASE_SIGNING_KEY: ${{ secrets.SLIDEMAGE_RELEASE_SIGNING_KEY }}
+        run: python packaging/sign_release.py "out/${{ matrix.asset_name }}.zip"
       - name: Attach the single file to the release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: out/${{ matrix.asset_name }}.zip
+          files: |
+            out/${{ matrix.asset_name }}.zip
+            out/${{ matrix.asset_name }}.zip.sig
           fail_on_unmatched_files: true
           body_path: release_notes.md
           generate_release_notes: false
@@ -251,6 +279,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # presenter_changed.py needs the previous tag
+      # Every zip is signed (packaging/sign_release.py, src/slidemage/release_signing.py): installations refuse a
+      # release without a valid signature. Fail now, before the long build, when the secret is missing.
+      - name: Signing key present
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        env:
+          SLIDEMAGE_RELEASE_SIGNING_KEY: ${{ secrets.SLIDEMAGE_RELEASE_SIGNING_KEY }}
+        run: |
+          if [ -z "$SLIDEMAGE_RELEASE_SIGNING_KEY" ]; then
+            echo "::error::The repository secret SLIDEMAGE_RELEASE_SIGNING_KEY is missing: no unsigned release goes out (packaging/make_signing_key.py explains the setup)"
+            exit 1
+          fi
       # The Presenter's updater compares the release tag with its VERSION_NUMBER, so the two must be the same.
       - name: Tag matches VERSION_NUMBER
         if: startsWith(github.ref, 'refs/tags/')
@@ -348,10 +388,18 @@ jobs:
         shell: bash
         run: echo "changed=$(python packaging/presenter_changed.py | tr -d '\r')" | tee -a "$GITHUB_OUTPUT"
       # No body: the release notes are the build job's. A run by hand (workflow_dispatch) attaches nothing.
+      - name: Sign
+        if: startsWith(github.ref, 'refs/tags/') && steps.changed.outputs.changed == 'true'
+        shell: bash
+        env:
+          SLIDEMAGE_RELEASE_SIGNING_KEY: ${{ secrets.SLIDEMAGE_RELEASE_SIGNING_KEY }}
+        run: python packaging/sign_release.py "out/${{ matrix.asset_name }}.zip"
       - name: Attach to the release
         if: startsWith(github.ref, 'refs/tags/') && steps.changed.outputs.changed == 'true'
         uses: softprops/action-gh-release@v2
         with:
-          files: out/${{ matrix.asset_name }}.zip
+          files: |
+            out/${{ matrix.asset_name }}.zip
+            out/${{ matrix.asset_name }}.zip.sig
           fail_on_unmatched_files: true
           generate_release_notes: false

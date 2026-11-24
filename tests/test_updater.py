@@ -192,3 +192,216 @@ def test_a_release_without_this_installations_file_is_not_offered_yet():
     # An older release without the file (built before this kind existed) still counts as one passed over.
     plan = updater.plan_update([ready("v4.3.0"), _release("v4.2.0", "BREAKING: x")], "v4.1.0", need_asset=True)
     assert plan.latest.tag == "v4.3.0" and [r.tag for r in plan.breaking] == ["v4.2.0"]
+
+
+# -- download: length, SHA-256 and signature (A7) -------------------------------------------------------------
+
+import sys  # noqa: E402
+
+from signed_release import (  # noqa: E402
+    OTHER_PUBLIC_HEX, OTHER_SEED, PUBLIC_HEX, make_release, serve, sign, zip_bytes,
+)
+from slidemage import release_signing  # noqa: E402
+
+
+def _progress(_done, _total):
+    return True
+
+
+def test_a_signed_download_with_a_matching_digest_is_kept(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    serve(monkeypatch, data, sign(data, "SlideMage-windows.zip"))
+    dest = tmp_path / "update.zip"
+    updater.download(make_release(data), dest, _progress)
+    assert dest.read_bytes() == data
+
+
+def test_a_digest_mismatch_is_refused_and_the_file_deleted(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    other = zip_bytes({"SlideMage.exe": b"NEW"})                        # same length, other content
+    serve(monkeypatch, other, sign(data, "SlideMage-windows.zip"))
+    dest = tmp_path / "update.zip"
+    with pytest.raises(updater.UpdateError, match="SHA-256") as error:
+        updater.download(make_release(data), dest, _progress)
+    assert "https://example.invalid/releases/v99.0.0" in str(error.value)
+    assert not dest.exists()
+
+
+def test_a_short_download_is_refused(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new" * 100})
+    serve(monkeypatch, data[:-10], sign(data, "SlideMage-windows.zip"), content_length=len(data))
+    dest = tmp_path / "update.zip"
+    with pytest.raises(updater.UpdateError, match="ended early"):
+        updater.download(make_release(data), dest, _progress)
+    assert not dest.exists()
+
+
+@pytest.mark.parametrize("digest", [None, "", "sha256:abc", "md5:" + "0" * 32, "sha256:" + "z" * 64])
+def test_a_release_without_a_valid_digest_is_refused_before_downloading(tmp_path, monkeypatch, digest):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    requested = serve(monkeypatch, data, sign(data, "SlideMage-windows.zip"))
+    with pytest.raises(updater.UpdateError, match="no checksum"):
+        updater.download(make_release(data, asset_digest=digest), tmp_path / "update.zip", _progress)
+    assert requested == [] and not (tmp_path / "update.zip").exists()
+
+
+def test_the_release_list_keeps_only_a_well_formed_digest_and_finds_the_signature(monkeypatch):
+    monkeypatch.setattr(sys, "platform", "win32")
+    good = "sha256:" + "A" * 64
+
+    def asset(digest):
+        return {"name": "SlideMage-windows.zip", "url": "u", "size": 3, "digest": digest}
+
+    sig = {"name": "SlideMage-windows.zip.sig", "url": "sig-url"}
+    release = updater._release_from({"tag_name": "v1", "assets": [asset(good), sig]}, updater.SINGLE)
+    assert release.asset_digest == good.lower() and release.signature_url == "sig-url"
+    assert release.asset_name == "SlideMage-windows.zip"
+    for bad in (None, "sha256:12", 5):
+        release = updater._release_from({"tag_name": "v1", "assets": [asset(bad)]}, updater.SINGLE)
+        assert release.asset_digest is None and release.signature_url is None
+
+
+def test_a_missing_signature_asset_is_refused(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    requested = serve(monkeypatch, data, None)
+    with pytest.raises(updater.UpdateError, match="no signature"):
+        updater.download(make_release(data, signature_url=None), tmp_path / "update.zip", _progress)
+    assert requested == []
+
+
+def test_a_tampered_zip_with_a_recomputed_digest_fails_the_signature(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    evil = zip_bytes({"SlideMage.exe": b"evil"})
+    serve(monkeypatch, evil, sign(data, "SlideMage-windows.zip"))        # the original's signature
+    dest = tmp_path / "update.zip"
+    with pytest.raises(updater.UpdateError, match="signature is not valid"):
+        updater.download(make_release(evil), dest, _progress)           # GitHub's digest is that of the evil zip
+    assert not dest.exists()
+
+
+def test_a_signature_of_another_asset_does_not_fit(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    serve(monkeypatch, data, sign(data, "SlideMage-windows-folder.zip"))
+    with pytest.raises(updater.UpdateError, match="signature is not valid"):
+        updater.download(make_release(data), tmp_path / "update.zip", _progress)
+
+
+def test_a_signature_by_an_untrusted_key_is_refused(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    serve(monkeypatch, data, sign(data, "SlideMage-windows.zip", OTHER_SEED))
+    with pytest.raises(updater.UpdateError, match="signature is not valid"):
+        updater.download(make_release(data), tmp_path / "update.zip", _progress)
+
+
+def test_any_of_several_trusted_keys_will_do(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    serve(monkeypatch, data, sign(data, "SlideMage-windows.zip", OTHER_SEED))
+    monkeypatch.setattr(release_signing, "TRUSTED_PUBLIC_KEYS", (PUBLIC_HEX, OTHER_PUBLIC_HEX))
+    updater.download(make_release(data), tmp_path / "update.zip", _progress)
+    assert (tmp_path / "update.zip").read_bytes() == data
+
+
+def test_a_garbled_signature_file_is_refused(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    serve(monkeypatch, data, "not base64 at all!!")
+    with pytest.raises(updater.UpdateError, match="signature is not valid"):
+        updater.download(make_release(data), tmp_path / "update.zip", _progress)
+
+
+def test_the_placeholder_key_refuses_every_download(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    requested = serve(monkeypatch, data, sign(data, "SlideMage-windows.zip"))
+    monkeypatch.setattr(release_signing, "TRUSTED_PUBLIC_KEYS", (release_signing.PLACEHOLDER,))
+    with pytest.raises(updater.UpdateError, match="no release signing key"):
+        updater.download(make_release(data), tmp_path / "update.zip", _progress)
+    assert requested == []
+
+
+def test_the_shipped_key_list_holds_a_placeholder_or_real_keys_only():
+    for key in release_signing.TRUSTED_PUBLIC_KEYS:
+        assert key == release_signing.PLACEHOLDER or len(bytes.fromhex(key)) == 32
+
+
+def test_cancel_removes_the_partial_file(tmp_path, monkeypatch):
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    serve(monkeypatch, data, sign(data, "SlideMage-windows.zip"))
+    dest = tmp_path / "update.zip"
+    with pytest.raises(updater.UpdateError, match="canceled"):
+        updater.download(make_release(data), dest, lambda *_a: False)
+    assert not dest.exists()
+
+
+# -- install_zip: all or nothing (A7) -------------------------------------------------------------------------
+
+def _three_files(tmp_path):
+    install_dir = tmp_path / "app"
+    install_dir.mkdir()
+    exe = install_dir / "SlideMage"
+    exe.write_bytes(b"old binary")
+    (install_dir / "icon.svg").write_bytes(b"old icon")
+    (install_dir / "slidemage.desktop.template").write_bytes(b"old template")
+    zip_path = _zip(tmp_path / "update.zip", {
+        "SlideMage": b"new binary", "icon.svg": b"new icon", "slidemage.desktop.template": b"new template",
+    })
+    return install_dir, exe, zip_path
+
+
+def _state(install_dir):
+    return {p.name: p.read_bytes() for p in sorted(install_dir.iterdir())}
+
+
+@pytest.mark.parametrize("failing_call", [1, 2, 3, 4, 5, 6])
+def test_a_failed_swap_puts_every_file_back(tmp_path, monkeypatch, failing_call):
+    install_dir, exe, zip_path = _three_files(tmp_path)
+    before = _state(install_dir)
+    real = updater.fileio.replace_with_retry
+    calls = []
+
+    def flaky(source, target, *args, **kwargs):
+        calls.append(target.name)
+        if len(calls) == failing_call:
+            raise PermissionError("locked by a virus scanner")
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(updater.fileio, "replace_with_retry", flaky)
+    with pytest.raises(updater.UpdateError, match="previous version is intact"):
+        updater.install_zip(zip_path, exe, "SlideMage")
+    assert _state(install_dir) == before                                 # old bytes back, no leftovers, no staging
+
+
+def test_a_new_file_that_failed_to_install_leaves_no_trace(tmp_path, monkeypatch):
+    install_dir, exe, zip_path = _three_files(tmp_path)
+    (install_dir / "icon.svg").unlink()
+    before = _state(install_dir)
+    real = updater.fileio.replace_with_retry
+    calls = []
+
+    def flaky(source, target, *args, **kwargs):
+        calls.append(target.name)
+        if len(calls) == 4:                                              # 2 for the binary, 1 for the new icon, then the template
+            raise PermissionError("locked")
+        return real(source, target, *args, **kwargs)
+
+    monkeypatch.setattr(updater.fileio, "replace_with_retry", flaky)
+    with pytest.raises(updater.UpdateError):
+        updater.install_zip(zip_path, exe, "SlideMage")
+    assert _state(install_dir) == before
+
+
+def test_a_successful_install_keeps_only_the_executables_old_copy(tmp_path):
+    install_dir, exe, zip_path = _three_files(tmp_path)
+    updater.install_zip(zip_path, exe, "SlideMage")
+    assert exe.read_bytes() == b"new binary"
+    assert (install_dir / "icon.svg").read_bytes() == b"new icon"
+    assert sorted(p.name for p in install_dir.iterdir()) == [
+        "SlideMage", "SlideMage.old", "icon.svg", "slidemage.desktop.template",
+    ]
+
+
+def test_two_members_with_the_same_file_name_are_refused(tmp_path):
+    install_dir, exe, _ = _three_files(tmp_path)
+    before = _state(install_dir)
+    zip_path = _zip(tmp_path / "dup.zip", {"SlideMage": b"x", "a/icon.svg": b"1", "b/icon.svg": b"2"})
+    with pytest.raises(updater.UpdateError, match="icon.svg"):
+        updater.install_zip(zip_path, exe, "SlideMage")
+    assert _state(install_dir) == before

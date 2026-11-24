@@ -119,7 +119,9 @@ def test_every_network_path_shows_the_readable_message(monkeypatch, tmp_path):
     with pytest.raises(updater.UpdateError, match=said) as caught:
         updater._get_json("https://api.github.com/x", 1)
     assert "CERTIFICATE_VERIFY_FAILED" not in str(caught.value)
-    release = updater.Release(tag="v1", page_url="https://github.com/x", asset_url="https://api.github.com/a", asset_size=1)
+    monkeypatch.setattr("slidemage.release_signing.TRUSTED_PUBLIC_KEYS", ("11" * 32,))      # so the download is attempted
+    release = updater.Release(tag="v1", page_url="https://github.com/x", asset_url="https://api.github.com/a", asset_size=1,
+                              asset_digest="sha256:" + "0" * 64, signature_url="https://api.github.com/s")
     with pytest.raises(updater.UpdateError, match=said):
         updater.download(release, tmp_path / "z", lambda done, total: True)
     with pytest.raises(package_sources.SourceError, match=said):
