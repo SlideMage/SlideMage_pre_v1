@@ -371,7 +371,7 @@ def test_new_revision_detaches_obsolete_pane_without_cancelling_other_consumers(
 
 def test_identical_inflight_revision_is_not_cancelled_when_save_joins_it(pane):
     view, target, _ = pane
-    draft = saved = SimpleNamespace(cancelled=lambda: False)
+    draft = saved = SimpleNamespace(cancelled=lambda: False, spec=request_for(view, target))
     first = view._job(target, request=draft)
     view._start(lambda: None, first)
     view._start(lambda: None, view._job(target, request=saved))
@@ -716,8 +716,8 @@ def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_p
     old = preview_png(pdf_at(tmp_path / 'old-refresh.pdf', 'old'))
     old_pixmap = preview_view.QPixmap()
     assert old_pixmap.loadFromData(old)
-    key = (target.key, 'instructor', 'EN')
-    view._remember(key, old_pixmap, old, preview_view._mtime(path), 'BODY')
+    old_result = view._rendered_page(request_for(view, target), view._generation, old)
+    view._remember(old_result, 'BODY')
     view._refresh()
     old_image = old_pixmap.toImage()
     if change == 'other-slide':
@@ -750,13 +750,11 @@ def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_p
         path.write_text('new saved revision')
     elif change == 'buffer':
         view.buffer[0] = 'new unsaved revision'
-        view.model.adhoc.value = (key, old_pixmap, 'Rendered from the editor buffer, not the saved file')
-        view.model.adhoc.text = view.buffer[0]
+        view.model.adhoc.hold(old_result, view.buffer[0], 'Rendered from the editor buffer, not the saved file')
     elif change == 'generation':
         view._invalidate()
         # A newer pane render owns the page, even with unchanged source.
-        view.model.adhoc.value = (key, old_pixmap, 'Newer render')
-        view.model.adhoc.text = view.buffer[0]
+        view.model.adhoc.hold(old_result, view.buffer[0], 'Newer render')
     release.set()
     for _ in range(500):
         qapp.processEvents()
@@ -984,81 +982,72 @@ def test_a_refresh_that_changes_nothing_rebuilds_neither_the_chips_nor_the_menu(
 
 
 def test_the_poll_recheck_of_an_unchanged_slide_keeps_its_page_and_note(pane, qapp):
-    from PySide6.QtGui import QPixmap
-
     view, target, path = pane
-    view._remember((target.key, view.state.view, view.language), QPixmap(8, 8), None,
-                   preview_view._mtime(path), 'BODY')
-
-    def settled():
-        view._image(target)
-        deadline = time.monotonic() + 10
-        while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
-            qapp.processEvents()
-        return view._image(target)[2]
-
+    page = page_record(request_for(view, target), 'green')
+    assert view.publish_refresh(target, 'BODY', preview_view._mtime(path), view.state.view, view.language,
+                                (None, page['images'][0], (), None), view._generation) == 'displayed'
     view.show()
-    note = settled()
-    assert note.startswith('Temporary preview')
+    wait_for_lookup(view, qapp)
+    assert_page(view, page, 0, 'Temporary preview')
+    note = view._status_chip.text()
     view._poll_selection()
-    assert view._image(target)[2] == note
+    assert_page(view, page, 0, note)
 
 
 def test_typing_keeps_the_last_page_marked_as_older(pane, qapp):
-    from PySide6.QtGui import QPixmap
-
     view, target, path = pane
-    page = QPixmap(8, 8)
-    view.model.pixmaps.put((target.key, view.state.view, view.language), page, preview_view._mtime(path),
-                      preview_view.text_sha256('BODY'), 'digest')
+    page = page_record(request_for(view, target), 'blue')
+    assert view.publish_refresh(target, 'BODY', preview_view._mtime(path), view.state.view, view.language,
+                                (None, page['images'][0], (), None), view._generation) == 'displayed'
     view.buffer[0] = 'BODY typed'
-    view._image(target)
-    deadline = time.monotonic() + 10
-    while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
-        qapp.processEvents()
-    shown, current, note = view._image(target)
-    assert shown.cacheKey() == page.cacheKey() and not current and note == preview_view.SOURCE_CHANGED
-    view._refresh()
+    view.buffer_changed(path)
+    pause(170)
+    wait_for_lookup(view, qapp)
+    assert_page(view, page, 0, preview_view.SOURCE_CHANGED)
     assert view._page.badge == preview_view.SOURCE_CHANGED
 
 
 def test_the_poll_recheck_keeps_the_step_list_until_the_store_answers(pane, qapp):
-    from PySide6.QtGui import QPixmap
-
     view, target, _ = pane
     key = view._current_steps(target)[0]
-    pages = [b'step 1', b'step 2', b'step 3']
-    view._steps_found(key, (pages, 2, None))                              # read from the store
-    view.model.steps.choice[target.source_path] = 2
-    view.model.steps.pixmap = shown = (key, 2, QPixmap(8, 8))
+    spec = request_for(view, target, all_steps=True)
+    pages = tuple(page_record(spec, 'red', 'blue')['images'])
+    result = preview_view._PageResult(view._generation, spec, 'current', pages=pages)
+    view._steps_found(key, result)
+    view._on_step_selected(1)
+    shown = view._page.pixmap
     view.show()
     view._poll_selection()
-    assert view.model.steps.pages[key] is pages and key in view.model.steps.recheck    # still shown while the store is asked
-    view._steps_found(key, (list(pages), 2, None))
-    assert view.model.steps.pixmap is shown and not view.model.steps.recheck          # same pages: nothing redrawn
+    assert view.model.steps.pages[key] is result and key in view.model.steps.recheck
+    updated = preview_view._PageResult(view._generation, spec, 'previous', pages=pages)
+    view._steps_found(key, updated)
+    assert view.model.steps.pages[key] is updated and key not in view.model.steps.recheck
+    assert view._page.pixmap is shown and 'Previous render' in view._status_chip.text()
     view._poll_selection()
-    view._steps_found(key, None)
-    assert key not in view.model.steps.pages                                    # no longer stored: counted again
+    view._steps_found(key, preview_view._PageResult(view._generation, spec, 'missing'))
+    assert key not in view.model.steps.pages
 
 
 def test_steps_rendered_here_survive_the_poll_when_the_store_has_none(pane, qapp, monkeypatch):
     """A slide that needs its deck never has standalone steps stored: dropping them re-rendered it every 5 s."""
     view, target, _ = pane
     key = view._current_steps(target)[0]
-    view._on_steps_ready(key, [b'step 1', b'step 2'], '')
+    spec = request_for(view, target, all_steps=True)
+    result = preview_view._PageResult(view._generation, spec, 'rendered', pages=(b'step 1', b'step 2'))
+    view._on_steps_ready(key, result, '')
     view.show()
     view._poll_selection()
-    view._steps_found(key, None)
-    assert view.model.steps.pages[key] == [b'step 1', b'step 2']
+    view._steps_found(key, preview_view._PageResult(view._generation, spec, 'missing'))
+    assert view.model.steps.pages[key] is result
     asked = []
-    monkeypatch.setattr(view, '_request_steps', lambda *a: asked.append(a[1]))
+    monkeypatch.setattr(view, '_queue_steps', lambda *a: asked.append(a[1]))
     monkeypatch.setattr(view, 'neighbours', lambda: [(target, None)])
     view._poll_selection()
     view._probe_steps()
     assert asked == []
     del view.model.steps.pages[key]
     view._probe_steps()
-    assert asked == [key, key]                                            # the slide and its neighbour (itself here)
+    assert asked == [key, key]    # the slide and its neighbour (itself here)
 
 
 def test_saving_the_slide_gives_its_steps_a_new_key(pane):
@@ -1069,3 +1058,211 @@ def test_saving_the_slide_gives_its_steps_a_new_key(pane):
     stat = path.stat()
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
     assert view._current_steps(target)[0] != before
+
+
+@pytest.fixture
+def stored_pages(pane, monkeypatch):
+    """Control when the display worker's captured lookup answers reach the pane."""
+    from concurrent.futures import Future
+
+    view, target, _ = pane
+    pending, choices = [], {}
+    renderer = view._renders.renderer(target.context)
+
+    def submit(work):
+        future = Future()
+        assert future.set_running_or_notify_cancel()
+        def lookup():
+            result = work()
+            return lambda: future.set_result(result)
+
+        pending.append(lookup)
+        return future
+
+    def choose(request, *, strict):
+        spec = request['spec']
+        return choices.get((spec.target.id_slug, spec.view, spec.options.all_steps), ('missing', None))
+
+    def answer():
+        while pending:
+            pending.pop(0)()()
+
+    monkeypatch.setattr(view._display_executor, 'submit', submit)
+    monkeypatch.setattr(preview_view.render_lookup, 'select', choose)
+    monkeypatch.setattr(renderer.store, 'pages', lambda record: record['images'])
+    view.app.background = SimpleNamespace(renderer=renderer)
+    return choices, pending, answer
+
+
+def page_record(spec, *colors, source_hash=None):
+    from io import BytesIO
+    from PIL import Image
+
+    images = []
+    for color in colors:
+        png = BytesIO()
+        Image.new('RGB', (64, 64), color).save(png, 'PNG')
+        images.append(png.getvalue())
+    return dict(unit=spec.unit.label, images=images, pages=len(images), manifest=[
+        ['project', spec.revision.path.relative_to(spec.target.context.root).as_posix(),
+         source_hash or spec.revision.content_hash],
+    ])
+
+
+def request_for(view, target, *, all_steps=False):
+    return preview_view.PreviewRequest(
+        target, preview_view.SourceRevision.capture(target.source_path), view.state.view, view.language,
+        preview_view.RenderOptions(all_steps=all_steps))
+
+
+def wait_for_lookup(view, qapp):
+    deadline = time.monotonic() + 5
+    while view._checking() and time.monotonic() < deadline:
+        qapp.processEvents()
+        time.sleep(.01)
+    assert not view._checking()
+
+
+def assert_page(view, record, index, label):
+    assert view._page.pixmap is not None
+    assert view._page.pixmap.toImage() == preview_view.QImage.fromData(record['images'][index])
+    assert label in view._status_chip.text()
+
+
+def test_switching_selection_waits_for_its_lookup_even_with_read_ahead(pane, stored_pages):
+    import hashlib
+
+    view, one, path = pane
+    choices, pending, answer = stored_pages
+    view.buffer[0] = None
+    path.write_text(r'\setSlideVersion{1-0-0}')
+    first = page_record(request_for(view, one), 'red')
+    choices[one.id_slug, 'instructor', False] = 'current', first
+    view.show_slide(one, None, 'One', '')
+    answer()
+    assert_page(view, first, 0, 'v1.0.0')
+    view.show()
+    view._poll_selection()
+    old_lookup = pending.pop(0)()
+
+    second_path = path.with_name('def-EN-Two-current.tex')
+    second_path.write_text(r'\setSlideVersion{2-0-0}')
+    two = preview_target.for_path(one.context, second_path)
+    second = page_record(request_for(view, two), 'blue')
+    data = second['images'][0]
+    context = (view._deck_name(), view.state.view, view.language)
+    ahead = view.model.ahead
+    ahead.switch_context(context)
+    ident = (two.key, view.state.view, view.language, preview_view._mtime(second_path))
+    ahead.keep_compressed(ident, data, hashlib.sha256(data).hexdigest())
+    choices[two.id_slug, 'instructor', False] = 'current', second
+    view.buffer[0] = None
+    view.show_slide(two, None, 'Two', '')
+    view._settled()
+    assert view._page.pixmap is None and view._page.message == preview_view.LOADING
+    assert view._status_chip.text() == preview_view.LOADING
+    answer()
+    old_lookup()
+    assert_page(view, second, 0, 'v2.0.0')
+
+
+def test_late_stored_steps_cannot_replace_the_selected_view(pane, stored_pages):
+    from dataclasses import replace
+
+    view, target, path = pane
+    choices, pending, answer = stored_pages
+    view.buffer[0] = None
+    path.write_text(r'\setSlideVersion{1-0-0}' '\n' r'\onslide<2>{x}')
+    target = replace(target, macro='slidestep', steps='2')
+    original = page_record(request_for(view, target, all_steps=True), 'red', 'orange')
+    choices[target.id_slug, 'instructor', True] = 'current', original
+    view.show_slide(target, None, 'One', '')
+    view._settled()
+    late = pending.pop()()
+    view.state.set_view('after-course')
+    selected = page_record(request_for(view, target, all_steps=True), 'blue', 'green')
+    choices[target.id_slug, 'after-course', True] = 'current', selected
+    view._on_step_selected(1)
+    answer()
+    assert_page(view, selected, 0, 'After · EN · v1.0.0 · Step 1/2')
+    late()
+    assert_page(view, selected, 0, 'After · EN · v1.0.0 · Step 1/2')
+
+
+def test_new_lookup_labels_the_record_it_found(pane, stored_pages):
+    view, target, path = pane
+    choices, _, answer = stored_pages
+    view.buffer[0] = None
+    path.write_text(r'\setSlideVersion{2-0-0}')
+    previous = page_record(request_for(view, target), 'red', 'orange', source_hash='old content')
+    choices[target.id_slug, 'instructor', False] = 'previous', previous
+    view.show_slide(target, None, 'One', '')
+    view._on_step_selected(1)
+    answer()
+    assert_page(view, previous, 0, 'Previous render · Instructor · EN · Unknown revision · Step 1/2')
+    assert 'v2.0.0' not in view._status_chip.text()
+
+
+def test_dependency_change_updates_the_label_with_identical_pixels(pane, qapp):
+    from slidemage import render_evidence
+
+    view, target, path = pane
+    view.buffer[0] = None
+    path.write_text(r'\setSlideVersion{1-0-0}')
+    dependency = target.context.root / 'dependency.tex'
+    dependency.write_text('before')
+    spec = request_for(view, target)
+    renderer = view._renders.renderer(target.context)
+    resolver = renderer.resolver
+    manifest = resolver.build_manifest([str(path), str(dependency)])
+    validation = render_evidence.ValidationPass()
+    inventory = render_evidence.search_inventory(target.context.root, validation.build_env(target.context))
+    record = page_record(spec, 'blue', 'green')
+    pdf = pdf_at(target.context.root / 'input.pdf')
+    renderer.store.put(resolver.fast_key(spec.unit), pdf, record['images'], dict(
+        unit=spec.unit.label, template=spec.unit.template, manifest=manifest.entries,
+        inventory=render_evidence.inventory_state(inventory, [path, dependency]),
+        frame_number=spec.unit.frame_number, rendered_at=time.time()))
+    view.show_slide(target, None, 'One', '')
+    view._on_step_selected(1)
+    view.show()
+
+    wait_for_lookup(view, qapp)
+    assert_page(view, record, 0, 'Instructor · EN · v1.0.0 · Step 1/2')
+    assert 'Previous render' not in view._status_chip.text()
+    dependency.write_text('after')
+    view._poll_selection()
+    wait_for_lookup(view, qapp)
+    assert_page(view, record, 0, 'Previous render · Instructor · EN · v1.0.0 · Step 1/2')
+
+
+def test_overwrite_with_same_stat_and_version_rejects_an_old_non_final_step(pane, stored_pages):
+    from dataclasses import replace
+    import os
+
+    view, target, _ = pane
+    choices, pending, answer = stored_pages
+    target = replace(target, version='1-0-0', macro='slidestep', steps='2')
+    path = target.source_path
+    version = r'\setSlideVersion{1-0-0}'
+    path.write_text(version + '\n' + r'\onslide<2>{X}')
+    view.buffer[0] = None
+    old = page_record(request_for(view, target, all_steps=True), 'red', 'orange')
+    choices[target.id_slug, 'instructor', True] = 'current', old
+    view.set_step_choice(path, 1)
+    view.show_slide(target, None, 'One', '')
+    view._settled()
+    late = pending.pop()()
+
+    stat = path.stat()
+    path.write_text(version + '\n' + r'\onslide<2>{Y}')
+    os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+    assert (path.stat().st_size, path.stat().st_mtime_ns) == (stat.st_size, stat.st_mtime_ns)
+    selected = page_record(request_for(view, target, all_steps=True), 'blue', 'green')
+    choices[target.id_slug, 'instructor', True] = 'current', selected
+    view.show_slide(target, None, 'One', '')
+    assert view._page.pixmap is None and view._page.message == preview_view.LOADING
+    answer()
+    assert_page(view, selected, 0, 'Instructor · EN · v1.0.0 · Step 1/2')
+    late()
+    assert_page(view, selected, 0, 'Instructor · EN · v1.0.0 · Step 1/2')

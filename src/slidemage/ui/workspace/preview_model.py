@@ -6,7 +6,7 @@ The pane (preview_view.PreviewPane) owns the widgets, the timers, the worker thr
 result from a worker back to the GUI thread. The state those results land in lives here, in plain Python classes
 without widgets or timers (QImage and QPixmap stay in the values):
 
-- `DisplayCache`: decoded pages of this session's saved renders, shown while a return visit is validated.
+- `DisplayCache`: decoded pages of this session's saved renders, reusable after the selected lookup.
 - `ReadAhead`: the stored pages of the deck's view, read ahead by a worker of its own.
 - `StepState`: the page lists of all-steps renders, the step picked per slide, the scans of the slides.
 - `Lookups`: the render store lookups out per slot, and the chooser's answer for the slide on show.
@@ -20,18 +20,19 @@ the signal's slot calls into this module on the GUI thread. No method locks: not
 """
 from __future__ import annotations
 
-import hashlib
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Optional
+from typing import TYPE_CHECKING, Callable, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage, QPixmap
 
-from ... import render_lookup, reveal_steps, slide_snapshot
-from ...preview_requests import PreviewRequest, SourceRevision
+from ... import reveal_steps, slide_snapshot
+
+if TYPE_CHECKING:
+    from .preview_view import _PageResult
 
 DISPLAY_WIDTH = slide_snapshot.FULL_SIZE[0]   # a page held for display is at most a render's full width: a large or
 # high-DPI pane shows that much, so a smaller copy would look softer than the current page
@@ -49,16 +50,15 @@ SCAN_CACHE = 64          # slide scans kept
 class Shown:
     """A decoded whole-slide page of a saved render, as it was when it was made."""
     pixmap: QPixmap
-    mtime: int                      # of the slide's source file
+    mtime: int | None               # of the slide's source file
     content_hash: Optional[str]     # of the text rendered (the saved file's)
     image_hash: str                 # of the bytes the pixels came from: the same image is never decoded twice
 
 
 class DisplayCache:
     """Decoded pages for display, newest last: (target.key, view, language) -> Shown. GUI thread only. Only saved
-    whole-slide renders go in (never a draft or a part of a slide), at display size and within a byte budget. What
-    is held is not current: only the selection's validation makes a page current; the revision only says whether
-    the page may be shown, marked as being checked, while that runs."""
+    whole-slide renders go in (never a draft or a part of a slide), at display size and within a byte budget.
+    A lookup provides the digest for reuse. The source hash can identify an older page after a lookup miss."""
 
     def __init__(self) -> None:
         self._items: OrderedDict[tuple, Shown] = OrderedDict()
@@ -79,7 +79,7 @@ class DisplayCache:
             self._items.move_to_end(key)
         return item
 
-    def put(self, key: tuple, pixmap: QPixmap, mtime: int, content_hash: Optional[str], image_hash: str) -> QPixmap:
+    def put(self, key: tuple, pixmap: QPixmap, mtime: int | None, content_hash: Optional[str], image_hash: str) -> QPixmap:
         """Keep `pixmap` at display size; the pixmap held (to show) is returned."""
         if pixmap.width() > DISPLAY_WIDTH:
             pixmap = pixmap.scaledToWidth(DISPLAY_WIDTH, Qt.TransformationMode.SmoothTransformation)
@@ -100,35 +100,10 @@ def display_pixmap(pixmap: QPixmap) -> QPixmap:
     return pixmap
 
 
-def preload_page(background, target, view: str, language: str, data: Optional[bytes], decode: bool):
-    """(bytes, digest, QImage or None) of the stored whole-slide page, or None. READ-AHEAD WORKER THREAD: `data`
-    is the image already held (then only decoded), else the store is asked; `decode` decodes it too."""
-    if data is None:
-        time.sleep(PRELOAD_PAUSE)
-        renderer = background.renderer
-        if renderer is None:
-            return None
-        try:
-            spec = PreviewRequest(target, SourceRevision.capture(target.source_path), view, language)
-            _state, record = render_lookup.select(dict(resolver=renderer.resolver, unit=spec.unit, spec=spec), strict=False)
-            data = renderer.store.page(record, record['pages']) if record is not None else None
-        except (OSError, ValueError):
-            return None
-        if data is None:
-            return None
-    image = None
-    if decode:
-        image = QImage()
-        if not image.loadFromData(data):
-            return None
-    return data, hashlib.sha256(data).hexdigest(), image
-
-
 class ReadAhead:
     """The stored pages of the deck's view, read ahead outward from the slide on show: the nearest PREFETCHED decoded
     (ident -> (QPixmap, digest)), the others as compressed images (ident -> (bytes, digest), at most PRELOAD_BYTES).
-    Keyed with the file's mtime, so they outlive a change of slide, unlike the lookups, and the slide scrolled or
-    clicked to shows at once. One deck, view and language: `context`. GUI thread only; the reads themselves run on
+    Keyed with the file's mtime for scheduling. The selected lookup authorizes reuse by image digest. One deck, view and language: `context`. GUI thread only; the reads themselves run on
     the pane's prefetch executor (`preload_page`), their futures are kept here to be cancelled."""
 
     def __init__(self) -> None:
@@ -215,16 +190,18 @@ class ReadAhead:
         self.compressed[ident] = (data, digest)
         self.compressed_bytes += len(data)
 
-    def page(self, ident, context: tuple) -> Optional[tuple]:
-        """(QPixmap, digest) of a page read ahead for `ident` in `context`: decoded already, or decoded now from
-        its bytes (a few milliseconds), or None."""
+    def page(self, ident, context: tuple, digest: str) -> Optional[tuple]:
+        """Pixels from read-ahead whose digest matches the selected lookup."""
+
         if self.context != context:
             return None
         if ident in self.prefetched:
             self.prefetched.move_to_end(ident)
-            return self.prefetched[ident]
+            entry = self.prefetched[ident]
+            if entry[1] == digest:
+                return entry
         held = self.compressed.get(ident)
-        if held is None:
+        if held is None or held[1] != digest:
             return None
         pixmap = QPixmap()
         if not pixmap.loadFromData(held[0]):
@@ -248,10 +225,10 @@ class StepState:
     includes the pane's generation, so a list of before an invalidation is never found again."""
 
     def __init__(self) -> None:
-        self.pages: OrderedDict[tuple, list[bytes]] = OrderedDict()
+        self.pages: OrderedDict[tuple, _PageResult] = OrderedDict()
         self.choice: dict[Path, int] = {}      # the step picked per slide; none: the last one
-        self.pixmap: Optional[tuple[tuple, int, QPixmap]] = None
-        self.image: Optional[tuple[tuple, int, QImage]] = None   # the picked step of a stored render, decoded off-thread
+        self.pixmap: Optional[tuple[str, QPixmap]] = None   # last selected stored page, by image digest
+        self.image: Optional[tuple[str, QImage]] = None    # a step decoded by the display worker
         self.scans: dict[tuple, reveal_steps.SlideScan] = {}
         self.failed: set[tuple] = set()        # page lists that did not render: not asked for again
         self.recheck: set[tuple] = set()       # saved page lists shown until the store confirms or replaces them
@@ -271,49 +248,38 @@ class StepState:
         """Ask the store again for the saved lists, but keep showing them until it answers."""
         self.recheck = {key for key in self.pages if key[0] != 'draft'}
 
-    def keep(self, key: tuple, pages: list[bytes]) -> None:
+    def keep(self, key: tuple, result: _PageResult) -> None:
         """Hold the list rendered here (not from the store); at most STEP_CACHE, the longest unused giving way."""
-        self.pages[key] = pages
+        self.pages[key] = result
         self.pages.move_to_end(key)
         self.stored.discard(key)
         while len(self.pages) > STEP_CACHE:
             old, _ = self.pages.popitem(last=False)
             self.stored.discard(old)
 
-    def rendered(self, key: tuple, pages: list[bytes], error: str) -> bool:
+    def rendered(self, key: tuple, result: _PageResult | None, error: str) -> bool:
         """The step queue delivered a list (or its failure). True when `pages` was kept."""
         if error:
             self.failed.add(key)
             return False
         self.failed.discard(key)
-        self.keep(key, pages)
+        self.keep(key, result)
         return True
 
-    def read(self, key: tuple, found) -> tuple[str, Optional[Callable[[], None]]]:
-        """The store answered for `key` with `found` = (pages, step, QImage or None), or None. Returns (what
-        happened, the render to queue if the store had none): 'dropped' (a list the store held is no longer there:
-        counted again), 'none', 'same' (the 5 s re-check found what is shown; the render is not wanted) or 'kept' (the render is not wanted either)."""
+    def read(self, key: tuple, result: _PageResult | None) -> tuple[bool, Optional[Callable[[], None]]]:
+        """Update the store's answer, returning whether the list needs refreshing and any render to queue."""
         render = self.count_after.pop(key, None)
         recheck = key in self.recheck
         self.recheck.discard(key)
-        if found is None:
+        if result is None or not result.pages:
             if recheck and key in self.stored:
-                # The store no longer has them as current (settings, dependencies): count again. Pages this session
-                # rendered stay: a slide that needs its deck never has standalone steps stored (that looped).
                 self.pages.pop(key, None)
                 self.stored.discard(key)
-                self.pixmap = None
-                return 'dropped', render
-            return 'none', render
-        pages, step, image = found
-        if recheck and self.pages.get(key) == pages:
-            return 'same', None
-        self.pixmap = None
-        self.keep(key, pages)
+                return True, render
+            return False, render
+        self.keep(key, result)
         self.stored.add(key)
-        if image is not None:
-            self.image = (key, step, image)
-        return 'kept', None
+        return True, None
 
     def scan(self, key: tuple, make: Callable[[], reveal_steps.SlideScan]) -> reveal_steps.SlideScan:
         """The scan held for `key`, else `make()`; at most SCAN_CACHE, the oldest giving way."""
@@ -334,7 +300,7 @@ class Lookups:
 
     def __init__(self) -> None:
         self.slots: dict = {}                 # slot -> (identity with the generation first, Future)
-        self.stored: Optional[tuple] = None   # identity, pixmap, digest, chooser state, record
+        self.stored: Optional[_PageResult] = None
         self.asked = None                     # what the page was last looked up for; the poll asks again
 
     def __contains__(self, slot) -> bool:
@@ -372,53 +338,34 @@ class Lookups:
 
 
 class AdhocBuffer:
-    """The latest render of the editor's buffer (or of a slide that needs its deck): a temporary page, shown until
-    the store can answer for the text. `value` is (target.key + view + language, QPixmap, note), `text` what was
-    rendered, `spec` its request (None: a whole-slide render of the buffer shown with no store check), `full`
-    whether it is a whole slide the step bar may use. GUI thread only."""
+    """The latest render made for the pane, held while the store cannot supply its page."""
 
     def __init__(self) -> None:
-        self.value: Optional[tuple[tuple, QPixmap, str]] = None
-        self.spec = None
+        self.value: Optional[_PageResult] = None
         self.text: Optional[str] = None
+        self.note = ""
         self.full = False
+
+    @property
+    def spec(self):
+        return self.value.request if self.value is not None else None
 
     def holds(self, key: tuple) -> bool:
-        return self.value is not None and self.value[0] == key
+        return self.value is not None and self.value.key == key
 
-    def forget(self, *, full: bool = False) -> None:
-        """Another slide (or the store has the page now): no temporary page. `full` also clears the whole-slide
-        mark; the text stays, as it only matters while a page is held."""
-        self.value = self.spec = None
-        if full:
-            self.full = False
-
-    def hold_saved(self, key: tuple, pixmap: QPixmap, text: Optional[str]) -> None:
-        """The saved render of the slide on show, kept as temporary until the store can answer."""
-        self.value = (key, pixmap, '')
-        self.text = text
-        self.spec = None
+    def forget(self) -> None:
+        self.value = None
         self.full = False
 
-    def hold_render(self, key: tuple, pixmap: QPixmap, note: str, text: Optional[str], full: bool, spec) -> None:
-        """A render of the pane that is not a saved whole slide (the buffer's, or one that needs its deck)."""
-        self.value = (key, pixmap, note)
-        self.text = text
-        self.full = full
-        self.spec = spec
-
-    def hold_batch(self, key: tuple, pixmap: QPixmap, note: str, text: str, spec) -> None:
-        """A buffer render published by a batch of all views."""
-        self.value = (key, pixmap, note)
-        self.text = text
-        self.spec = spec
+    def hold(self, result: _PageResult, text: str, note: str = "", *, full: bool = False) -> None:
+        self.value, self.text, self.note, self.full = result, text, note, full
 
 
 class PreviewModel:
     """The state of one Preview pane. The pane calls the `invalidate_*` method that says what changed."""
 
     def __init__(self) -> None:
-        # Decoded pages of this session's saved renders, shown while a return visit is validated.
+        # Decoded pages of this session's saved renders, reusable after the selected lookup.
         self.pixmaps = DisplayCache()
         self.ahead = ReadAhead()
         self.steps = StepState()
@@ -442,4 +389,5 @@ class PreviewModel:
         self.ahead.drop()
         self.lookups.close()
         self.pixmaps.clear()
-        self.steps.pixmap = self.steps.image = None
+        self.steps.invalidate()
+        self.adhoc.forget()

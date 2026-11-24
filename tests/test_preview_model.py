@@ -4,6 +4,7 @@
 
 from concurrent.futures import Future
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QBuffer, QByteArray, QIODevice
@@ -63,7 +64,7 @@ def test_decoded_pages_are_bounded_and_the_longest_unused_gives_way(qapp):
     for ident in ids[:pm.PREFETCHED]:
         ahead.hold_decoded(ident, QPixmap(4, 4), 'd')
     ahead.context = ('deck', 'instructor', 'EN')
-    assert ahead.page(ids[0], ahead.context) is not None      # used: the next one to go is ids[1]
+    assert ahead.page(ids[0], ahead.context, 'd') is not None      # used: the next one to go is ids[1]
     ahead.hold_decoded(ids[-1], QPixmap(4, 4), 'd')
     assert len(ahead.prefetched) == pm.PREFETCHED and ids[1] not in ahead.prefetched and ids[0] in ahead.prefetched
 
@@ -88,8 +89,9 @@ def test_a_page_read_ahead_is_found_only_in_its_context_and_decoded_from_its_byt
     context = ('deck', 'instructor', 'EN')
     ahead.switch_context(context)
     ahead.keep_compressed(ident, png(), 'digest')
-    assert ahead.page(ident, ('deck', 'after-course', 'EN')) is None
-    pixmap, digest = ahead.page(ident, context)
+    assert ahead.page(ident, ('deck', 'after-course', 'EN'), 'digest') is None
+    assert ahead.page(ident, context, 'other digest') is None
+    pixmap, digest = ahead.page(ident, context, 'digest')
     assert (pixmap.width(), digest) == (8, 'digest') and ident in ahead.prefetched
 
 
@@ -142,9 +144,9 @@ def test_the_step_pick_a_failure_and_the_scans_survive_an_invalidation_the_lists
     steps.stored.add(key)
     steps.recheck.add(key)
     steps.count_after[key] = lambda: None
-    steps.pixmap, steps.image = (key, 2, QPixmap(4, 4)), (key, 2, QImage())
+    steps.pixmap = ('digest', QPixmap(4, 4))
     steps.invalidate()
-    assert not (steps.pages or steps.stored or steps.recheck or steps.count_after or steps.pixmap or steps.image)
+    assert not (steps.pages or steps.stored or steps.recheck or steps.count_after or steps.pixmap)
     assert steps.choice == {path: 2} and steps.failed == {('saved', 'bad', 1)} and steps.scans == {('a', 1): 'scan'}
 
 
@@ -156,40 +158,39 @@ def test_the_poll_rechecks_saved_lists_and_not_drafts(qapp):
     assert steps.recheck == {('saved', 'a', 1)}
 
 
-def test_the_store_confirming_the_same_pages_changes_nothing_and_a_new_list_is_kept(qapp):
+def test_the_store_updates_the_result_even_when_pages_are_equal(qapp):
     steps = pm.StepState()
-    key, pages = ('saved', 'a', 1), [b'1', b'2']
-    assert steps.read(key, (pages, 2, None))[0] == 'kept' and key in steps.stored
+    key = ('saved', 'a', 1)
+    current = SimpleNamespace(pages=(b'1', b'2'), status='current')
+    assert steps.read(key, current)[0] and key in steps.stored
     steps.recheck.add(key)
-    steps.pixmap = shown = (key, 2, QPixmap(4, 4))
-    assert steps.read(key, (list(pages), 2, None))[0] == 'same' and steps.pixmap is shown and not steps.recheck
-    steps.recheck.add(key)
-    image = QImage()
-    assert steps.read(key, ([b'1', b'2', b'3'], 3, image))[0] == 'kept'
-    assert steps.pixmap is None and steps.image == (key, 3, image)
+    steps.pixmap = shown = ('digest', QPixmap(4, 4))
+    previous = SimpleNamespace(pages=current.pages, status='previous')
+    assert steps.read(key, previous)[0]
+    assert steps.pages[key] is previous and steps.pixmap is shown and not steps.recheck
 
 
 def test_a_stored_list_the_store_no_longer_has_is_dropped_a_rendered_one_stays(qapp):
     steps = pm.StepState()
     stored, rendered = ('saved', 'a', 1), ('saved', 'b', 1)
-    steps.read(stored, ([b'1', b'2'], 2, None))
+    steps.read(stored, SimpleNamespace(pages=(b'1', b'2')))
     steps.rendered(rendered, [b'1', b'2'], '')
     steps.recheck_saved()
-    assert steps.read(stored, None)[0] == 'dropped' and stored not in steps.pages
-    assert steps.read(rendered, None)[0] == 'none' and rendered in steps.pages     # needs its deck: never stored
-    assert steps.read(rendered, None)[0] == 'none'
+    assert steps.read(stored, None)[0] and stored not in steps.pages
+    assert not steps.read(rendered, None)[0] and rendered in steps.pages     # needs its deck: never stored
+    assert not steps.read(rendered, None)[0]
 
 
 def test_a_lookup_that_found_nothing_hands_back_the_render_to_queue_once(qapp):
     steps = pm.StepState()
     key, asked = ('saved', 'a', 1), []
     steps.count_after[key] = lambda: asked.append(1)
-    outcome, render = steps.read(key, None)
-    assert outcome == 'none'
+    changed, render = steps.read(key, None)
+    assert not changed
     render()
     assert asked == [1] and key not in steps.count_after
     steps.count_after[key] = lambda: asked.append(2)
-    assert steps.read(key, ([b'1'], 1, None))[1] is None and not steps.count_after   # found: no render wanted
+    assert steps.read(key, SimpleNamespace(pages=(b'1',)))[1] is None and not steps.count_after   # found: no render wanted
 
 
 def test_a_failed_count_is_remembered_until_the_list_arrives(qapp):
@@ -234,22 +235,21 @@ def test_cancelling_all_lookups_drops_the_slots_but_not_the_others_answers_elsew
 
 def test_the_adhoc_page_is_held_by_key_and_forgotten_with_the_slide(qapp):
     adhoc = pm.AdhocBuffer()
-    page, key = QPixmap(4, 4), ('slide', 'instructor', 'EN')
-    adhoc.hold_render(key, page, 'note', 'text', True, 'spec')
+    key = ('slide', 'instructor', 'EN')
+    result = SimpleNamespace(key=key, request='spec')
+    adhoc.hold(result, 'text', 'note', full=True)
     assert adhoc.holds(key) and not adhoc.holds(('other', 'instructor', 'EN')) and adhoc.full
-    adhoc.hold_saved(key, page, 'saved text')
-    assert adhoc.value == (key, page, '') and adhoc.spec is None and not adhoc.full and adhoc.text == 'saved text'
-    adhoc.hold_batch(key, page, 'batch', 'b', 'spec')
-    assert adhoc.value[2] == 'batch' and adhoc.spec == 'spec'
+    adhoc.hold(result, 'saved text')
+    assert adhoc.value is result and not adhoc.full and adhoc.text == 'saved text'
     adhoc.forget()
-    assert adhoc.value is None and adhoc.spec is None and adhoc.text == 'b'
+    assert adhoc.value is None and adhoc.spec is None
 
 
 def test_invalidating_the_selection_keeps_what_a_return_visit_needs(qapp):
     model = pm.PreviewModel()
     key = ('slide', 'instructor', 'EN')
     model.pixmaps.put(key, QPixmap(4, 4), 1, 'h', 'd')
-    model.adhoc.hold_saved(key, QPixmap(4, 4), 'text')
+    model.adhoc.hold(SimpleNamespace(key=key), 'text')
     model.steps.choice[Path('a.tex')] = 3
     model.steps.keep(('saved', 'a', 1), [b'1'])
     future = Future()
