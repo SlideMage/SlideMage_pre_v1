@@ -55,7 +55,7 @@ def pane(qapp, tmp_path, monkeypatch):
     # trigger cyclic collection of this fixture's widgets and pixmaps.
     from PySide6.QtCore import QCoreApplication, QEvent
     view._dispose()
-    view._pixmaps.clear()
+    view.model.pixmaps.clear()
     view._adhoc = None
     view._page.pixmap = None
     from shiboken6 import isValid
@@ -460,13 +460,13 @@ def test_session_pixmaps_are_bounded_and_keep_the_most_recent(pane, tmp_path):
     view, target, _ = pane
     pixmap = QPixmap(1, 1)
     for i in range(13):
-        view._pixmaps.put((("old", i), "instructor", "EN"), pixmap, 0, None, "")
+        view.model.pixmaps.put((("old", i), "instructor", "EN"), pixmap, 0, None, "")
     pdf = pdf_at(tmp_path / "recent.pdf")
     view._start(lambda: pdf, view._job(target))
     view._run(*view.launched[0])
-    assert len(view._pixmaps) == 12
-    assert (target.key, "instructor", "EN") in view._pixmaps
-    assert (("old", 0), "instructor", "EN") not in view._pixmaps
+    assert len(view.model.pixmaps) == 12
+    assert (target.key, "instructor", "EN") in view.model.pixmaps
+    assert (("old", 0), "instructor", "EN") not in view.model.pixmaps
 
 
 def test_actual_parent_destruction_closes_lifetime_and_discards_worker_result(
@@ -615,7 +615,7 @@ def test_composite_preview_does_not_publish_an_obsolete_image(pane, tmp_path, mo
         else:
             path.unlink()
     view.finish_render(request)
-    assert view._adhoc is None and not view._pixmaps
+    assert view._adhoc is None and not view.model.pixmaps
 
 
 @pytest.mark.parametrize('debounce', [False, True])
@@ -922,9 +922,9 @@ def test_display_cache_holds_display_size_pages_within_its_byte_budget(qapp):
 def test_pane_cache_is_cleared_with_the_pane(pane):
     from PySide6.QtGui import QPixmap
     view, target, _ = pane
-    view._pixmaps.put((target.key, "instructor", "EN"), QPixmap(8, 8), 0, None, "")
+    view.model.pixmaps.put((target.key, "instructor", "EN"), QPixmap(8, 8), 0, None, "")
     view._dispose()
-    assert len(view._pixmaps) == 0
+    assert len(view.model.pixmaps) == 0
 
 
 def test_page_view_paints_from_a_scaled_copy_kept_until_the_size_changes(qapp):
@@ -1009,7 +1009,7 @@ def test_typing_keeps_the_last_page_marked_as_older(pane, qapp):
 
     view, target, path = pane
     page = QPixmap(8, 8)
-    view._pixmaps.put((target.key, view.state.view, view.language), page, preview_view._mtime(path),
+    view.model.pixmaps.put((target.key, view.state.view, view.language), page, preview_view._mtime(path),
                       preview_view.text_sha256('BODY'), 'digest')
     view.buffer[0] = 'BODY typed'
     view._image(target)

@@ -61,6 +61,8 @@ from .version_bar import VersionBar
 from ..kit.widgets import Button, Chip, ElidedLabel, PopoverMenu, SplitButton, Surface, clear_layout
 from . import render_check
 from .menus import VIEW_LABELS
+from .preview_model import (DISPLAY_BYTES, DISPLAY_ENTRIES, DISPLAY_WIDTH, PREFETCHED, PRELOAD_BYTES, PRELOAD_PAUSE,  # noqa: F401
+                            PRELOAD_RETRY, DisplayCache, PreviewModel, preload_page)
 from .reveal_bar import RevealBar, RowSpec
 from .state import VIEWS, WorkspaceState
 
@@ -76,17 +78,9 @@ PANE_SIDE_MARGIN = SPACE.xl    # the Preview's margin left and right (chips, pag
 PAGE_SIDE_INSET = 8      # the page inside its area, left and right: the shadow's room
 PROBE_MS = 1500          # idle time before the step bar counts a slide's steps in the background
 SETTLE_MS = 150          # the selection must rest this long before the step bar starts counting the slide's steps
-DISPLAY_WIDTH = slide_snapshot.FULL_SIZE[0]   # a page held for display is at most a render's full width: a large or
-# high-DPI pane shows that much, so a smaller copy would look softer than the current page
-DISPLAY_ENTRIES = 12     # pages held decoded for display ...
-DISPLAY_BYTES = 64 << 20 # ... and at most this much memory for them (width x height x 4 each)
 CHECKING = "Checking current source and settings…"
 STEP_CACHE = 12          # page lists kept (each is a slide's steps as compressed images)
 NEIGHBOURS = 4           # slides around the one on show whose steps are counted while the pane is idle
-PREFETCHED = 20          # stored pages of the nearest slides held decoded, ready for the next slide (about 8 MB each)
-PRELOAD_BYTES = 512 << 20   # stored page images of the rest of the deck's view held compressed, decoded when shown
-PRELOAD_PAUSE = 0.01     # seconds the read-ahead worker rests before each store lookup, so the GUI thread gets its turn
-PRELOAD_RETRY = 120.0    # seconds before a slide whose store had no page is asked again
 SCROLLING_MS = 300       # slide changes closer than this are scrolling: no checks until the selection rests
 LOADING = "Loading…"
 SOURCE_CHANGED = "Source changed"   # the page shows an older text: said on the page and in the status
@@ -212,78 +206,6 @@ def _discard_job(job: _Job) -> None:
         shutil.rmtree(job.pdf.parent, ignore_errors=True)
 
 
-@dataclass
-class _Shown:
-    """A decoded whole-slide page of a saved render, as it was when it was made."""
-    pixmap: QPixmap
-    mtime: int                      # of the slide's source file
-    content_hash: Optional[str]     # of the text rendered (the saved file's)
-    image_hash: str                 # of the bytes the pixels came from: the same image is never decoded twice
-
-
-class DisplayCache:
-    """Decoded pages for display, newest last: (target.key, view, language) -> _Shown. GUI thread only. Only saved
-    whole-slide renders go in (never a draft or a part of a slide), at display size and within a byte budget. What
-    is held is not current: only the selection's validation makes a page current; the revision only says whether
-    the page may be shown, marked as being checked, while that runs."""
-
-    def __init__(self) -> None:
-        self._items: OrderedDict[tuple, _Shown] = OrderedDict()
-
-    def __len__(self) -> int:
-        return len(self._items)
-
-    def __contains__(self, key) -> bool:
-        return key in self._items
-
-    @property
-    def bytes(self) -> int:
-        return sum(item.pixmap.width() * item.pixmap.height() * 4 for item in self._items.values())
-
-    def get(self, key: tuple) -> Optional[_Shown]:
-        item = self._items.get(key)
-        if item is not None:
-            self._items.move_to_end(key)
-        return item
-
-    def put(self, key: tuple, pixmap: QPixmap, mtime: int, content_hash: Optional[str], image_hash: str) -> QPixmap:
-        """Keep `pixmap` at display size; the pixmap held (to show) is returned."""
-        if pixmap.width() > DISPLAY_WIDTH:
-            pixmap = pixmap.scaledToWidth(DISPLAY_WIDTH, Qt.TransformationMode.SmoothTransformation)
-        self._items[key] = _Shown(pixmap, mtime, content_hash, image_hash)
-        self._items.move_to_end(key)
-        while len(self._items) > 1 and (len(self._items) > DISPLAY_ENTRIES or self.bytes > DISPLAY_BYTES):
-            self._items.popitem(last=False)
-        return pixmap
-
-    def clear(self) -> None:
-        self._items.clear()
-
-
-def _preload_page(background, target, view: str, language: str, data: Optional[bytes], decode: bool):
-    """(bytes, digest, QImage or None) of the stored whole-slide page, or None. Runs on the read-ahead worker: `data`
-    is the image already held (then only decoded), else the store is asked; `decode` decodes it too."""
-    if data is None:
-        time.sleep(PRELOAD_PAUSE)
-        renderer = background.renderer
-        if renderer is None:
-            return None
-        try:
-            spec = PreviewRequest(target, SourceRevision.capture(target.source_path), view, language)
-            _state, record = render_lookup.select(dict(resolver=renderer.resolver, unit=spec.unit, spec=spec), strict=False)
-            data = renderer.store.page(record, record['pages']) if record is not None else None
-        except (OSError, ValueError):
-            return None
-        if data is None:
-            return None
-    image = None
-    if decode:
-        image = QImage()
-        if not image.loadFromData(data):
-            return None
-    return data, hashlib.sha256(data).hexdigest(), image
-
-
 class _Lifetime:
     """Plain Python receiver: it survives QObject destruction and queued results."""
 
@@ -301,14 +223,14 @@ class _Lifetime:
                 owner._batch_cancel.set()
             owner._display_executor.shutdown(wait=False, cancel_futures=True)
             owner._prefetch_executor.shutdown(wait=False, cancel_futures=True)
-            owner._drop_preloaded()
+            owner.model.ahead.drop()
             owner._lookups.clear()
             owner._pdf_copies.close()
             owner._renders.close()
             owner._steps.close()
             owner._pending = None
             owner._generation += 1
-            owner._pixmaps.clear()
+            owner.model.pixmaps.clear()
             owner._stored = None
             owner._step_pixmap = owner._step_image = None
         if self.job is not None:
@@ -485,13 +407,7 @@ class PreviewPane(Surface):
         # slide, unlike `_lookups`, and the slide scrolled or clicked to shows at once. One deck, view and language.
         self.deck_targets: Callable[[], list] = lambda: []
         self._prefetch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='preview-prefetch')
-        self._prefetched: OrderedDict = OrderedDict()
-        self._compressed: dict = {}
-        self._compressed_bytes = 0
-        self._preload_rank: dict = {}         # ident -> its place in the read-ahead order (0 = nearest)
-        self._preload_context: Optional[tuple] = None   # (deck name, view, language) the held pages are of
-        self._preload_missing: dict = {}      # ident -> when the store had no page for it
-        self._prefetching: dict = {}          # ident -> Future, queued or running
+        self.model = PreviewModel()           # what the pane remembers (preview_model): pages held, read ahead, ...
         self._prefetch_done.connect(self._on_prefetched)
         self._changed_at = 0.0                # when the slide on show last changed (time.monotonic)
         self._defer_checks = False            # scrolling: show what is held, check once the selection rests
@@ -516,8 +432,6 @@ class PreviewPane(Surface):
         self._record = None
         self._pdf_copies = ExitStack()
         self._last_request = None      # observes publication after the pixels arrive
-        # Decoded pages of this session's saved renders, shown while a return visit is validated.
-        self._pixmaps = DisplayCache()
         # The latest render of the editor buffer: (target.key, view, language) -> (pixmap, note).
         self._adhoc: Optional[tuple[tuple, QPixmap, str]] = None
         self._adhoc_spec = None
@@ -755,7 +669,7 @@ class PreviewPane(Surface):
                 and (request.spec.target.key, request.spec.view, request.spec.language) == key):
             if adhoc_here:
                 return self._adhoc[1], True, self._adhoc[2]
-            held = self._pixmaps.get(key)
+            held = self.model.pixmaps.get(key)
             if held is not None and (held.mtime, held.content_hash) == (mtime, text_hash):
                 return held.pixmap, True, ''
         ident = (*key, mtime, text_hash)
@@ -788,13 +702,13 @@ class PreviewPane(Surface):
                         'reference': 'Instructor reference; not verified for this deck, view or reveal steps.'}[state]
                 return pixmap, state == 'current', note
             # Nothing stored shows this text (typing): keep the last page of this slide, marked as older
-            held = self._pixmaps.get(key)
+            held = self.model.pixmaps.get(key)
             older = self._adhoc[1] if adhoc_here else held.pixmap if held is not None else None
             return (older, False, SOURCE_CHANGED) if older is not None else None
-        held = self._pixmaps.get(key)
+        held = self.model.pixmaps.get(key)
         if held is not None and (held.mtime, held.content_hash) == (mtime, text_hash):
             return held.pixmap, False, CHECKING
-        preloaded = self._preloaded(ident[:4])
+        preloaded = self.model.ahead.page(ident[:4], (self._deck_name(), ident[1], ident[2]))
         return (preloaded[0], False, CHECKING) if preloaded is not None else None
 
     def _check_when_recorded(self, request) -> None:
@@ -820,7 +734,7 @@ class PreviewPane(Surface):
             self._adhoc_text = text
             self._adhoc_spec = None
             self._adhoc_full = False
-        self._pixmaps.put(key, pixmap, mtime, text_sha256(text)
+        self.model.pixmaps.put(key, pixmap, mtime, text_sha256(text)
                           if text is not None else None,
                           hashlib.sha256(png).hexdigest() if png is not None else str(pixmap.cacheKey()))
 
@@ -879,7 +793,7 @@ class PreviewPane(Surface):
         state, record, digest, image, steps = found if found is not None else ('missing', None, None, QImage(), None)
         pixmap = None
         if not image.isNull():
-            held = self._pixmaps.get(ident[:3])
+            held = self.model.pixmaps.get(ident[:3])
             if held is not None and held.image_hash == digest:
                 pixmap = held.pixmap
                 if keep is not None:
@@ -887,7 +801,7 @@ class PreviewPane(Surface):
             else:
                 pixmap = QPixmap.fromImage(image)
                 if keep is not None:
-                    pixmap = self._pixmaps.put(ident[:3], pixmap, *keep, digest)
+                    pixmap = self.model.pixmaps.put(ident[:3], pixmap, *keep, digest)
         self._stored = (ident, pixmap, digest, state, record)
         if state == 'current' and pixmap is not None and target.needs_context:
             self._context_modes[ident[:3]] = deck_context.DECK
@@ -928,28 +842,14 @@ class PreviewPane(Surface):
             return
         view, language, deck = self.state.view, self.language, self._deck_name()
         context = (deck, view, language)
-        if context != self._preload_context:
-            self._drop_preloaded()
-            self._preload_context = context
-        for ident, future in list(self._prefetching.items()):
-            if future.cancel():
-                del self._prefetching[ident]
-        now = time.monotonic()
-        self._preload_missing = {i: at for i, at in self._preload_missing.items() if now - at < PRELOAD_RETRY}
+        ahead = self.model.ahead
+        ahead.switch_context(context)
+        ahead.cancel_queued()
         order = [(other, (other.key, view, language, _mtime(other.source_path))) for other in self._preload_order()]
-        self._preload_rank = {ident: rank for rank, (_other, ident) in enumerate(order)}
-        near = {ident for _other, ident in order[:PREFETCHED]}
-        for ident in [i for i in self._prefetched if i not in near]:
-            del self._prefetched[ident]
         owner = weakref.ref(self)
-        for other, ident in order:
-            decode = ident in near and ident not in self._prefetched
-            held = self._compressed.get(ident)
-            if ident in self._prefetching or ident in self._preload_missing or not decode and held is not None:
-                continue
-            future = self._prefetch_executor.submit(_preload_page, background, other, view, language,
-                                                    held[0] if held is not None else None, decode)
-            self._prefetching[ident] = future
+        for other, ident, decode, held in ahead.plan(order, time.monotonic()):
+            future = self._prefetch_executor.submit(preload_page, background, other, view, language, held, decode)
+            ahead.prefetching[ident] = future
 
             def finished(done, ident=ident):
                 pane = owner()
@@ -967,78 +867,14 @@ class PreviewPane(Surface):
             future.add_done_callback(finished)
 
     def _on_prefetched(self, context, ident, found) -> None:
-        self._prefetching.pop(ident, None)
-        if self._closed or context != self._preload_context:
+        self.model.ahead.prefetching.pop(ident, None)
+        if self._closed:
             return
-        if found is None:
-            self._preload_missing[ident] = time.monotonic()
+        if not self.model.ahead.arrived(context, ident, found):
             return
-        data, digest, image = found
-        self._keep_compressed(ident, data, digest)
-        if image is None or ident in self._prefetched or self._preload_rank.get(ident, PREFETCHED) >= PREFETCHED:
-            return
-        self._hold_decoded(ident, self._display_pixmap(QPixmap.fromImage(image)), digest)
         target = self._target                  # scrolled there while it was read: show it now
         if target is not None and (target.key, self.state.view, self.language, _mtime(target.source_path)) == ident:
             self._refresh()
-
-    def _keep_compressed(self, ident, data: bytes, digest: str) -> None:
-        """Hold the compressed image of `ident`; beyond PRELOAD_BYTES the pages farthest from the slide on show
-        give way (or this one, when it is the farthest)."""
-        if ident in self._compressed:
-            return
-        rank = self._preload_rank.get(ident, len(self._preload_rank))
-        while self._compressed and self._compressed_bytes + len(data) > PRELOAD_BYTES:
-            farthest = max(self._compressed, key=lambda i: self._preload_rank.get(i, len(self._preload_rank)))
-            if self._preload_rank.get(farthest, len(self._preload_rank)) <= rank:
-                return
-            self._compressed_bytes -= len(self._compressed.pop(farthest)[0])
-        self._compressed[ident] = (data, digest)
-        self._compressed_bytes += len(data)
-
-    def _preloaded(self, ident) -> Optional[tuple]:
-        """(QPixmap, digest) of a page read ahead for `ident`: decoded already, or decoded now from its bytes (a few
-        milliseconds), or None."""
-        if self._preload_context != (self._deck_name(), ident[1], ident[2]):
-            return None
-        if ident in self._prefetched:
-            self._prefetched.move_to_end(ident)
-            return self._prefetched[ident]
-        held = self._compressed.get(ident)
-        if held is None:
-            return None
-        pixmap = QPixmap()
-        if not pixmap.loadFromData(held[0]):
-            return None
-        entry = (self._display_pixmap(pixmap), held[1])
-        self._hold_decoded(ident, *entry)
-        return entry
-
-    def _hold_decoded(self, ident, pixmap: QPixmap, digest: str) -> None:
-        """Keep a decoded page; at most PREFETCHED, the longest unused giving way (scrolling without a rest decodes
-        page after page; the rest re-centres them on the slide on show)."""
-        self._prefetched[ident] = (pixmap, digest)
-        self._prefetched.move_to_end(ident)
-        while len(self._prefetched) > PREFETCHED:
-            self._prefetched.popitem(last=False)
-
-    @staticmethod
-    def _display_pixmap(pixmap: QPixmap) -> QPixmap:
-        if pixmap.width() > DISPLAY_WIDTH:
-            pixmap = pixmap.scaledToWidth(DISPLAY_WIDTH, Qt.TransformationMode.SmoothTransformation)
-        return pixmap
-
-    def _drop_preloaded(self) -> None:
-        """Forget the pages read ahead (another deck, view or language; the pane closes). Python objects only."""
-        for future in self._prefetching.values():
-            future.cancel()
-        self._prefetching.clear()
-        self._prefetched.clear()
-        self._compressed.clear()
-        self._compressed_bytes = 0
-        self._preload_rank = {}
-        self._preload_missing = {}
-        self._preload_context = None
 
     def _checking(self) -> bool:
         """Whether a check of the slide on show is still out (or waits for the selection to rest)."""
@@ -1649,7 +1485,7 @@ class PreviewPane(Surface):
 
     def _invalidate(self) -> None:
         # Drops the selection and what is running, so stale completions are discarded; the decoded pages in
-        # `_pixmaps` stay for a return visit.
+        # `model.pixmaps` stay for a return visit.
         self._generation += 1
         if self._active is not None:
             self._active.cancel.set()

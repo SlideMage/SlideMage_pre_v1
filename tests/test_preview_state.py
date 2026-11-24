@@ -48,17 +48,17 @@ class Probe:
         return self.view._adhoc
 
     def hold_page(self, key, pixmap, mtime, text):
-        self.view._pixmaps.put(key, pixmap, mtime, preview_view.text_sha256(text), 'digest')
+        self.view.model.pixmaps.put(key, pixmap, mtime, preview_view.text_sha256(text), 'digest')
 
     def held_page(self, key):
-        return self.view._pixmaps.get(key)
+        return self.view.model.pixmaps.get(key)
 
     def set_adhoc(self, key, pixmap, text, note='', spec=None, full=False):
         self.view._adhoc = (key, pixmap, note)
         self.view._adhoc_text, self.view._adhoc_spec, self.view._adhoc_full = text, spec, full
 
     def readahead_context(self, context):
-        self.view._preload_context = context
+        self.view.model.ahead.context = context
 
 
 @pytest.fixture(autouse=True)
@@ -85,7 +85,7 @@ def pane(qapp, tmp_path, monkeypatch):
     from PySide6.QtCore import QCoreApplication, QEvent
     from shiboken6 import isValid
     view._dispose()
-    view._pixmaps.clear()
+    view.model.pixmaps.clear()
     view._adhoc = None
     view._page.pixmap = None
     if isValid(view):
@@ -156,7 +156,7 @@ def test_a_page_read_ahead_is_shown_at_once_for_the_slide_scrolled_to(pane):
     buffer = QBuffer(data)
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     image.save(buffer, 'PNG')
-    view._on_prefetched(view._preload_context, ident, (bytes(data), 'digest', None))   # kept compressed
+    view._on_prefetched(view.model.ahead.context, ident, (bytes(data), 'digest', None))   # kept compressed
     view.show_slide(two, None, "Two", "")
     shown, current, note = view._image(two)
     assert not current and note == preview_view.CHECKING and shown.width() == 8
