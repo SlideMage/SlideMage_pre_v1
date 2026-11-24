@@ -575,7 +575,11 @@ class PreviewPane(Surface):
             shortcut.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
             shortcut.activated.connect(lambda delta=delta: self._reveal.move(delta))
 
-        status = QHBoxLayout()
+        # The status line (the outdated/rendering notice, its button) keeps its height when nothing is shown, so the
+        # slide above it does not jump when the next slide has a notice and the last one had none.
+        self._status_row = QWidget()
+        status = QHBoxLayout(self._status_row)
+        status.setContentsMargins(0, 0, 0, 0)
         status.setSpacing(SPACE.md)
         self._status_chip = Chip("", "muted")
         status.addWidget(self._status_chip)
@@ -591,7 +595,10 @@ class PreviewPane(Surface):
         self._error_label.setObjectName(q.SOURCE_NOTE)
         self._error_label.setWordWrap(True)
         status.addWidget(self._error_label, 1)
-        layout.addLayout(status)
+        self._status_chip.set_text("Rendering…")
+        self._status_row.setMinimumHeight(max(self._status_chip.sizeHint().height(), self._status_button.sizeHint().height()))
+        self._status_chip.set_text("")
+        layout.addWidget(self._status_row)
 
         footer = QHBoxLayout()
         footer.setSpacing(SPACE.xl)

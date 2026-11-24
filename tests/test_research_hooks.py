@@ -124,6 +124,13 @@ def test_the_footer_has_no_box_takes_its_font_and_stays_under_the_border(deck):
 
 
 @needs_tex
+def test_the_slide_number_ends_where_the_footer_right_edge_hook_says(deck):
+    page = deck[LEFT]
+    number = [s for s in spans(page) if s["bbox"][1] > page.rect.height - FOOTER_BOX * BP - TOL][-1]
+    assert abs(number["bbox"][2] - (page.rect.width - INSET_RIGHT * BP)) < 0.6      # the digit ends on the border's right line
+
+
+@needs_tex
 def test_a_footnote_stays_inside_the_border(deck):
     page = deck[LEFT]
     note = span_with(page, "The footnote.")

@@ -286,8 +286,7 @@ class SlideList(QWidget):
         centre = getattr(self.app, 'centre', None)
         source = getattr(centre, 'source', None)
         reader = getattr(source, 'buffer', None)
-        buffer = reader(path) if reader is not None else None
-        return buffer[0] if buffer is not None else None
+        return reader(path) if reader is not None else None        # the open buffer's whole text, or None
 
     def _preview_images(self, outline, *, paths=None):
         renderer = getattr(getattr(self.app, "background", None), "renderer", None)

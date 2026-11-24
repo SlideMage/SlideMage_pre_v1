@@ -538,7 +538,7 @@ def test_revert_puts_the_last_version_back_as_one_undoable_edit(pane, slides, mo
     pane.current.editor.insertPlainText("edit ")
     assert pane.current.write_now() and "1-1-0+" in path.read_text()
     pane._set_revert_menu(pane.current)
-    assert pane._revert_label == "Revert to v1.1.0…"
+    assert pane._revert_label == ("Revert to v1.1.0…", True)
     monkeypatch.setattr(QMessageBox, "exec", lambda self: 0)         # no answer: nothing changes
     monkeypatch.setattr(QMessageBox, "clickedButton", lambda self: None)
     pane.revert_version()
@@ -551,6 +551,25 @@ def test_revert_puts_the_last_version_back_as_one_undoable_edit(pane, slides, mo
     assert pane.current.write_now() and "1-1-0+" not in path.read_text()      # the autosave adds no "+"
     pane.current.editor.undo()
     assert "edit " in pane.current.editor.text()                      # one Ctrl+Z brings the changes back
+
+
+def test_the_update_version_caret_offers_each_level_directly(pane, slides):
+    path = slides / "abc-EN-Demo-current.tex"
+    pane.show_path(path)
+    pane.current.editor.insertPlainText("edit ")
+    assert pane.current.write_now()
+    pane._set_revert_menu(pane.current, True)
+    menu = pane._version_button._menu
+    items = {entry[1]: (entry[2], entry[6]) for entry in menu._entries if entry[0] == "item"}
+    assert items == {"revert": ("Revert to v1.1.0…", True), "level:patch": ("Update as patch · v1.1.1", True),
+                     "level:minor": ("Update as minor · v1.2.0", True), "level:major": ("Update as major · v2.0.0", True)}
+    asked = []
+    pane.version_level_requested.connect(lambda slide, level: asked.append((slide, level)))
+    menu.triggered.emit("level:minor")
+    assert asked == [("abc-EN-Demo", "minor")]
+    pane._set_revert_menu(pane.current, False)                # nothing to freeze: the levels are greyed out
+    again = {entry[1]: entry[6] for entry in pane._version_button._menu._entries if entry[0] == "item"}
+    assert again["level:patch"] is False and again["revert"] is True
 
 
 # -- the Color menu follows the deck's theme ---------------------------------------------

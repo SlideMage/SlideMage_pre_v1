@@ -149,6 +149,8 @@ FIELDS: tuple[Field, ...] = (
     _f("SMPageBorderInsetRight", "margins", "length", "Page border: inset, right", 2),
     _f("SMPageBorderKinds", "margins", "text", "Page border: on which frames", 3),
     _f("SMFootlineSidePadding", "footer", "length", "Footer text, left padding", 2),
+    _f("SMFooterTextRaise", "footer", "length", "Footer line: raise", 2),
+    _f("SMFooterRightEdge", "footer", "length", "Slide number: distance from the right edge (empty: the logo's)", 2),
     _f("SMFootnoteFooterGap", "footer", "length", "Gap between footnotes and footer", 2),
     _f("SMFootnoteSize", "footer", "size_pair", "Footnote text size", 2),
     _f("SMSetFootnoteMarkers", "footnotes", "choice", "Footnote markers", 1, choices=("symbols", "boxed", "dice")),

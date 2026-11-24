@@ -452,7 +452,8 @@ class ThemeFile:
 
 # Hooks that are macros although they hold a length (the catalog defines them with \newcommand; a test checks this).
 MACRO_LENGTHS = frozenset({"SMTopMargin", "SMFootlineSidePadding", "SMSectionframeTitleGap", "SMLabelItemGap",
-                           "SMEnumerateNestedSlotExtra", "SMEnumerateNestedLabelGap", "SMBesideFigureTopGap"})
+                           "SMEnumerateNestedSlotExtra", "SMEnumerateNestedLabelGap", "SMBesideFigureTopGap",
+                           "SMFooterRightEdge"})
 _KEY_RE = re.compile(r"\\(?:setlength|renewcommand|definecolor|colorlet)\s*\{\\?([A-Za-z_][A-Za-z0-9_]*)\}"
                      r"|\\(" + _COMMANDS + r")\{")
 

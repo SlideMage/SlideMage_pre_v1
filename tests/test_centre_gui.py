@@ -2092,3 +2092,18 @@ def test_a_slide_tab_with_no_deck_is_restored_with_none(centre, files, project, 
     reopened = _reopened(ctx, deck, monkeypatch)
     reopened.restore_tabs()
     assert reopened.tabs.tab_for(ddd).context is None
+
+
+def test_the_status_line_keeps_its_height_so_the_slide_does_not_jump(centre, renders):
+    preview = centre.preview
+    centre.state.set_focused_slide("aaa")
+    wait_idle(centre)
+    reserved = preview._status_row.minimumHeight()
+    assert reserved > 0
+    preview._status_chip.hide()
+    preview._status_button.hide()
+    centre.resize(900, 700)
+    centre.show()
+    assert preview._status_row.height() >= reserved
+    preview._status_chip.show()
+    assert preview._status_row.height() >= reserved

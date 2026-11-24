@@ -51,6 +51,12 @@ DIAL_SIZE = 34
 BIG_DIAL_SIZE = 88      # the status window's, top right
 
 
+def forced_text(seconds: float) -> str:
+    """How long "Render now" still lasts: "42 minutes", "1 minute", "less than a minute"."""
+    minutes = int(seconds // 60)
+    return "less than a minute" if minutes < 1 else f"{minutes} minute{'s' if minutes != 1 else ''}"
+
+
 def waiting_text(reason: str) -> str:
     """Why nothing renders now, for the dial's tooltip and the status window."""
     return idle_gate.IN_USE_EXPLAINED if reason == idle_gate.IN_USE else f"Waiting: {reason}."
@@ -202,7 +208,7 @@ class StatusDialog(QDialog):
         self.pause = QPushButton()
         self.pause.clicked.connect(lambda: (controller.toggle_pause(), self.refresh()))
         self.render_now = QPushButton("Render now")
-        self.render_now.clicked.connect(lambda: (controller.render_now(), self.refresh()))
+        self.render_now.clicked.connect(self._on_render_now)
         self.failures = QPushButton("Failed slides…")
         self.failures.clicked.connect(controller.show_failures)
         self.retry = QPushButton("Try failed slides again")
@@ -291,10 +297,22 @@ class StatusDialog(QDialog):
         reason = renderer.waiting_because()
         notes = [missing_template_text(progress.missing_templates)] if progress.missing_templates else []
         notes += [waiting_text(reason)] if reason and progress.left else []
+        forced = renderer.gate.forced_for()
+        if forced:
+            notes.append(f"Render now is on: the idle rules are ignored for {forced_text(forced)} more. "
+                         "Click \"End Render now\" to go back to rendering only while you are away.")
+        self.render_now.setText("End Render now" if forced else "Render now")
         self.note.setText("\n\n".join(notes))
         self.pause.setText("Resume" if renderer.gate.paused else "Pause")
         self.failures.setVisible(bool(progress.failures))
         self.retry.setVisible(bool(progress.failures))
+
+    def _on_render_now(self) -> None:
+        if self.controller.renderer.gate.forced():
+            self.controller.stop_render_now()
+        else:
+            self.controller.render_now()
+        self.refresh()
 
     def _deck_ticked(self, item: QTreeWidgetItem, column: int) -> None:
         if column == 0:
@@ -682,6 +700,12 @@ class BackgroundPreviews(QObject):
         self.renderer.trace("Render now clicked")
         self.renderer.gate.paused = False
         self.renderer.gate.force()
+        self.renderer.replan()
+
+    def stop_render_now(self) -> None:
+        """Undo "Render now": background rendering waits for idle time again."""
+        self.renderer.trace("Render now ended")
+        self.renderer.gate.unforce()
         self.renderer.replan()
 
     def set_deck_enabled(self, name: str, on: bool) -> None:

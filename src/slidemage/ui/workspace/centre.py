@@ -234,6 +234,7 @@ class CentreColumn(QFrame):
         self.source.render_requested.connect(self.render_buffer)
         self.source.restore_requested.connect(self.restore_version)
         self.source.version_requested.connect(self.update_version)
+        self.source.version_level_requested.connect(self.update_version_as)
         self.source.file_requested.connect(self._show_file)
         self.preview.partner_requested.connect(self._open_partner)
         self.tab_strip.activate_requested.connect(self.tabs.activate)
@@ -737,6 +738,19 @@ class CentreColumn(QFrame):
             self.overwrite_version(id_slug)
         elif level is not None:
             self.freeze_version(id_slug, level)
+
+    def update_version_as(self, id_slug: str, level: str) -> None:
+        """Update version ▾ patch / minor / major: the same as Update version with that answer, without asking."""
+        current = self.state.project.slides_dir / slide_language.current_name(id_slug)
+        if not current.is_file() or not self._written(self.source.file_for(current)):
+            return
+        text = slide_source.read_slide_source(current)[0]
+        try:
+            slide_versioning.plan_update(current, id_slug, text, level)
+        except ValueError as exc:
+            QMessageBox.information(self.app, "Update version", str(exc))
+            return
+        self.freeze_version(id_slug, level)
 
     def overwrite_version(self, id_slug: str) -> None:
         """Update version -> Overwrite: the changes go into the version they were made to, which keeps its number

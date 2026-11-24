@@ -70,6 +70,7 @@ class SourcePane(Surface):
     render_requested = Signal()          # Ctrl+R: render the buffer
     restore_requested = Signal(object)   # Path of a frozen version to make current
     version_requested = Signal(str)      # id_slug: Update Version of that slide
+    version_level_requested = Signal(str, str)      # id_slug, "patch" | "minor" | "major": Update Version at that level
     file_requested = Signal(object)      # Path of another file to show
     reference_added = Signal()           # an entry was added to SlideMage.bib
 
@@ -143,7 +144,7 @@ class SourcePane(Surface):
         # Update version, and in the caret's menu the way back to the last version (revert_version).
         self._version_button = SplitButton("Update version")
         self._version_button.clicked.connect(self.update_version)
-        self._revert_label = ""
+        self._revert_label = ("", True)
         self.written.connect(lambda _path: self._update_toolbar())     # an autosave may add the "+"
         top.addWidget(self._version_button)
         # A deck's source and Slidemaster.bib with AutoSave off: Save, as Ctrl+S.
@@ -512,7 +513,7 @@ class SourcePane(Surface):
         self._version_button.setEnabled(changes and not read_only)
         self._version_button.setToolTip(VERSION_TIP if changes else why_not)
         if has and file.is_current_slide:
-            self._set_revert_menu(file)
+            self._set_revert_menu(file, changes and not read_only)
         # Formatting is for slides: a deck's source and SlideMage.bib are edited as plain text.
         self._format_row.setVisible(not has or file.is_slide)
         self._format_row.setEnabled(has and not read_only)
@@ -577,17 +578,30 @@ class SourcePane(Surface):
         Whether all are saved; one in conflict with a change on disk is not."""
         return all([file.write_now() for file in list(self._files.values())])
 
-    def _set_revert_menu(self, file: SourceFile) -> None:
-        """The caret's menu: "Revert to vX.Y.Z…", X.Y.Z the version the slide was changed from."""
+    def _set_revert_menu(self, file: SourceFile, can_update: bool = True) -> None:
+        """The caret's menu: "Revert to vX.Y.Z…", X.Y.Z the version the slide was changed from, and the update at
+        each level ("Update as patch · v1.0.1") without asking which one (`can_update`: there is something to freeze)."""
         marker = slide_versioning.parse_marker(file.editor.text())
-        version = slide_versioning.format_dot(marker[0] if marker is not None else slide_versioning.DEFAULT_BASELINE)
+        base = marker[0] if marker is not None else slide_versioning.DEFAULT_BASELINE
+        version = slide_versioning.format_dot(base)
         label = f"Revert to v{version}…"
-        if label == self._revert_label:
+        if (label, can_update) == self._revert_label:
             return
-        self._revert_label = label
-        menu = PopoverMenu(self, min_width=200)
+        self._revert_label = (label, can_update)
+        menu = PopoverMenu(self, min_width=220)
         menu.add_item("revert", label)
-        menu.triggered.connect(lambda _key: self.revert_version())
+        menu.add_separator()
+        for level in ("patch", "minor", "major"):
+            new = slide_versioning.format_dot(slide_versioning.bump(base, level))
+            menu.add_item(f"level:{level}", f"Update as {level} · v{new}", enabled=can_update)
+
+        def picked(key: str) -> None:
+            if key == "revert":
+                self.revert_version()
+            elif key.startswith("level:") and self._current is not None and self._current.is_current_slide:
+                self.version_level_requested.emit(self._current.id_slug, key.partition(":")[2])
+
+        menu.triggered.connect(picked)
         self._version_button.set_menu(menu)
 
     def revert_version(self) -> None:

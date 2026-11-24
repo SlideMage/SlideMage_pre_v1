@@ -1273,3 +1273,33 @@ def test_a_deck_opened_from_the_menu_starts_on_its_first_slide_unless_it_has_a_f
     window.state.set_focused_slide("bbb")
     slide_list.focus_first_slide()                                  # a deck returned to keeps its own focus
     assert window.state.focused_slide == "bbb"
+
+
+SLIDES_ONE_TWO = r'''\slide{abc-EN-One}
+\slide{def-EN-Two}
+'''
+
+
+def test_a_section_added_before_a_slide_keeps_that_slides_thumbnail(make_list, monkeypatch, tmp_path):
+    listing, window, path = make_list(SLIDES_ONE_TWO)
+    listing._apply_preview_rows([replace(section, rows=[
+        replace(row, thumbnail=tmp_path / f'{row.call.id}.png', thumbnail_verified=True, thumbnail_note='ok')
+        for row in section.rows]) for section in listing._outline])
+    listing._background_thumbnails = True
+    monkeypatch.setattr(listing, '_queue_preview_images', Mock())           # no background result has returned yet
+    focus(listing, "def")
+    target = listing.tree.data_of(item_of(listing, "def"))
+    monkeypatch.setattr(slide_list_module.QInputDialog, "getText", lambda *a, **k: ("Intro", True))
+    listing._add_section(target.call.line_start)
+    row = listing.tree.data_of(item_of(listing, "def"))
+    assert row.thumbnail == tmp_path / "def.png" and row.thumbnail_verified
+    assert listing.tree.data_of(item_of(listing, "abc")).thumbnail == tmp_path / "abc.png"
+
+
+def test_the_thumbnail_lookup_gets_the_whole_text_of_a_slide_open_in_the_source_view(make_list):
+    listing, window, path = make_list(SLIDES_ONE_TWO)
+    text = "\\begin{standardframe}{Whole}\n\\end{standardframe}\n"
+    window.centre = type("Centre", (), {"source": type("Source", (), {"buffer": lambda _s, p: text})()})()
+    assert listing._thumbnail_source(path) == text                # not its first character
+    window.centre = type("Centre", (), {"source": type("Source", (), {"buffer": lambda _s, p: None})()})()
+    assert listing._thumbnail_source(path) is None

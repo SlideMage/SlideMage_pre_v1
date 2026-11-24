@@ -8,3 +8,4 @@ NEW: In the Background previews window you can drag the divider between the deck
 - Drag the divider to show every render that is running; enlarging the window no longer gives all the room to the decks.
 - The Background previews window remembers its size, place and divider position (per computer, not per project).
 - In the Background previews window, every deck that is being rendered right now says "rendering", not only the first one.
+- The Background previews window says when "Render now" is on (it ignores the idle rules for an hour) and how long it still lasts; the button then reads "End Render now" and puts the normal rules back.
