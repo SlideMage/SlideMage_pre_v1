@@ -5466,17 +5466,42 @@
 % = 3.13pt, rounded to 3.1pt.
 \newlength{\SMSideImageFrameHeight}
 \newlength{\SMSideImageFrameWidth}
+\newlength{\SMSideImageFrameTop}      % from the page's top to the image's top
+\newlength{\SMSideImageFrameRight}    % from the page's right edge to the image's right edge
+\newlength{\SMSideImageFrameBottom}   % from the page's bottom to the image's bottom
+% With the page border on (\SMPageBorder, a theme's look) the picture fills the border: its top, right and bottom
+% edges lie on the inner edges of the border's lines (the insets reach the middle of a line, hence the half line
+% width), not on the title bar's bottom, the page's edge and the footer box's top. The rotated footnote strip then
+% stops above the bottom line instead of running over it: its length is what is left between the title bar's bottom
+% and the line (the 2.31pt clearance is sectionframe's).
+\newcommand{\SMSideImageFrameGeometry}{%
+	\ifdefstring{\SMPageBorder}{on}{%
+		\setlength{\SMSideImageFrameTop}{\dimexpr\SMPageBorderInsetTop+0.5\SMPageBorderWidth\relax}%
+		\setlength{\SMSideImageFrameRight}{\dimexpr\SMPageBorderInsetRight+0.5\SMPageBorderWidth\relax}%
+		\setlength{\SMSideImageFrameBottom}{\dimexpr\SMFooterBoxHeight+0.5\SMPageBorderWidth\relax}%
+		\setlength{\SMSideFootnoteHsize}{\dimexpr\paperheight-\SMTitleBarBottomAlign-\SMSideImageFrameBottom
+			-\SMSideFootnoteTitleBlockSep-2.31pt\relax}%
+		\setlength{\SMSideFootnoteBottom}{\dimexpr\SMSideImageFrameBottom+2.31pt\relax}%
+		\SMSideFootnoteFromBottomtrue
+	}{%
+		\SMSideFootnoteFromBottomfalse
+		\setlength{\SMSideImageFrameTop}{\SMTitleBarBottomAlign}%
+		\setlength{\SMSideImageFrameRight}{0pt}%
+		\setlength{\SMSideImageFrameBottom}{\SMFooterBoxHeight}%
+	}%
+	\setlength{\SMSideImageFrameHeight}{\dimexpr\paperheight-\SMSideImageFrameTop-\SMSideImageFrameBottom\relax}%
+}
 \newenvironment{sideimageframe}[3][t]{%
-	\setlength{\SMSideImageFrameHeight}{\dimexpr\paperheight-\SMTitleBarBottomAlign-\SMFooterBoxHeight\relax}%
+	\SMSideImageFrameGeometry
 	\settowidth{\SMSideImageFrameWidth}{\includegraphics[height=\SMSideImageFrameHeight, keepaspectratio]{#3}}%
 	\sidefootnotes
-	\setlength{\SMSideFootnoteRightInset}{\dimexpr\SMSideImageFrameWidth+2.1pt\relax}%
+	\setlength{\SMSideFootnoteRightInset}{\dimexpr\SMSideImageFrameWidth+\SMSideImageFrameRight+2.1pt\relax}%
 	\begin{standardframe}[#1]{#2}%
 	\vbox to 0pt{\vss
 	\begin{tikzpicture}[overlay, remember picture]
 		% outer sep=0pt: see the frametitle hook's comment -- without it the
 		% image sits 0.2pt in from the page's right edge (and 0.2pt low).
-		\node[anchor=north east, inner sep=0pt, outer sep=0pt] at ($(current page.north east)+(0,-\SMTitleBarBottomAlign)$)
+		\node[anchor=north east, inner sep=0pt, outer sep=0pt] at ($(current page.north east)+(-\SMSideImageFrameRight,-\SMSideImageFrameTop)$)
 			{\includegraphics[height=\SMSideImageFrameHeight, keepaspectratio]{#3}};
 	\end{tikzpicture}%
 	}%
