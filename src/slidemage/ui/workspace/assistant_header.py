@@ -34,12 +34,14 @@ from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
 from ..kit.flow import FlowLayout
 from ..kit.widgets import Button, ClickFrame, ElidedLabel, IconButton, IconLabel, SegmentedControl, Surface
+from ..polling import PollTimer
 from ..text import plural
 from .ai_switch import AiSwitch
 from .state import SETTLE_MS, WorkspaceState
 from .task_card_model import PILL_WORDS
 from .task_bubbles import Bubble, TaskRunner, bubbles, contextual, deck_bubbles, deck_slides, selection_of
 
+INACTIVE_PAUSE_MS = 30_000     # not in front for this long: the polling below waits for the next focus
 POLL_MS = 400       # how often the file shown and its unsaved state are looked at (neither has a signal)
 TYPING_MS = 500     # the offers follow the text a moment after the last keystroke
 # The header's width below which the switch drops the connection's name (the subtitle says it), and its icons only.
@@ -97,8 +99,7 @@ class AssistantHeader(Surface):
         self._typing.setSingleShot(True)
         self._typing.setInterval(TYPING_MS)
         self._typing.timeout.connect(self.refresh_content)
-        self._poll = QTimer(self)
-        self._poll.setInterval(POLL_MS)
+        self._poll = PollTimer(self, POLL_MS, inactive_after_ms=INACTIVE_PAUSE_MS)
         self._poll.timeout.connect(self._look)
 
         layout = QVBoxLayout(self)

@@ -34,6 +34,7 @@ from ...plugins.host import plugin_render_priority
 from .. import layout_settings
 from ..kit.widgets import Chip
 from ..kit.tokens import LIGHT, Tokens
+from ..polling import PollTimer
 
 _log = logging.getLogger("slidemage.background")
 
@@ -223,8 +224,7 @@ class StatusDialog(QDialog):
         buttons.addStretch(1)
         buttons.addWidget(close)
         layout.addLayout(buttons)
-        self._timer = QTimer(self)
-        self._timer.setInterval(REFRESH_MS)
+        self._timer = PollTimer(self, REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         self._timer.start()
         self._restore_layout()
@@ -454,8 +454,7 @@ class BackgroundPreviews(QObject):
         stack = getattr(window, "stack", None)
         if stack is not None:
             stack.installEventFilter(self)
-        self._timer = QTimer(self)
-        self._timer.setInterval(REFRESH_MS)
+        self._timer = PollTimer(self, REFRESH_MS)
         self._timer.timeout.connect(self.refresh)
         self.changed.connect(self.refresh)
         try:

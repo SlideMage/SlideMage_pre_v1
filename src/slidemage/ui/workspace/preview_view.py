@@ -56,6 +56,7 @@ from ..kit.tokens import SPACE, RADIUS_SM
 from ..kit import kit_qss as q
 from ..kit.review_mark import paint_review_mark
 from ..kit.tokens import Tokens
+from ..polling import PollTimer
 from .version_bar import VersionBar
 from ..kit.widgets import Button, Chip, ElidedLabel, PopoverMenu, SplitButton, Surface, clear_layout
 from . import render_check
@@ -507,8 +508,7 @@ class PreviewPane(Surface):
         self._buffer_notice.setSingleShot(True)
         self._buffer_notice.setInterval(150)
         self._buffer_notice.timeout.connect(self._refresh)
-        self._validation_poll = QTimer(self)
-        self._validation_poll.setInterval(5000)
+        self._validation_poll = PollTimer(self, 5000)
         self._validation_poll.timeout.connect(self._poll_selection)
         self._validation_poll.start()
         self.destroyed.connect(self._lifetime.close)

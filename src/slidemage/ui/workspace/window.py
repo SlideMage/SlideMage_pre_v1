@@ -48,7 +48,7 @@ from ... import version as version_mod
 from ...ai import ai_profile, resolver, routes
 from ...deck_groups import DEFAULT_GROUPS, DeckGroup, load as load_deck_groups
 from ...deck_scan import Deck, scan_decks
-from .. import layout_settings, plugin_ui
+from .. import layout_settings, plugin_ui, polling
 from ..dialogs.add_slide import AddSlideSheet
 from ..dialogs.import_presentation import ImportPresentationSheet
 from ..dialogs.open_project import OpenProjectSheet
@@ -310,6 +310,7 @@ class WorkspaceWindow(QMainWindow):
         QShortcut(QKeySequence("Ctrl+Shift+F"), self).activated.connect(self.palette.toggle)
 
         self.background = BackgroundPreviews(self, central)     # idle-time rendering of every deck's slides
+        polling.set_battery_setting(lambda: bool(app_settings.get(self.project, background_renders.ONLY_MAINS_KEY, True)))
         # A deck compile's pages reach the store after the compile ended: the thumbnails take them then.
         self.background.ingested.connect(self.slide_list._refresh_all_preview_rows)
         self.reload_decks()
