@@ -165,9 +165,9 @@ def test_block_version_asks_once_for_two_decks_and_pins_the_block(ctx, qapp, mon
     before = "\\documentclass{beamer}\n\\begin{document}\n" + include + "\n\\end{document}\n"
     names = ("Literaturrecherche" if folder == "blocks" else "wrapper", "course")
     wrapper, course = (ctx.decks_dir / f"{name}.tex" for name in names)
-    wrapper.write_text(before.replace(include, "\\slide{abc-EN-Demo}\n" + include))
-    course.write_text(before.replace(include, r"\input{nested}"))
-    (ctx.root / "nested.tex").write_text(include + "\n" + include)
+    wrapper.write_bytes(before.replace(include, "\\slide{abc-EN-Demo}\n" + include).encode())
+    course.write_bytes(before.replace(include, r"\input{nested}").encode())
+    (ctx.root / "nested.tex").write_bytes((include + "\n" + include).encode())
     usages = capture_patch(ctx).usages
     by_path = {u.deck.path: u for u in usages}
     assert set(by_path) == {wrapper, block}
