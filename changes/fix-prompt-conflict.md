@@ -1,5 +1,5 @@
 kind: fixed
-reason: direct request: blocking issue 3 of docs/FIX_BLOCKING.md
+reason: release blocker: saving a translation prompt overwrote a prompt file that had merge-conflict markers
 
 Translation prompt saves and override deletions in translation_prompts.py now use strict JsonStore.update()
 operations that change only the selected entry and preserve unrelated prompts. Settings reuses its inline
