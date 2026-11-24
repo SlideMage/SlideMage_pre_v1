@@ -33,6 +33,11 @@ def _key(ctx: ProjectContext, path: Path | str) -> str | None:
     return path.relative_to(ctx.root.resolve()).as_posix() if macro == "slide" else None
 
 
+def check_writable(ctx: ProjectContext) -> None:
+    """Raise UnreadableFileError if an update would refuse ai-review.json: for an edit that has to ask first."""
+    fileio.read_json_strict(ctx.ai_review_path)
+
+
 def _update(ctx: ProjectContext, mutate) -> None:
     with build_lock(ctx.ai_review_path.with_suffix(".lock")):
         data = fileio.read_json(ctx.ai_review_path)

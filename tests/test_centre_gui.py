@@ -554,9 +554,9 @@ def test_rename_and_delete_go_through_slide_rename(centre, project, monkeypatch)
     calls = []
     monkeypatch.setattr(slide_rename, "count_references", lambda _ctx, id_slug: 2)
     monkeypatch.setattr(slide_rename, "deck_names_referencing", lambda _ctx, id_slug: ["course"])
-    monkeypatch.setattr(slide_rename, "rename_slide_slug", lambda _ctx, old, slug: calls.append(("slug", old, slug)) or "ccc-DE-Drie")
+    monkeypatch.setattr(slide_rename, "rename_slide_slug", lambda _ctx, old, slug, _warnings=None: calls.append(("slug", old, slug)) or "ccc-DE-Drie")
     monkeypatch.setattr(slide_rename, "delete_slide_id",
-                        lambda _ctx, id_slug: calls.append(("delete", id_slug)) or {"files_removed": 1, "deck_references_removed": 2})
+                        lambda _ctx, id_slug, warnings=None: calls.append(("delete", id_slug)) or {"files_removed": 1, "deck_references_removed": 2})
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
     monkeypatch.setattr(details_view.QInputDialog, "getText", lambda *a, **k: ("Drie", True))
     refreshed = []
@@ -1797,7 +1797,7 @@ def test_rename_in_details_on_a_slide_file_tab_keeps_the_tab(centre, files, proj
     frozen = project / "ccc-DE-Drei-v1-0-0.tex"
     frozen.write_text(FRAME % "Dritte damals", encoding="utf-8")
 
-    def rename(_ctx, old, slug):
+    def rename(_ctx, old, slug, _warnings=None):
         for path in (files.ccc, frozen):
             path.rename(path.with_name(path.name.replace("Drei", slug)))
         return f"ccc-DE-{slug}"

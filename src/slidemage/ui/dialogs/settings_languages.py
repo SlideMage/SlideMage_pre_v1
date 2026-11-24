@@ -29,7 +29,7 @@ from ..kit.widgets import Button, Field, ModalSheet, SegmentedControl, Surface, 
 
 MULT = "mult"
 SAVE_FIRST = ("The Source view holds edits of {name} that could not be saved (see the notice there). Resolve that "
-              "first: the slide's file is renamed.")
+              "first: the file is renamed or rewritten.")
 
 
 def label(code: str) -> str:
@@ -247,15 +247,22 @@ class LanguagesSection(Surface):
             return False
         centre = getattr(self.app, "centre", None)
         chosen = sheet.chosen()
-        for id_slug in id_slugs:
-            path = self.project.slides_dir / f"{id_slug}-current.tex"
-            if centre is not None and centre.unsaved(path):
-                QMessageBox.warning(self, "Add language", SAVE_FIRST.format(name=path.name))
+        for id_slug, language in chosen.items():      # the slide's files and every deck whose calls are rewritten
+            try:
+                new_id_slug = slide_rename.tagged_id_slug(id_slug, language)
+                touched = slide_rename.paths_changed_by_id_slug_rename(self.project, id_slug, new_id_slug)
+            except (OSError, ValueError) as exc:
+                QMessageBox.critical(self, "Add language", f"{id_slug} could not be renamed: {exc}")
                 return False
+            for path in touched:
+                if centre is not None and centre.unsaved(path):
+                    QMessageBox.warning(self, "Add language", SAVE_FIRST.format(name=path.name))
+                    return False
+        warnings: list[str] = []
         for id_slug, language in chosen.items():
             try:
-                new = slide_rename.tag_untagged(self.project, id_slug, language)
-            except (FileNotFoundError, FileExistsError, ValueError) as exc:
+                new = slide_rename.tag_untagged(self.project, id_slug, language, warnings)
+            except (OSError, ValueError) as exc:      # SlideEditError: everything was put back, or says what is left
                 QMessageBox.critical(self, "Add language", f"{id_slug} could not be renamed: {exc}")
                 return False
             log = getattr(self.app, "log", None)
@@ -264,6 +271,8 @@ class LanguagesSection(Surface):
         refresh = getattr(self.app, "refresh_open_deck_editors", None)
         if refresh is not None:
             refresh()
+        if warnings:
+            QMessageBox.warning(self, "Add language", "\n\n".join(warnings))
         return True
 
     def remove_language(self, confirm: bool = True) -> bool:
