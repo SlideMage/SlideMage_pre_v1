@@ -142,7 +142,7 @@ def test_every_headless_text_task_marks_its_actual_target(window, task, open_buf
     workspace = GuiWorkspace(window)
     path = window.project.root / SLIDE if open_buffer else window.project.slides_dir / "abd-EN-Second-current.tex"
     before = window.centre.slide_text(path)
-    capture = _Capture(task, path, path.name.removesuffix("-current.tex"), before, "", before, "", "", "\r\n", window.state.deck.path)
+    capture = _Capture(task, path, path.name.removesuffix("-current.tex"), before, "", before, "", "", path.read_bytes().decode(), window.state.deck.path)
     runner = TaskRunner(window, workspace)
     assert runner._write(capture, before.replace("First point", "New point")) is not None
     saved = ai_review.unreviewed(window.project)[path.relative_to(window.project.root).as_posix()]
@@ -156,7 +156,7 @@ def test_translation_marks_both_partner_and_changed_source_and_inserted_call(win
     path = window.project.root / SLIDE
     before = window.centre.slide_text(path)
     body = slide_ids.body_of(before).replace("Hello", "Hallo")
-    capture = _Capture(ai_tasks.TRANSLATE, path, "abc-EN-Hello", before, "", body, "", "DE", "\r\n", window.state.deck.path)
+    capture = _Capture(ai_tasks.TRANSLATE, path, "abc-EN-Hello", before, "", body, "", "DE", path.read_bytes().decode(), window.state.deck.path)
     runner = TaskRunner(window, workspace)
     created, warnings = runner._translate(capture, body)
     assert created.id_slug.endswith("-DE-Hello") and warnings == []
@@ -171,7 +171,7 @@ def test_task_conflict_does_not_mark_and_summary_does_not_mark(window):
     workspace = GuiWorkspace(window)
     path = window.project.root / SLIDE
     before = window.centre.slide_text(path)
-    capture = _Capture(ai_tasks.TITLE, path, "abc-EN-Hello", "old", "", before, "", "", "\r\n", window.state.deck.path)
+    capture = _Capture(ai_tasks.TITLE, path, "abc-EN-Hello", "old", "", before, "", "", "old", window.state.deck.path)
     runner = TaskRunner(window, workspace)
     assert runner._write(capture, "new") is None
     capture = _Capture(ai_tasks.SUMMARISE, path, "abc", "", "", "", "", "", "", None)

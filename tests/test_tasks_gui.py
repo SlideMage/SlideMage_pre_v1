@@ -545,7 +545,7 @@ def test_a_slide_without_a_language_is_not_proofread(ctx, fake):
     show_text(env, PROSE)
     wait_until(lambda: "Proofread" in buttons(env))
     assert tasks_module._offers(ctx, tasks_module._focus(env.window), [])[1].label == "Proofread"
-    legacy = tasks_module._Focus(env.root / "slides" / "xyz-legacy-current.tex", "xyz-legacy", PROSE)
+    legacy = tasks_module._Focus(env.root / "slides" / "xyz-legacy-current.tex", "xyz-legacy", PROSE, PROSE)
     assert "Proofread" not in [b.label for b in tasks_module._offers(ctx, legacy, [])]
 
 

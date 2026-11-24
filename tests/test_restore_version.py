@@ -12,9 +12,9 @@ HEADER = "%% Included in decks: talk\n%%\n\n"
 def _slide(tmp_path, current, frozen):
     slides = tmp_path / "slides"
     (slides / ".backups").mkdir(parents=True, exist_ok=True)
-    (slides / "abc-EN-Demo-current.tex").write_text(current, encoding="utf-8")
+    (slides / "abc-EN-Demo-current.tex").write_text(current, encoding="utf-8", newline="")
     for version, text in frozen.items():
-        (slides / f"abc-EN-Demo-v{version}.tex").write_text(text, encoding="utf-8")
+        (slides / f"abc-EN-Demo-v{version}.tex").write_text(text, encoding="utf-8", newline="")
     return slides
 
 
@@ -107,8 +107,11 @@ def test_save_slide_freezes_the_version_first_and_marks_the_change(ctx, tmp_path
     assert "\\setSlideVersion{1-2-0+}\n" in written and current.read_text(encoding="utf-8") == written
     assert backup is not None
 
-    # Already "+": nothing more is frozen, and an edit expecting the text without the "+" still applies.
-    expected = sv.without_plus(written)
+    # The exact last save is required, including the "+".
+    from slidemage.fileio import StaleFileError
+    with pytest.raises(StaleFileError):
+        sv.save_slide(ctx, current, written, "\n", sv.without_plus(written))
+    expected = written
     again, backup, frozen = sv.save_slide(ctx, current, expected.replace("new way", "third way"), "\n", expected,
                                           backup=False)
     assert frozen is None and backup is None and "\\setSlideVersion{1-2-0+}" in again and "third way" in again
@@ -122,7 +125,7 @@ def test_save_slide_marks_an_untracked_slide_and_leaves_other_files_alone(ctx, t
     assert (slides / "abc-EN-Demo-v1-0-0.tex").read_text(encoding="utf-8") == "plain\n"
 
     deck = tmp_path / "talk.tex"
-    deck.write_text("deck\n", encoding="utf-8")
+    deck.write_bytes(b"deck\n")
     assert sv.save_slide(ctx, deck, "deck, changed\n", "\n", "deck\n")[0] == "deck, changed\n"
 
 
@@ -159,3 +162,55 @@ def test_last_saved_sees_a_save_without_backup(ctx, tmp_path):
     slide_source.save_slide_source(ctx, current, "b\n", "\n", expected_text="a\n", backup=False)
     assert not list((ctx.slide_backups_dir / current.name).glob("*.tex"))
     assert slide_source.last_saved(ctx, current) is not None
+
+
+@pytest.mark.parametrize("action", ["autosave", "overwrite"])
+def test_failed_current_write_preserves_the_version_and_can_start_again(ctx, tmp_path, monkeypatch, action):
+    from slidemage import fileio
+
+    name = "abc-EN-Demo"
+    raw = "\\setSlideVersion{1-0-0+}\nnew\n" if action == "overwrite" else "old\n"
+    slides = _slide(tmp_path, raw, {"1-0-0": "pinned\n"} if action == "overwrite" else {})
+    path, frozen = slides / f"{name}-current.tex", slides / f"{name}-v1-0-0.tex"
+
+    def save():
+        if action == "autosave":
+            sv.save_slide(ctx, path, "edited\n", "\n", raw)
+        else:
+            sv.overwrite_version(ctx, path, name)
+
+    replace = fileio.os.replace
+    def fail(source, target):
+        if target == path:
+            raise OSError("disk full")
+        replace(source, target)
+
+    with monkeypatch.context() as m:
+        m.setattr(fileio.os, "replace", fail)
+        with pytest.raises(fileio.PartialWriteError):
+            save()
+    assert path.read_bytes() == raw.encode()
+    if action == "overwrite":
+        assert frozen.read_bytes() == b"pinned\n"
+    else:
+        assert not frozen.exists()
+    save()
+    assert frozen.read_bytes() == (path.read_bytes() if action == "overwrite" else raw.encode())
+
+
+def test_revision_edits_are_computed_from_captured_text(tmp_path):
+    current, frozen, selected = [tmp_path / p for p in ("current", "frozen", "selected")]
+    raw = "\\setSlideVersion{1-0-0+}\r\nbody\r\n"
+    marked, freeze = sv.prepare_autosave("original", "new", None)
+    assert freeze and marked == "\\setSlideVersion{1-0-0+}\nnew"
+    marked, freeze = sv.prepare_autosave(raw, "old", "old")
+    assert not freeze and marked == "\\setSlideVersion{1-0-0}\nold"
+    for before, number in ((None, (1, 0, 1)), ("pinned", (1, 0, 0))):
+        after = f"\\setSlideVersion{{{sv.format_hyphen(number)}}}\r\nbody\r\n"
+        assert list(sv.version_edits(current, raw, frozen, before, number).items()) == [
+            (frozen, (before, after)), (current, (raw, after))]
+    edits = sv.restore_edits(current, raw, selected, "old\n", frozen, None, (1, 0, 1), (1, 1, 0))
+    assert list(edits.items()) == [
+        (frozen, (None, "\\setSlideVersion{1-0-1}\r\nbody\r\n")),
+        (selected, ("old\n", "old\n")),
+        (current, (raw, "\\setSlideVersion{1-1-0}\r\nold\r\n"))]

@@ -40,10 +40,10 @@ from PySide6.QtWidgets import (
 
 from ... import timing
 from ... import ai_review, deck_editor, deck_language, deck_outline, deck_scan, preview_thumbnails, reveal_steps, slide_language, topic_blocks
-from ...deck_editor import BASE_MACROS, StaleFileError, VERSIONED_MACROS
+from ...deck_editor import BASE_MACROS, DeckUndo, StaleFileError, VERSIONED_MACROS
 from ...deck_outline import SectionRow, SlideRow
 from ...deck_scan import Chapter, Deck
-from ...fileio import read_text_exact, text_sha256
+from ...fileio import PartialWriteError, read_text_exact, text_sha256, write_texts
 from .. import layout_settings
 from ..dialogs.remove_section import ALL_SECTIONS, WITH_SLIDES, RemoveSectionSheet
 from ..kit.tokens import SPACE
@@ -58,12 +58,6 @@ UNDO_LIMIT = 20
 BLOCK_MOVE_REFUSED = "Moving a slide out of a topic block is refused. Unlink the block first."
 
 
-class DeckUndo(str):
-    """The deck text from before an edit that also changed a slide (`slide`: path, text before, text after): it
-    compares and stores as the plain text, and Undo puts the slide back too."""
-
-    slide: Optional[tuple[Path, str, str]] = None
-    after: Optional[str] = None
 WIDTH = 280   # the default width of the column
 MIN_WIDTH = 220
 MAX_WIDTH = 520
@@ -111,7 +105,7 @@ class SlideList(QWidget):
         self._resolved: Optional[deck_outline.Outline] = None   # what `_outline` was resolved from (state.outline)
         self._deck_path: Optional[Path] = None
         self._returning: Optional[DeckWork] = None     # show_deck(): the deck's work the next rebuild restores
-        self._undo: list[tuple[Path, str]] = []   # (edited file, its text before), oldest first
+        self._undo: list[tuple[Path, DeckUndo]] = []   # oldest first
         self.blocks: dict[Path, str] = {}   # block file -> title, for the block rows shown
         self._block_work = None
         self.setMinimumWidth(MIN_WIDTH)
@@ -1180,18 +1174,22 @@ class SlideList(QWidget):
         previous = deck.text
         try:
             new = change(deck.path, previous)
-        except (StaleFileError, ValueError) as exc:
+        except (StaleFileError, OSError, ValueError) as exc:
             QMessageBox.critical(self, failed, str(exc))
             return False
         if new == previous:
             return False
-        undo_text = DeckUndo(previous)
-        undo_text.after = new
-        slide_change = cleanup() if cleanup is not None else None
+        edits = {deck.path: (previous, new)}
+        try:
+            slide_change = cleanup() if cleanup is not None else None
+        except PartialWriteError as exc:
+            QMessageBox.critical(self, failed, f"The deck was saved. Slide cleanup failed: {exc}")
+            slide_change = None
         if slide_change is not None:
-            undo_text.slide = slide_change
+            path, before, after = slide_change
+            edits[path] = (before, after)
             summary += f" (and took \\SMFinalStateForStudents out of {slide_change[0].name}: no deck needs it now)"
-        self.app.after_deck_edit(deck.path, summary, previous_text=undo_text)
+        self.app.after_deck_edit(deck.path, summary, DeckUndo("Undo", edits))
         return True
 
     def edit_calls(self, failed: str, summary: str, calls: list, change: Callable,
@@ -1226,21 +1224,19 @@ class SlideList(QWidget):
             return None
         return run
 
-    def deck_edited(self, deck_path: Path, summary: str, previous_text: Optional[str]) -> None:
-        """The window's after_deck_edit() calls this once the deck is rescanned: remember
-        the text from before, so that the edit can be undone, and say what happened."""
-        if previous_text is None:
+    def deck_edited(self, deck_path: Path, summary: str, entry: DeckUndo | None) -> None:
+        if entry is None:
             self.toast.show_message(summary)
             return
         mine = [i for i, (path, _text) in enumerate(self._undo) if path == deck_path]
         if len(mine) == UNDO_LIMIT:
             del self._undo[mine[0]]
-        self._undo.append((deck_path, previous_text))
-        self.toast.show_message(summary, [("undo", "Undo")])
+        self._undo.append((deck_path, entry))
+        self.toast.show_message(summary, [("undo", entry.label)])
 
     def forget_undo(self, paths) -> None:
         """Drop the undo entries of files a multi-file change rewrote: an old snapshot must not undo part of it."""
-        self._undo = [(path, text) for path, text in self._undo if path not in paths]
+        self._undo = [(path, entry) for path, entry in self._undo if entry.edits.keys().isdisjoint(paths)]
 
     def undo(self) -> None:
         deck = self.deck
@@ -1250,19 +1246,25 @@ class SlideList(QWidget):
         index = next((i for i in reversed(range(len(self._undo))) if self._undo[i][0] in paths), None)
         if index is None:
             return
-        path, previous = self._undo[index]
+        path, entry = self._undo[index]
+        centre = getattr(self.app, "centre", None)
+        if centre is not None:
+            for edited in entry.edits:
+                if centre.is_dirty(edited):
+                    QMessageBox.warning(self, "Undo", f"Save your edits to {edited.name} before undoing this change.")
+                    return
         try:
-            expected = deck.text if path == deck.path else previous.after
-            deck_editor.restore_deck_text(path, expected, previous)
-        except StaleFileError as exc:
+            write_texts({p: (after, before) for p, (before, after) in reversed(entry.edits.items())})
+        except (StaleFileError, OSError) as exc:
             QMessageBox.critical(self, "Undo failed", str(exc))
             return
         del self._undo[index]
-        slide = getattr(previous, "slide", None)
-        note = ""
-        if slide is not None and not reveal_steps.restore_final_flag(self.app.project, *slide):
-            note = f" ({slide[0].name} changed since: its \\SMFinalStateForStudents stays out)"
-        self.app.after_deck_edit(path, f"Undid last change to {path.stem}{note}")
+        if centre is not None:
+            for edited in entry.edits:
+                file = centre.source.file_for(edited)
+                if file is not None:
+                    file.adopt_disk()
+        self.app.after_deck_edit(path, f"Undid last change to {path.stem}")
 
     def _change_variant(self, row: SlideRow, macro: str, version: Optional[str]) -> None:
         call = row.deck_call

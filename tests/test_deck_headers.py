@@ -1,9 +1,12 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Header refreshes preserve concurrent slide writes and each file's line endings."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 import pytest
 
-from slidemage import deck_headers, fileio, slide_source
+from slidemage import deck_headers, fileio, slide_source, slide_versioning
 from slidemage.project import ProjectContext
 
 
@@ -24,17 +27,27 @@ def test_regeneration_retries_with_the_new_slide_body(project, monkeypatch, eol,
     newer = original.replace("old body", "Claude's newer body")
     path.write_bytes(original.encode())
     attempts = []
+    prepared, saved = Event(), Event()
 
-    def write(target, text, *, expected_text):
-        attempts.append(expected_text)
+    def write(edits):
+        attempts.append(edits[path][0])
         if len(attempts) == 1:
-            path.write_bytes(newer.encode())  # native Edit after the header thread's read
-        fileio.atomic_write(target, text, expected_text=expected_text)
+            prepared.set()
+            assert saved.wait(5)
+        fileio.write_texts(edits)
 
-    monkeypatch.setattr(deck_headers, "atomic_write", write)
-    assert deck_headers.regenerate_headers(project) == (1, 1)
-    assert attempts == [original, newer]
-    expected = newer.replace("old", "course") if "Included in decks" in newer else newer.replace(
+    monkeypatch.setattr(deck_headers, "write_texts", write)
+    with ThreadPoolExecutor(1) as pool:
+        worker = pool.submit(deck_headers.regenerate_headers, project)
+        assert prepared.wait(5)
+        try:
+            slide_versioning.save_slide(project, path, newer, eol, original, backup=False)
+        finally:
+            saved.set()
+        assert worker.result() == (1, 1)
+    autosaved = slide_versioning.set_marker(newer.replace("\r\n", "\n"), (1, 0, 0), changed=True).replace("\n", eol)
+    assert attempts == [original, autosaved]
+    expected = autosaved.replace("old", "course") if "Included in decks" in autosaved else autosaved.replace(
         f"%% Title{eol}{eol}", f"%% Title{eol}{eol}%% Included in decks: course{eol}%%{eol}{eol}")
     assert path.read_bytes() == expected.encode()
     assert deck_headers.regenerate_headers(project) == (0, 1)
@@ -47,12 +60,12 @@ def test_continuous_edits_exhaust_retries_without_overwriting_or_counting_a_chan
     path.write_text(header + "body 0\n")
     attempts = []
 
-    def write(target, text, *, expected_text):
-        attempts.append(expected_text)
+    def write(edits):
+        attempts.append(edits[path][0])
         path.write_text(header + f"body {len(attempts)}\n")
-        fileio.atomic_write(target, text, expected_text=expected_text)
+        fileio.write_texts(edits)
 
-    monkeypatch.setattr(deck_headers, "atomic_write", write)
+    monkeypatch.setattr(deck_headers, "write_texts", write)
     assert deck_headers.regenerate_headers(project) == (0, 1)
     assert len(attempts) == 3 and path.read_text() == header + "body 3\n"
     assert list(project.slides_dir.iterdir()) == [path]

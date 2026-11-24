@@ -651,14 +651,15 @@ class AddSlideSheet(ModalSheet):
         previous_text = self.deck.text
         insert_at, indent, _where = self._place()
         try:
-            deck_editor.insert_slide_call(
+            updated = deck_editor.insert_slide_call(
                 self.deck.path, self.deck.text, insert_at, indent,
                 spec.macro, id_slug, spec.version, spec.conditions, spec.steps)
         except (deck_editor.StaleFileError, ValueError) as exc:
             note = "" if new_path is None else f" The new slide file {new_path.name} was created; it is not in the deck."
             QMessageBox.critical(self, "Add slide failed", f"{exc}{note}")
             return
-        self._after_insert(id_slug, new_path, previous_text, spec)
+        entry = deck_editor.DeckUndo("Undo", {self.deck.path: (previous_text, updated)})
+        self._after_insert(id_slug, new_path, entry, spec)
 
     def _after_insert(self, id_slug, new_path, previous_text, spec):
         if new_path is not None and ai_review.is_unreviewed(self.app.project, new_path):

@@ -583,13 +583,30 @@ def test_undo_goes_back_one_edit_at_a_time_and_refuses_after_an_outside_change(m
     slide_list._remove([slide_list.tree.data_of(item_of(slide_list, "bbb"))])
     slide_list.undo()
     assert "\\slide{bbb-One}" in read(path) and "\\slide{aaa-Front}" not in read(path)
-    path.write_text(read(path) + "% edited elsewhere\n", encoding="utf-8")
-    slide_list.deck.text = "stale"                          # the list is behind the file
+    committed = read(path)
+    path.write_bytes((committed + "% edited elsewhere\n").encode())
+    slide_list.deck.text = read(path)                       # rescan already saw the outside edit
     slide_list.undo()
     assert "changed on disk" in make_list.errors[-1]
-    slide_list.deck.text = read(path)
+    assert read(path).endswith("% edited elsewhere\n")
+    path.write_bytes(committed.encode())
     slide_list.undo()                                       # the refused step is still there
     assert read(path) == original
+
+
+def test_undo_refuses_a_change_between_commit_and_rescan(make_list, monkeypatch):
+    slide_list, window, path = make_list(FRONT_AND_SECTIONS)
+    refresh = window.after_deck_edit
+
+    def change_then_rescan(path, summary, entry):
+        path.write_bytes(path.read_bytes() + b"% outside edit\n")
+        refresh(path, summary, entry)
+
+    monkeypatch.setattr(window, "after_deck_edit", change_then_rescan)
+    slide_list._remove([slide_list.tree.data_of(item_of(slide_list, "aaa"))])
+    assert slide_list.deck.text.endswith("% outside edit\n")
+    slide_list.undo()
+    assert "changed on disk" in make_list.errors[-1] and read(path) == slide_list.deck.text
 
 
 # -- the bulk bar ------------------------------------------------------------------------

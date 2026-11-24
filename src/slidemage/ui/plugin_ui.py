@@ -17,6 +17,7 @@ from typing import Any
 import shiboken6
 from PySide6.QtCore import Signal
 
+from ..deck_editor import DeckUndo
 from ..plugin_api import Focus
 from ..plugins import session
 from ..plugins.host import deck_snapshot
@@ -158,13 +159,12 @@ class WindowHostUi:
     def deck_edit_blocker(self, path: Any) -> str | None:
         return DIRTY_SHEET_MESSAGE if any(s.dirty() for s in self._sheets_of(path)) else None
 
-    def after_deck_edit(self, path: Any, summary: str, previous_text: str) -> None:
-        """What a core deck edit runs (window.after_deck_edit: rescan, views, headers, Undo with previous_text), then
-        the open sheets of the deck read the rescanned deck."""
+    def after_deck_edit(self, path: Any, summary: str, entry: DeckUndo) -> None:
+        """Record the edit with the window and refresh open sheets from its rescan."""
         window = self.window
         if window is None:
             return
-        window.after_deck_edit(path, summary, previous_text=previous_text)
+        window.after_deck_edit(path, summary, entry)
         core = next((d for d in window.decks if d.path == path), None)
         if core is not None:
             for sheet in self._sheets_of(path):

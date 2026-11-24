@@ -358,12 +358,13 @@ def repoint_slides(ctx: ProjectContext, entry: alt_images.ImageEntry, entries: d
                         if (found := alt_images.lookup(entries, ref)) is not None and found.image == entry.image),
                        old_reference)
         try:
-            text, eol = slide_source.read_slide_source(path)
+            original = slide_source.read_text_exact(path)
+            text, eol = slide_source.editor_text(original)
             new_text, count = alt_blocks.replace_image_reference(text, raw, new_reference)
             if count == 0:
                 failures.append(f"{slide_id}: reference not found in {path.name} as written")
                 continue
-            slide_versioning.save_slide(ctx, path, new_text, eol, text)    # line ends kept, backup made, "+" on a slide
+            slide_versioning.save_slide(ctx, path, new_text, eol, original)    # line ends kept, backup made, "+" on a slide
         except (OSError, UnicodeDecodeError, slide_source.StaleFileError) as exc:
             failures.append(f"{slide_id}: {exc}")
             continue

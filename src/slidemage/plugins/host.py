@@ -49,9 +49,8 @@ class HostUi(Protocol):
     def deck_edit_blocker(self, path: Path) -> str | None:
         """Why a plugin may not edit the deck at `path` now (a Deck settings sheet of it has unsaved changes), or
         None."""
-    def after_deck_edit(self, path: Path, summary: str, previous_text: str) -> None:
-        """A plugin edit was written to the deck at `path`: do what a core deck edit does (rescan, refresh, history
-        with previous_text for Undo)."""
+    def after_deck_edit(self, path: Path, summary: str, entry: deck_editor.DeckUndo) -> None:
+        """Refresh the deck after a plugin edit and record its committed text for Undo."""
 
     def track_plugin_window(self, window: Any) -> None:
         """A plugin's Window: to be asked to close before SlideMage closes."""
@@ -193,7 +192,7 @@ class PluginHost(Registrar):
                 id_slugs.append(id_slug)
             try:
                 # one atomic replacement of the deck, checked against deck.text at the moment of the commit
-                deck_editor.insert_slide_calls(deck.path, deck.text, position.insert_at, position.indent, id_slugs)
+                updated = deck_editor.insert_slide_calls(deck.path, deck.text, position.insert_at, position.indent, id_slugs)
             except CoreStaleFileError as e:
                 raise plugin_api.StaleFileError(str(e)) from e
         except BaseException:
@@ -204,7 +203,7 @@ class PluginHost(Registrar):
             else:
                 atomic_write(csv, csv_before)
             raise
-        self._edited(deck, f"Inserted {len(created)} slide(s) into {deck.name} ({self.manifest.name})")
+        self._edited(deck, updated, f"Inserted {len(created)} slide(s) into {deck.name} ({self.manifest.name})")
         return created
 
     def edit_deck_text(self, deck: plugin_api.Deck, change: Callable[[str], str]) -> str:
@@ -214,7 +213,7 @@ class PluginHost(Registrar):
         except CoreStaleFileError as e:
             raise plugin_api.StaleFileError(str(e)) from e
         if new != deck.text:
-            self._edited(deck, f"Edited {deck.name} ({self.manifest.name})")
+            self._edited(deck, new, f"Edited {deck.name} ({self.manifest.name})")
         return new
 
     def deck_language(self, deck: plugin_api.Deck) -> str:
@@ -451,14 +450,14 @@ class PluginHost(Registrar):
         if reason:
             raise plugin_api.EditRefusedError(reason)
 
-    def _edited(self, deck: plugin_api.Deck, summary: str) -> None:
+    def _edited(self, deck: plugin_api.Deck, updated: str, summary: str) -> None:
         """The edit is on disk: let the window run what a core deck edit runs. A failure here is the window's
         problem and is logged; the plugin's edit did succeed."""
         after = getattr(self.ui, "after_deck_edit", None)
         if after is None:
             return
         try:
-            after(deck.path, summary, deck.text)
+            after(deck.path, summary, deck_editor.DeckUndo("Undo", {deck.path: (deck.text, updated)}))
         except Exception:
             self._logger.exception("the window's refresh after a deck edit raised")
 

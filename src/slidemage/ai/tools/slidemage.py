@@ -268,7 +268,7 @@ def slide_target(project, deck: Deck | None, path: Path, view: str, language: st
 def apply_slide(ctx: ToolContext, path: Path, before: str, after: str, *,
                 commit: Callable[[], Path] | None = None, protected_before: str | None = None,
                 kind: str = "edit", source: str = "modify_slide", note: str = "",
-                deck: Path | None = None) -> tuple[str, list[bytes]]:
+                deck: Path | None = None, expected_raw: str | None = None) -> tuple[str, list[bytes]]:
     """Check/propose, write (or commit a creation), mark, render once and show; shared with C3b.
 
     Creation passes a planned path and an atomic commit returning the real path. Edits use
@@ -300,17 +300,18 @@ def apply_slide(ctx: ToolContext, path: Path, before: str, after: str, *,
         raise ToolError("Slide not written:\n" + "\n".join(problems))
     if not propose(ctx, path, before, after, note):
         raise ToolError("The user rejected this slide. Do not repeat it; ask what they would prefer.")
-    via_buffer = False
     if commit is None:
-        via_buffer = write_text(ctx.workspace, path, before, after, kind=kind, source=source)
+        applied = write_text(ctx.workspace, path, before, after, kind=kind, source=source, expected_raw=expected_raw)
     else:
         path = commit()
+        applied = EditApplied("", path, before, after, False, undoable=False)
         ai_review.mark(ctx.project, path, kind, source, deck=deck)
         ctx.workspace.review_changed()
         ctx.workspace.file_changed(path, None)
     timing.event(ctx.root, "slide_written", file=path.name)
-    ctx.emit(EditApplied(ctx.call_id, path, before, current_text(ctx.workspace, path), via_buffer,
-                         undoable=commit is None, note=note))
+    written = (applied.disk_edit[1].replace("\r\n", "\n") if applied.disk_edit is not None
+               else current_text(ctx.workspace, path))
+    ctx.emit(replace(applied, call_id=ctx.call_id, after=written, note=note))
     status = f"Slide {path.name.removesuffix(slide_language.CURRENT_SUFFIX)} ({relative(ctx.root, path)})"
     status += (f", {note}" if note else "") + "; Not reviewed."
     warnings = "\n".join(latex_lint.format_issue(i) for i in findings if i.severity != latex_lint.ERROR)
@@ -353,9 +354,11 @@ def modify_slide(ctx: ToolContext, args: dict) -> str | tuple[str, list[bytes]]:
             path = project_path(ctx.root, str(ctx.project.slides_dir / slide_language.current_name(partner)))
             note = f"{slide} in {language} is its partner {partner}"
     ctx.check_scope(path)
-    before, revision = current_revision(ctx.workspace, path)
-    if "expected" in args and (slide_versioning.without_plus(args["expected"])
-                               != slide_versioning.without_plus(before)):      # the "+" is no change
+    raw, revision = current_revision(ctx.workspace, path, exact=True)
+    before = raw.replace("\r\n", "\n")
+    expected = args.get("expected", before)
+    if expected != before and not (ctx.workspace.is_open(path) and
+            slide_versioning.without_plus(expected) == slide_versioning.without_plus(before)):
         raise ToolError(f"{relative(ctx.root, path)} changed since you read it; nothing written. "
                         f"Read it again and retry. Current text ({revision}, first 1500 characters):\n{before[:1500]}")
     after = args.get("body", before)
@@ -369,7 +372,7 @@ def modify_slide(ctx: ToolContext, args: dict) -> str | tuple[str, list[bytes]]:
     if after == before:
         return f"{note + '. ' if note else ''}{relative(ctx.root, path)} ({revision}): nothing to change."
     kind = "translation" if slide_language.TRANSLATION_OF_RE.search(before) else "edit"
-    return apply_slide(ctx, path, before, after, kind=kind, note=f"{note + '; ' if note else ''}base: {revision}")
+    return apply_slide(ctx, path, before, after, kind=kind, expected_raw=raw, note=f"{note + '; ' if note else ''}base: {revision}")
 
 
 @tool("add_slide",
@@ -519,7 +522,8 @@ def create_slide(ctx: ToolContext, args: dict) -> tuple[str, list[bytes]]:
         source_id_slug = source.name.removesuffix(slide_language.CURRENT_SUFFIX)
         if slide_language.own_language(source_id_slug, languages.project_languages(ctx.project).codes) == language:
             raise ToolError(f"{source_id_slug} is already {language}; pass the target language.")
-        source_text = current_text(ctx.workspace, source)
+        source_raw, _ = current_revision(ctx.workspace, source, exact=True)
+        source_text = source_raw.replace("\r\n", "\n")
         protected = slide_ids.body_of(source_text)
     after, spec = _translation_placement(deck, source_id_slug, args.get("after", "").strip())
     insert_at, indent, where = _insertion(ctx, deck, after)
@@ -533,7 +537,7 @@ def create_slide(ctx: ToolContext, args: dict) -> tuple[str, list[bytes]]:
         source_changed = False
         try:
             if source:
-                write_text(ctx.workspace, source, source_text, linked, review=False)
+                applied = write_text(ctx.workspace, source, source_text, linked, review=False, expected_raw=source_raw)
                 source_changed = True
             check_deck()
             _insertion(ctx, deck, after)
@@ -541,7 +545,8 @@ def create_slide(ctx: ToolContext, args: dict) -> tuple[str, list[bytes]]:
         except (OSError, ValueError, deck_editor.StaleFileError, ToolError) as exc:
             try:
                 if source_changed:
-                    write_text(ctx.workspace, source, linked, source_text, review=False)
+                    write_text(ctx.workspace, source, linked, source_text, review=False,
+                               expected_raw=applied.disk_edit[1] if applied.disk_edit else linked)
                 slide_add.remove_created(ctx.project, created)
             except (OSError, ValueError, deck_editor.StaleFileError, ToolError) as rollback:
                 ai_review.mark(ctx.project, created.path, "translation" if source else "draft", "create_slide")

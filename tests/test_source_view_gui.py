@@ -321,6 +321,7 @@ def quick(monkeypatch):
 
 def test_a_slide_is_saved_as_you_type_with_its_version_frozen_first_and_the_plus(pane, slides, quick):
     path = slides / "abc-EN-Demo-current.tex"
+    before = path.read_bytes().decode()
     saved, written, on_saved = [], [], []
     pane.saved.connect(saved.append)
     pane.show_path(path, on_saved.append)
@@ -337,7 +338,7 @@ def test_a_slide_is_saved_as_you_type_with_its_version_frozen_first_and_the_plus
     assert (slides / "abc-EN-Demo-v1-1-0.tex").read_text(encoding="utf-8") == "\\setSlideVersion{1-1-0}\n" + BODY
     assert editor.text() == path.read_text(encoding="utf-8")                  # the buffer shows the "+"
     assert not editor.is_modified() and editor.textCursor().position() == editor.text().index("Text")
-    assert written == [1] and saved == [] and on_saved == ["\\setSlideVersion{1-1-0}\n" + BODY]
+    assert written == [1] and saved == [] and on_saved == [(before, path.read_bytes().decode())]
 
     editor.insertPlainText("x")
     assert pane.save()                                                        # Ctrl+S: now, and rendered
@@ -355,7 +356,7 @@ def test_other_files_save_plainly_and_a_file_that_changed_on_disk_gets_the_confl
     pane.show_path(deck, previous.append)
     pane.current.editor.insertPlainText("new ")
     pause(150)
-    assert deck.read_bytes() == b"new deck text\r\n" and previous == ["deck text\n"]      # the line ending stays
+    assert deck.read_bytes() == b"new deck text\r\n" and previous == [("deck text\r\n", "new deck text\r\n")]      # the line ending stays
 
     pane.current.editor.insertPlainText("more ")
     deck.write_text("someone else's text", encoding="utf-8")
@@ -697,3 +698,21 @@ def test_reindent_is_offered_for_a_deck_and_the_bib_with_their_own_rules(pane, c
     before = pane.current.editor.text()
     pane.reindent()
     assert pane.current.editor.text() == before
+
+
+def test_line_endings_alone_can_make_a_mixed_source_snapshot_stale(pane, slides):
+    path = slides / "xyz-EN-Mixed-current.tex"
+    raw = b"first\r\nsecond\n"
+    path.write_bytes(raw)
+    pane.show_path(path)
+    file = pane.current
+    file.editor.insertPlainText("edited ")
+    path.write_bytes(raw.replace(b"\r\n", b"\n"))
+    assert not file.write_now(force=True) and file.conflicted
+    assert not (slides / "xyz-EN-Mixed-v1-0-0.tex").exists()
+    path.write_bytes(raw)
+    file.keep_edits()
+    assert file.write_now(force=True)
+    assert (slides / "xyz-EN-Mixed-v1-0-0.tex").read_bytes() == raw
+    assert next((pane.app.project.slide_backups_dir / path.name).glob("*.tex")).read_bytes() == raw
+    assert file.raw_text.encode() == path.read_bytes()

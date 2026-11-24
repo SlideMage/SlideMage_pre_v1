@@ -596,15 +596,6 @@ def test_a_buffer_render_is_not_edited_until_the_slide_is_saved(editing):
     assert track.draft
 
 
-def test_the_slide_list_edit_runs_the_cleanup_and_undo_takes_both_back(qapp, tmp_path):
-    from slidemage import reveal_steps as steps
-    from slidemage.ui.workspace.slide_list import DeckUndo
-
-    undo = DeckUndo("the text before")
-    undo.slide = (tmp_path / "x.tex", "before", "after")
-    assert undo == "the text before" and ["the text before"] == [undo] and steps is not None
-
-
 # -- the count waits for the selection; the store is asked off the GUI thread ----------------------------
 
 

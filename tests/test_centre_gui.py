@@ -850,7 +850,7 @@ def test_opening_in_preview_with_a_line_or_a_callback_still_builds_the_editor(ce
     assert file is not None and file.on_saved == saved.append and centre.state.mode == "preview"
     file.editor.insertPlainText("x ")
     assert file.write_now()
-    assert len(saved) == 1 and saved[0].startswith("\\setSlideVersion")      # the previous text
+    assert len(saved) == 1 and saved[0][0].startswith("\\setSlideVersion")      # the previous text
 
 
 def test_edits_pending_in_the_source_view_are_written_to_their_slide_by_a_preview_click(centre, project, asked):
@@ -1317,6 +1317,7 @@ def test_a_file_with_edits_changed_on_disk_in_the_background_keeps_the_edits_and
 
 
 def test_the_save_hook_of_a_deck_source_survives_switching_tabs(centre, files):
+    before = files.deck.read_bytes().decode()
     seen = []
     centre.open_file(files.deck, seen.append)
     file = centre.source.current
@@ -1324,7 +1325,7 @@ def test_the_save_hook_of_a_deck_source_survives_switching_tabs(centre, files):
     centre.open_file(files.bib)
     centre.open_file(files.deck)                                       # shown again without a hook
     file.editor.insertPlainText("% hand edit\n")
-    assert file.write_now() and len(seen) == 1 and seen[0] == DECK
+    assert file.write_now() and seen == [(before, files.deck.read_bytes().decode())]
     later = []
     centre.open_file(files.deck, later.append)                         # a newer hook replaces it
     file.editor.insertPlainText("% another\n")

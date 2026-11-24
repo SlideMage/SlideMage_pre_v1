@@ -80,7 +80,7 @@ from .menus import build_menu_bar
 from .palette import CommandPalette
 from .panels.base import PanelActions
 from .side_panels import SidePanels
-from .slide_list import SlideList
+from .slide_list import DeckUndo, SlideList
 from .state import WorkspaceState
 from .topbar import TopBar
 
@@ -561,11 +561,11 @@ class WorkspaceWindow(QMainWindow):
             chat.focus_composer("slide")
 
     def open_slide_editor(
-        self, path: Path, on_saved: Optional[Callable[[str], None]] = None, line: Optional[int] = None,
+        self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None, line: Optional[int] = None,
         *, keep_mode: bool = False, tab: bool = False, occurrence: Optional[tuple] = None,
     ) -> None:
         """Show a file in the Source view: a slide, a deck's own source or SlideMage.bib.
-        `on_saved(previous_text)` runs after each save; `line` puts the cursor there; `keep_mode` leaves
+        `on_saved((before, after))` runs after each save; `line` puts the cursor there; `keep_mode` leaves
         the Preview on show instead of switching to the Source view. `tab` asks for a tab of its own: a file
         that is no slide always gets one (the deck source, SlideMage.bib and test-slides.tex say so too), a
         slide's file gets one if asked (search, the slide list's Open in new tab, a frozen version from Details), else
@@ -860,18 +860,18 @@ class WorkspaceWindow(QMainWindow):
         return self.centre.source.spelling_session()
 
     def after_deck_edit(
-        self, deck_path: Path, summary: str, previous_text: Optional[str] = None
+        self, deck_path: Path, summary: str, previous_text: DeckUndo | str | None = None
     ) -> None:
         """Shared post-edit sequence for every deck edit through the slide list
         or a dialog -- header-sync in the background, rescan (which redraws the
         list), then log a summary line and tell the list, which keeps
-        `previous_text` for its Undo."""
+        the committed edit for Undo. Import and Add-block still supply only the old text."""
         with timing.span("after_deck_edit", summary=summary):
             run_in_background(self._regenerate_headers_bg, self._headers_regenerated, parent=self)
             with timing.span("after_deck_edit.resync"):
                 self.resync_deck(deck_path)
             with timing.span("after_deck_edit.slide_list"):
-                self.slide_list.deck_edited(deck_path, summary, previous_text)
+                self.slide_list.deck_edited(deck_path, summary, previous_text if isinstance(previous_text, DeckUndo) else None)
             self.log(summary)
 
     def refresh_ai_review(self) -> None:
@@ -939,13 +939,9 @@ class WorkspaceWindow(QMainWindow):
         after_deck_edit() pipeline every list action already uses, so a hand-edit
         gets header-sync, the slide list redrawn, and an Undo entry exactly like
         any other deck edit."""
-        self.open_slide_editor(
-            deck.path,
-            on_saved=lambda previous_text: self.after_deck_edit(
-                deck.path, f"Edited {deck.name}'s source directly", previous_text=previous_text
-            ),
-            tab=True,
-        )
+        summary = f"Edited {deck.name}'s source directly"
+        self.open_slide_editor(deck.path, on_saved=lambda pair: self.after_deck_edit(
+            deck.path, summary, DeckUndo("Undo", {deck.path: pair})), tab=True)
 
     def open_theme_editor(self, path: Path) -> None:
         """Settings → Extensions → a personal theme's Edit: its .tex in a tab of the centre column, like a deck's

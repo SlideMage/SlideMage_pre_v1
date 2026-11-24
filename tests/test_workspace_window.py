@@ -630,12 +630,14 @@ def test_an_edit_rescans_and_the_slide_list_keeps_what_it_takes_to_undo_it(windo
     rescans = []
     monkeypatch.setattr(window, "_regenerate_headers_bg", lambda: None)
     monkeypatch.setattr(window, "resync_deck", rescans.append)
-    window.after_deck_edit(WORK.path, "Removed x", previous_text="the text before")
+    from slidemage.deck_editor import DeckUndo
+    entry = DeckUndo("Removed x", {WORK.path: ("the text before", WORK.text)})
+    window.after_deck_edit(WORK.path, entry.label, entry)
     assert rescans == [WORK.path]
-    assert window.slide_list._undo == [(WORK.path, "the text before")]
+    assert window.slide_list._undo == [(WORK.path, entry)]
     assert not window.slide_list.toast.isHidden()
     window.after_deck_edit(WORK.path, "Undid last change")        # an undo has nothing to undo itself
-    assert window.slide_list._undo == [(WORK.path, "the text before")]
+    assert window.slide_list._undo == [(WORK.path, entry)]
 
 
 def test_the_slide_lists_slides_are_compiled_as_the_frames_they_have_in_the_last_pdf(ctx, window, monkeypatch):
@@ -811,14 +813,16 @@ def test_a_saved_deck_source_goes_through_the_deck_edit_pipeline(window, tmp_pat
     path.write_text("\\begin{document}\n\\end{document}\n", encoding="utf-8")
     deck = make_deck("course", ["course"])
     deck.path = path
+    before = path.read_bytes().decode()
     edits = []
     monkeypatch.setattr(window, "after_deck_edit", lambda *args, **kwargs: edits.append((args, kwargs)))
     window.project = ProjectContext.at(tmp_path)
     window.open_deck_source_editor(deck)
     window.centre.source.current.editor.insertPlainText("% hand edit\n")
     assert window.centre.source.save()
-    assert edits == [((path, "Edited course's source directly"),
-                      {"previous_text": "\\begin{document}\n\\end{document}\n"})]
+    (edited, summary, entry), kwargs = edits[0]
+    assert edited == path and summary == "Edited course's source directly" and entry.label == "Undo" and not kwargs
+    assert entry.edits == {path: (before, path.read_bytes().decode())}
 
 
 def test_the_bib_is_sorted_when_it_is_opened_and_when_it_is_left(window, tmp_path, monkeypatch):

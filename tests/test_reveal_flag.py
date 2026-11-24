@@ -110,19 +110,6 @@ def test_crlf_files_keep_their_line_endings(project):
     assert b"SMFinalState" not in raw and raw.count(b"\r\n") == raw.count(b"\n")
 
 
-def test_undo_puts_the_slide_back_byte_for_byte_unless_it_changed_since(project):
-    write_deck(project, "one", STEPS_BOTH)
-    current = project.slides_dir / f"{ID}-current.tex"
-    original = current.read_bytes()
-    path, before, after = reveal_steps.drop_dead_final_flag(project, ID)
-    assert reveal_steps.restore_final_flag(project, path, before, after)
-    assert current.read_bytes() == original
-    reveal_steps.drop_dead_final_flag(project, ID)
-    current.write_text(current.read_text(encoding="utf-8") + "% edited meanwhile\n", encoding="utf-8", newline="")
-    assert not reveal_steps.restore_final_flag(project, path, before, after)
-    assert "edited meanwhile" in current.read_text(encoding="utf-8") and "SMFinalState" not in current.read_text(encoding="utf-8")
-
-
 def test_only_a_flag_on_a_line_of_its_own_is_removed():
     assert reveal_steps.remove_final_flag("a\n  \\SMFinalStateForStudents % why\nb\n") == "a\nb\n"
     assert reveal_steps.remove_final_flag("a % \\SMFinalStateForStudents\nb\n") is None
@@ -159,16 +146,25 @@ def test_the_slide_lists_edit_runs_the_cleanup_and_one_undo_takes_back_deck_and_
                         lambda path, summary, previous_text=None: (seen.append(summary),
                                                                    sl.deck_edited(path, summary, previous_text)))
     slide = tmp_path / "x-current.tex"
-    restored = []
-    monkeypatch.setattr(deck_editor, "restore_deck_text", lambda path, current, previous: restored.append(str(previous)))
-    monkeypatch.setattr(reveal_steps, "restore_final_flag", lambda ctx, *args: restored.append(args) or True)
-    assert sl.edit("Failed", "Set steps", lambda path, text: text + "x", cleanup=lambda: (slide, "before", "after"))
+    monkeypatch.setattr(WORK, "path", tmp_path / "deck.tex")
+    WORK.path.write_bytes(WORK.text.encode())
+    slide.write_bytes(b"after")
+    assert sl.edit("Failed", "Set steps", lambda path, text: deck_editor.apply(path, text, lambda t: t + "x"),
+                   cleanup=lambda: (slide, "before", "after"))
     assert "took \\SMFinalStateForStudents out of x-current.tex" in seen[0]
+    from PySide6.QtWidgets import QMessageBox
+    monkeypatch.setattr(QMessageBox, "critical", lambda *_: None)
+    monkeypatch.setattr(QMessageBox, "warning", lambda *_: None)
+    monkeypatch.setattr(window.centre, "is_dirty", lambda path: path == slide)
     sl.undo()
-    assert restored == [WORK.text, (slide, "before", "after")]
-    # an edit without a cleanup leaves a plain entry
-    assert sl.edit("Failed", "Plain", lambda path, text: text + "y")
-    assert getattr(sl._undo[-1][1], "slide", None) is None
+    assert WORK.path.read_bytes() == (WORK.text + "x").encode() and slide.read_bytes() == b"after"
+    monkeypatch.setattr(window.centre, "is_dirty", lambda path: False)
+    slide.write_bytes(b"external")
+    sl.undo()
+    assert WORK.path.read_bytes() == (WORK.text + "x").encode() and slide.read_bytes() == b"external"
+    slide.write_bytes(b"after")
+    sl.undo()
+    assert WORK.path.read_bytes() == WORK.text.encode() and slide.read_bytes() == b"before"
 
 
 def test_a_slide_with_edits_open_in_the_source_view_keeps_its_flag_until_they_are_written(window, monkeypatch):

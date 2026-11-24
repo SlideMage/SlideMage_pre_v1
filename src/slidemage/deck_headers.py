@@ -53,7 +53,7 @@ import time
 from pathlib import Path
 
 from . import deck_editor, deck_language, deck_scan, languages, slide_language, timing
-from .fileio import StaleFileError, atomic_write, read_text_exact
+from .fileio import StaleFileError, read_text_exact, write_texts
 from .project import ProjectContext
 
 # Serialize header passes within the app. Atomic expected-text writes below also
@@ -153,7 +153,7 @@ def _rewrite_header(slide_path: Path, decks: list[str]) -> bool:
         if new_text == text:
             return False
         try:
-            atomic_write(slide_path, new_text, expected_text=text)
+            write_texts({slide_path: (text, new_text)})
         except StaleFileError:
             continue                 # re-read the newer body; leave it alone if all retries fail
         return True
