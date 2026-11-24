@@ -51,6 +51,9 @@ DIAL_SIZE = 34
 BIG_DIAL_SIZE = 88      # the status window's, top right
 
 
+STARTING_TEXT = "Preview rendering module starting…"
+
+
 def forced_text(seconds: float) -> str:
     """How long "Render now" still lasts: "42 minutes", "1 minute", "less than a minute"."""
     minutes = int(seconds // 60)
@@ -483,6 +486,7 @@ class BackgroundPreviews(QObject):
         if autostart:
             self.renderer.start()
             self._timer.start()
+            self.refresh()      # at once: "Preview rendering module starting…" until the first count arrives
 
     # -- what the gate asks ------------------------------------------------------------------
 
@@ -630,6 +634,14 @@ class BackgroundPreviews(QObject):
 
     def refresh(self) -> None:
         renderer = self.renderer
+        if renderer is not None and renderer.enabled and not renderer.progress.scanned_at                 and self._row is not None and self._timer.isActive():
+            # Before the first count of the stored previews there is no progress to show: say that the module is on its way.
+            self.dial.hide()
+            self.chip.set_text(STARTING_TEXT)
+            self.chip.set_tone("muted")
+            self.chip.show()
+            self._row.show()
+            return
         if renderer is None or not renderer.enabled or not renderer.progress.scanned_at:
             self.dial.hide()
             self.chip.hide()
