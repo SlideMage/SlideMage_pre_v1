@@ -1,5 +1,5 @@
 kind: fixed
-reason: direct request: blocking issue 2 of docs/FIX_BLOCKING.md
+reason: release blocker: a failed slide deletion staged the working copy in Git instead of restoring the staged revision
 
 Preserve the original Git index records before deleting slides in slide_edit.py and restore them directly on
 rollback instead of staging the working files. The transaction regression checks exact index records and working

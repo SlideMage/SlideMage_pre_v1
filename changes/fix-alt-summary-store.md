@@ -1,5 +1,5 @@
 kind: fixed
-reason: direct request: blocking issue 1 of docs/FIX_BLOCKING.md
+reason: release blocker: the first slide-summary save wrote an image store without images, and reading it then failed
 
 alt_images writes a complete versioned image store when saving slide summaries, treats existing summary-only
 versioned stores as having no images, and preserves legacy image-path maps. Regression tests in
