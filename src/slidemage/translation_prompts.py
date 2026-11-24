@@ -116,25 +116,6 @@ def load_prompts(ctx: ProjectContext) -> ModelPromptStore:
     return result
 
 
-def _save(ctx: ProjectContext, default: Optional[PromptConfig], prompts: ModelPromptStore) -> None:
-    raw: dict = {}
-    if default is not None:
-        raw["default"] = {"prompt": default.prompt, "blank_lines": default.blank_lines}
-    raw["models"] = {
-        model: {
-            source: {
-                target: {"prompt": cfg.prompt, "blank_lines": cfg.blank_lines}
-                for target, cfg in by_target.items()
-            }
-            for source, by_target in by_source.items()
-            if by_target
-        }
-        for model, by_source in prompts.items()
-        if by_source
-    }
-    JsonStore(_store_path(ctx)).write(raw)
-
-
 def get_prompt(ctx: ProjectContext, model: str, source_lang: str, target_lang: str) -> Optional[PromptConfig]:
     """The exact model+pair entry only -- None if nothing is configured
     for it specifically, even if a default prompt exists. Use
@@ -143,24 +124,26 @@ def get_prompt(ctx: ProjectContext, model: str, source_lang: str, target_lang: s
 
 
 def set_prompt(ctx: ProjectContext, model: str, source_lang: str, target_lang: str, config: PromptConfig) -> None:
-    prompts = load_prompts(ctx)
-    prompts.setdefault(model, {}).setdefault(source_lang, {})[target_lang] = config
-    _save(ctx, get_default_prompt(ctx), prompts)
+    def change(raw: dict) -> None:
+        by_target = raw.setdefault("models", {}).setdefault(model, {}).setdefault(source_lang, {})
+        by_target[target_lang] = {"prompt": config.prompt, "blank_lines": config.blank_lines}
+    JsonStore(_store_path(ctx)).update(change)
 
 
 def delete_prompt(ctx: ProjectContext, model: str, source_lang: str, target_lang: str) -> bool:
     """True if a config was actually found and removed."""
-    prompts = load_prompts(ctx)
-    by_target = prompts.get(model, {}).get(source_lang, {})
-    if target_lang not in by_target:
-        return False
-    del by_target[target_lang]
-    if not by_target:
-        del prompts[model][source_lang]
-    if not prompts[model]:
-        del prompts[model]
-    _save(ctx, get_default_prompt(ctx), prompts)
-    return True
+    def change(raw: dict) -> bool:
+        prompts = raw.get("models", {})
+        by_target = prompts.get(model, {}).get(source_lang, {})
+        if target_lang not in by_target:
+            return False
+        del by_target[target_lang]
+        if not by_target:
+            del prompts[model][source_lang]
+        if not prompts[model]:
+            del prompts[model]
+        return True
+    return JsonStore(_store_path(ctx)).update(change)
 
 
 def list_configs(ctx: ProjectContext) -> list[tuple[str, str, str, PromptConfig]]:
@@ -185,7 +168,9 @@ def get_default_prompt(ctx: ProjectContext) -> Optional[PromptConfig]:
 
 
 def set_default_prompt(ctx: ProjectContext, config: PromptConfig) -> None:
-    _save(ctx, config, load_prompts(ctx))
+    def change(raw: dict) -> None:
+        raw["default"] = {"prompt": config.prompt, "blank_lines": config.blank_lines}
+    JsonStore(_store_path(ctx)).update(change)
 
 
 def effective_default_prompt(ctx: ProjectContext) -> PromptConfig:

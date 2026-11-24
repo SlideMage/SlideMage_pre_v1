@@ -218,19 +218,27 @@ class TranslationPage(Page):
     def save(self) -> bool:
         model, source, target, prompt, blank_lines = self._values()
         config = tp.PromptConfig(prompt=prompt, blank_lines=blank_lines)
-        if self.choice() == DEFAULT_CHOICE:
+        is_default = self.choice() == DEFAULT_CHOICE
+        if is_default:
             if not prompt:
                 self.editor.show_state(True, "The prompt text is required.")
                 return False
-            tp.set_default_prompt(self.app.project, config)
+        elif not (model and source and target and prompt):
+            self.editor.show_state(True, "Model, From, To and the prompt text are all required.")
+            return False
+        try:
+            if is_default:
+                tp.set_default_prompt(self.app.project, config)
+            else:
+                tp.set_prompt(self.app.project, model, source, target, config)
+        except (OSError, ValueError) as exc:
+            self.editor.show_state(True, str(exc))
+            return False
+        if is_default:
             self.app.log("Saved default translation prompt")
             self._snapshot = self._values()
             self._refresh_state()
             return True
-        if not (model and source and target and prompt):
-            self.editor.show_state(True, "Model, From, To and the prompt text are all required.")
-            return False
-        tp.set_prompt(self.app.project, model, source, target, config)
         self.app.log(f"Saved translation prompt for {model} ({source} → {target})")
         self.reload(select=(model, source, target))
         return True
@@ -246,7 +254,11 @@ class TranslationPage(Page):
             "default prompt for this model and pair afterward.")
         if confirm != QMessageBox.StandardButton.Yes:
             return
-        tp.delete_prompt(self.app.project, model, source, target)
+        try:
+            tp.delete_prompt(self.app.project, model, source, target)
+        except (OSError, ValueError) as exc:
+            self.editor.show_state(self.dirty(), str(exc))
+            return
         self.app.log(f"Deleted translation prompt for {model} ({source} → {target})")
         self.reload()
 
