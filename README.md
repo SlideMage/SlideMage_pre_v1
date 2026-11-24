@@ -253,9 +253,9 @@ higher major number -- is **always asked about, even in automatic mode**:
 the dialog shows the `BREAKING:` paragraphs and offers *Install anyway*,
 *Stay on vN.x* (installs the newest non-breaking release instead, if there
 is one) or *Not now*. **Check for updates…** (Settings → About) works in every mode.
-The repository (`github.com/SlideMage/SlideMage`) is public, so none of this needs a token; for a private
-copy, add a GitHub token with read access to it (Settings → General → Updates, or
-`$SLIDEMAGE_GITHUB_TOKEN`). Closing SlideMage asks about Update version too, when that setting is on (see below). A source checkout is updated with `git pull`
+The repository (`github.com/SlideMage/SlideMage`) is public, so none of this needs a token. The GitHub token of
+Settings → General (or `$SLIDEMAGE_GITHUB_TOKEN`) is for themes from private repositories; when GitHub refuses it
+(expired, revoked), SlideMage's own update check repeats the request without it and logs that. Closing SlideMage asks about Update version too, when that setting is on (see below). A source checkout is updated with `git pull`
 instead and never checks on start.
 
 **Signed releases.** Every zip a release carries has a signature file next to it, `<zip name>.sig`, made by
