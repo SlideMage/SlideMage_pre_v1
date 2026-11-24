@@ -9,7 +9,7 @@ import pytest
 from slidemage import languages, transcript
 
 KEYED = (r"\begin{standardframe}{\multilingualtext*{EN={Hello}, DE={Hallo}, FR={Bonjour}}}"
-         r"Say \multilingualtext*{EN={cheese}, FR={fromage}}. Old form: \multilingualtext{one}{eins}."
+         r"Say \multilingualtext*{EN={cheese}, FR={fromage}}. Without the star: \multilingualtext{EN={one}, DE={eins}}."
          r"\end{standardframe}")
 
 
@@ -28,7 +28,7 @@ def render(ctx, tmp_path: Path, language: str):
 def test_a_keyed_multilingual_slide_shows_the_decks_language(ctx, tmp_path, language, title, word, old):
     languages.set_project_languages(ctx, "en", ["de", "fr"])
     entry = render(ctx, tmp_path, language)
-    assert entry.title == title and f"Say {word}." in entry.body and f"Old form: {old}." in entry.body
+    assert entry.title == title and f"Say {word}." in entry.body and f"Without the star: {old}." in entry.body
 
 
 def test_a_language_the_keys_lack_gets_the_main_languages_value(ctx, tmp_path):

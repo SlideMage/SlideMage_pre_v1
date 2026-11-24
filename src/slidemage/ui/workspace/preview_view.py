@@ -1343,21 +1343,28 @@ class PreviewPane(Surface):
         reason = "Wait for the current preview render to finish."
         menu.setToolTip(reason if not all_enabled and self._target is not None else "")
         menu.add_header("Open")
-        menu.add_item(OPEN_PDF, "PDF for this view", enabled=pdf_available and not self._busy)
-        menu.add_item(PRESENTER, "Presenter PDF", meta="opens in the viewer", enabled=has_buffer)
+        menu.add_item(OPEN_PDF, "PDF for this view", enabled=pdf_available and not self._busy,
+                      tip="Open the PDF of the slide as this view shows it")
+        menu.add_item(PRESENTER, "Presenter PDF", meta="opens in the viewer", enabled=has_buffer,
+                      tip="Render the slide with its speaker notes and open it in the PDF viewer")
         menu.add_separator()
         menu.add_header("Render")
-        menu.add_item(BUFFER, "Slide with unsaved changes", meta="Ctrl+Enter", enabled=has_buffer)
+        menu.add_item(BUFFER, "Slide with unsaved changes", meta="Ctrl+Enter", enabled=has_buffer,
+                      tip="Render the preview from the text in the editor, saved or not")
         menu.add_item(ALL_BUFFER, "All views with unsaved changes", enabled=all_enabled,
+                      tip="Render the slide in every view from the text in the editor",
                       meta="" if all_enabled else reason)
         menu.add_item(ALL_SAVED, "All views latest saved version", enabled=all_enabled,
+                      tip="Render the slide in every view from the saved file",
                       meta="" if all_enabled else reason)
-        menu.add_item(TRANSCRIPT, "Transcript", enabled=has_buffer)
+        menu.add_item(TRANSCRIPT, "Transcript", enabled=has_buffer,
+                      tip="Show the slide's entry in the accessible transcript")
         menu.add_item(FORCE, "Rerender preview, ignore cache", enabled=has_buffer and not self._target.hidden,
+                      tip="Render this view again even when a finished render is cached",
                       meta="of this view")
         if self._batch_cancel is not None:
             menu.add_separator()
-            menu.add_item(STOP, "Stop rendering all views")
+            menu.add_item(STOP, "Stop rendering all views", tip="Stop the renders of the other views")
         menu.triggered.connect(self._on_menu)
         menu.closed.connect(lambda: self._menu_stale and self._rebuild_menu())
         self._menu = menu

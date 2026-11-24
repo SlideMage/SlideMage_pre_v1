@@ -109,6 +109,42 @@ def test_progress_strip_warning_sign_and_overlay_specs(ctx, tmp_path):
     assert "<4>" not in entry.body and "2.5" not in entry.body
 
 
+def test_the_leaks_found_in_the_ia2_transcripts_are_gone(ctx, tmp_path):
+    """IA2 (2026-11-24): a picture inside a node's label, inline \\tikz, \\textbackslash\\ , flalign*'s "&", a list
+    two levels deep in another kind of list, \\hspace with a relative width, operator names, \\sqrt[2], script
+    groups and nested fractions."""
+    entry = _render(ctx, tmp_path, _frame(
+        "\\begin{itemize}\n\\item Total risk \\textbackslash\\ Symmetric risk\n"
+        "\\begin{SMAlphaItemize}\n\\item Outer\n\\begin{itemize}\n\\item Deep one\n\\item Deep two\n"
+        "\\end{itemize}\n\\end{SMAlphaItemize}\n\\end{itemize}\n"
+        "\\begin{flalign*}\n\\beta_i &= \\frac{\\dfrac{a}{b}}{\\dfrac{c}{d}} &\n\\end{flalign*}\n"
+        "$R = \\max[x] - \\min[x]$, $\\sqrt[2]{\\sigma^2}$, $r_{i,t}$\n"
+        "\\tikz[remember picture, baseline]{\\node[SMImageBorder, inner sep=0pt] (m) "
+        "{\\includegraphics[height=3cm]{media/x.png}};}\n"
+        "\\begin{tikzpicture}[overlay]\\node at (0,0) {\\begin{tikzpicture}\\node {Inner label};"
+        "\\end{tikzpicture}\\hspace{0.03\\linewidth}};\\end{tikzpicture}"))
+    body = entry.body
+    assert "Total risk \\ Symmetric risk" in body
+    assert "Deep one" in body and "Deep two" in body and "\x00" not in body
+    assert "β_i = (a/b)/(c/d)" in body and "&" not in body
+    assert "max[x] - min[x]" in body and "√(σ^2)" in body and "r_(i,t)" in body
+    assert "Inner label" in body
+    for leak in ("tikzpicture", "remember picture", "inner sep", "0.03", "[2]"):
+        assert leak not in body, leak
+
+
+def test_a_text_box_keeps_its_text_and_drops_its_keys_as_do_parbox_and_rotatebox(ctx, tmp_path):
+    entry = _render(ctx, tmp_path, _frame(
+        "\\SMTextBox<2->[anchor=center, xshift=-74.9pt, border={rgb,255:red,146;green,208;blue,80}, "
+        "font={\\fontsize{8.6}{10.4}\\selectfont}]{No new \\textit{insights}.}\n"
+        "\\cornerfigure[corner=nw]{\\fontsize{9}{11}\\selectfont\\parbox[t]{87.9bp}{\\raggedright Quiz}}\n"
+        "\\cornerfigure{\\rotatebox{90}{\\Large Feedback}}"))
+    assert "No new *insights*." in entry.body
+    assert "Quiz" in entry.body and "Feedback" in entry.body
+    for leak in ("anchor", "xshift", "rgb", "<2->", "[t]", "87.9", "90"):
+        assert leak not in entry.body, leak
+
+
 def test_sideimageframe_standout_frame_and_quote_source(ctx, tmp_path):
     side = _render(ctx, tmp_path, "\\begin{sideimageframe}{Side title}{media/p.pdf}\n"
                              "Body text\n\\end{sideimageframe}\n", "abd")

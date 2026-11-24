@@ -2174,6 +2174,11 @@ fg=normal~text.fg
 \newif\ifSMSideFootnotes
 \newcommand{\sidefootnotes}{\global\SMSideFootnotestrue}
 \newbox\SMSideFootnotesBox
+% Internal: with \SMSideFootnoteFromBottomtrue (set by sideimageframe when the page border is on) the strip is placed
+% from the bottom, its first letter \SMSideFootnoteBottom above the page's bottom edge, not hung from the title bar:
+% the strip then ends on the border's bottom line whatever the title's height.
+\newif\ifSMSideFootnoteFromBottom
+\newlength{\SMSideFootnoteBottom}
 % The rotated block's line width, i.e. the vertical run the strip may occupy
 % down the right edge of the page: from just below the title bar to just above
 % the footer's yellow box. Like \SMFooterBoxHeight above, calibrated
@@ -2423,9 +2428,15 @@ fg=normal~text.fg
 		\vbox to 0pt{% zero-space trick, as in the yellow-box footline hook above
 		\vss
 		\begin{tikzpicture}[remember picture, overlay]
+			\ifSMSideFootnoteFromBottom
+			\node[rotate=90, anchor=south west, inner sep=0pt]
+				at ($(current page.south east)+(-\SMSideFootnoteRightInset,\SMSideFootnoteBottom)$)
+				{\usebeamercolor[fg]{footnote}\color{footnote.fg}\box\SMSideFootnotesBox};
+			\else
 			\node[rotate=90, anchor=south east, inner sep=0pt]
 				at ($(SMTitleBottom -| current page.east)+(-\SMSideFootnoteRightInset,-\SMSideFootnoteTitleBlockSep)$)
 				{\usebeamercolor[fg]{footnote}\color{footnote.fg}\box\SMSideFootnotesBox};
+			\fi
 		\end{tikzpicture}%
 		}%
 		\fi

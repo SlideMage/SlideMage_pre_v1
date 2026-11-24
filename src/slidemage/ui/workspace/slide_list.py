@@ -78,6 +78,14 @@ VARIANT_TITLES = {
     "conditionalslide": "Only in some views",
     "slidestep": "Reveal steps…",
 }
+# Their hover texts.
+VARIANT_TIPS = {
+    "slide": "Show the slide's current file; it follows every change",
+    "slidefinal": "Show only the final state of the slide's reveal steps",
+    "omitslide": "Show the slide in the instructor deck only",
+    "conditionalslide": "Show the slide only in the versions you choose",
+    "slidestep": "Show only some of the slide's reveal steps",
+}
 
 
 def remembered_width() -> int:
@@ -822,9 +830,11 @@ class SlideList(QWidget):
     def _block_menu(self, block: BlockRow, pos: QPoint) -> None:
         menu = PopoverMenu(self, min_width=320)
         menu.add_header(block.title)
-        menu.add_item("unlink", "Unlink", detail="The deck gets plain calls it can change")
-        menu.add_item("remove", "Remove from deck", detail="The block and its slides stay")
-        menu.add_item("library", "Show in Library")
+        menu.add_item("unlink", "Unlink", detail="The deck gets plain calls it can change",
+                      tip="Replace the block by its slides' own calls, which this deck can then change")
+        menu.add_item("remove", "Remove from deck", detail="The block and its slides stay",
+                      tip="Take the block out of this deck; its file and slides stay in the project")
+        menu.add_item("library", "Show in Library", tip="Show the block in the Library")
 
         def chosen(key: str) -> None:
             call = block.rows[0].deck_call
@@ -903,7 +913,8 @@ class SlideList(QWidget):
         add_commands(menu, self.app, ["slide:before", "slide:after", "slide:section_before", "slide:section_after",
                                       "slide:duplicate", "slide:translate"], "Add")
         menu.add_separator()
-        menu.add_submenu("submenu:visibility", "Visibility", lambda parent: self._visibility_flyout(parent, row))
+        menu.add_submenu("submenu:visibility", "Visibility", lambda parent: self._visibility_flyout(parent, row),
+                         tip="How the deck calls the slide, and in which versions it shows")
         self._add_move_items(menu, editable, "Move slide to section")
         menu.add_separator()
         add_commands(menu, self.app, ["slide:remove"])
@@ -917,6 +928,7 @@ class SlideList(QWidget):
         flyout.add_header("Call as")
         for macro in BASE_MACROS:
             flyout.add_item(f"variant:{macro}", VARIANT_TITLES[macro], meta=f"\\{macro}", enabled=editable,
+                            tip=VARIANT_TIPS.get(macro, ""),
                             icon="check" if call.macro == macro else "")
         versions = deck_editor.available_versions(self.app.project, row.deck_call.id_slug)
         if row.deck_call.macro in VERSIONED_MACROS and row.deck_call.version not in versions:
@@ -924,6 +936,8 @@ class SlideList(QWidget):
         for version in versions:
             for macro, title in (("slideversion", "Pinned to"), ("omitslideversion", "Instructor only, pinned to")):
                 flyout.add_item(f"variant:{macro}:{version}", f"{title} v{version}", meta=f"\\{macro}",
+                                tip=f"Show version {version} of the slide, not its current file"
+                                + (", in the instructor deck only" if macro == "omitslideversion" else ""),
                                 enabled=editable, icon="check" if (call.macro, call.version) == (macro, version) else "")
         flyout.add_separator()
         add_commands(flyout, self.app, [f"slide:visible:{view}" for view in VIEWS], hints=False)
@@ -949,11 +963,13 @@ class SlideList(QWidget):
         """The note of the deck's own "under review" mark (\\SMReview{...}, the mark itself is the command
         slide:review_mark): a watermark on the previews, not in the PDF."""
         editable = all(r.deck_call.editable for r in rows)
-        menu.add_item("review:note", "Review note…", enabled=editable)
+        menu.add_item("review:note", "Review note…", enabled=editable,
+                      tip="A note shown under the REVIEW watermark on the slide's preview")
 
     def _add_move_items(self, menu: PopoverMenu, enabled: bool, title: str = "Move slide to section") -> None:
         """"Move slide to section" as a flyout with a row per section."""
         menu.add_submenu("submenu:move", title, lambda parent: self._move_flyout(parent, enabled),
+                         tip="Move to the end of another section of this deck",
                          enabled=enabled and bool(self._outline))
 
     def _move_flyout(self, parent: PopoverMenu, enabled: bool) -> PopoverMenu:
@@ -973,6 +989,7 @@ class SlideList(QWidget):
         menu.add_separator()
         section = self.current_section()
         menu.add_item("make_block", "Make this section a block",
+                      tip="Put the section's slides into a block of their own, which other decks can use too",
                       enabled=section is not None and section.chapter is not None)
         add_commands(menu, self.app, ["section:remove_section"])
         return menu

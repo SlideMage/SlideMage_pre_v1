@@ -558,7 +558,7 @@ def render_slide_text_to_pdf(
     tag at all, an inconsistency with what a real \\slide{} compile of the
     same file shows. `deck_language` overrides \\decklanguage the same way
     `deck_version` already overrides \\deckversion, letting a
-    \\multilingualtext{}{} slide be spot-checked in either language.
+    \\multilingualtext{EN={...}, DE={...}} slide be spot-checked in each language.
 
     `presenter` (2026-09-25, direct instruction: "include 'Presenter' as
     a version for the render version") turns on beamer's dual-screen
