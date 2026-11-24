@@ -144,7 +144,14 @@ class WorkspaceWindow(QMainWindow):
         if updater.can_self_update():
             updater.remove_leftover_binary(Path(sys.executable))
             if updater.install_flavour() == updater.FOLDER:
-                updater.remove_leftover_folder(Path(sys.executable).parent)
+                kept = updater.remove_leftover_folder(Path(sys.executable).parent)
+                if kept:
+                    QTimer.singleShot(0, lambda: QMessageBox.warning(
+                        self, "Projects found in the old program folder",
+                        "An earlier update moved these projects along with the old program folder:\n\n"
+                        + "\n".join(f"  {path}" for path in kept)
+                        + "\n\nThe folder was kept. Move the projects out of it and open them from there; "
+                        "SlideMage then removes the old folder at a later start."))
 
         # Open Project... relaunches the process only after the same dirty
         # editor resolution used by closeEvent. That path has already
