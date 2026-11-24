@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -499,6 +500,30 @@ def _slide_source(frame: str) -> str:
 
 # -- slide references ------------------------------------------------------------------------------------------
 
+REFERENCE_CHECK_TIMEOUT_S = 30.0
+
+
+def _run_reference_check(check: Callable[[frozenset[str]], list[str]], ids: frozenset[str]) -> list[str]:
+    """check(ids), given REFERENCE_CHECK_TIMEOUT_S to answer: a check stuck on an offline share must not hang the
+    worker that replaces the slide. A late answer is dropped (its thread is a daemon and ends with the program)."""
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["lines"] = check(ids)
+        except BaseException as exc:        # handed to the caller, which reports it
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True, name="slide-reference-check")
+    thread.start()
+    thread.join(REFERENCE_CHECK_TIMEOUT_S)
+    if thread.is_alive():
+        raise plugin_api.ReferenceCheckUnavailable(f"it did not answer within {REFERENCE_CHECK_TIMEOUT_S:.0f} seconds")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["lines"]
+
+
 def plugin_slide_references(loaded: list, ids: frozenset[str]) -> list[str]:
     """What the loaded plugins say still refers to these slide IDs, one line each, led by the plugin's name. A
     check that cannot tell, or raises, refuses with ReferenceCheckUnavailable naming the plugin."""
@@ -509,7 +534,7 @@ def plugin_slide_references(loaded: list, ids: frozenset[str]) -> list[str]:
         name = p.manifest.name if p.manifest else p.id
         for check in p.contributions.slide_reference_checks:
             try:
-                lines.extend(f"{name}: {line}" for line in check(ids))
+                lines.extend(f"{name}: {line}" for line in _run_reference_check(check, ids))
             except plugin_api.ReferenceCheckUnavailable as e:
                 raise plugin_api.ReferenceCheckUnavailable(f"{name} cannot tell whether it uses these slides: {e}") from e
             except Exception as e:

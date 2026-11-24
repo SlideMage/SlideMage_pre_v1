@@ -69,11 +69,18 @@ def test_exam_forge_fallback_only_without_a_check(ctx, tmp_path, monkeypatch):
     settings.parent.mkdir(parents=True)
     settings.write_text(json.dumps({"bank_folders": {"deck": str(bank)}}))
     deck = ctx.decks_dir / "replace.tex"
-    replace(ctx)                                    # no plugin loaded, no check: it goes through
-    assert deck.read_text() == "\\slide{aaa-EN-Demo}\n"
-    deck.write_text("\\slide{bbb-EN-Demo}\n")
-    install(monkeypatch, "other")                   # another plugin without a check does not use the fallback
+    # Exam Forge is not loaded (disabled, failed) but its remembered bank folders are there: the old search refuses
+    with pytest.raises(ValueError, match="unregistered external banks cannot be verified"):
+        replace(ctx)
+    assert deck.read_text() == "\\slide{bbb-EN-Demo}\n"
+    install(monkeypatch, "other")                   # another plugin's check does not answer for Exam Forge's banks
+    with pytest.raises(ValueError, match="unregistered external banks cannot be verified"):
+        replace(ctx)
+    session._loaded.pop()
+    settings.unlink()                               # no remembered banks: nothing to check, it goes through
     replace(ctx)
+    assert deck.read_text() == "\\slide{aaa-EN-Demo}\n"
+    settings.write_text(json.dumps({"bank_folders": {"deck": str(bank)}}))
     deck.write_text("\\slide{bbb-EN-Demo}\n")
     install(monkeypatch, "exam-forge")              # Exam Forge without the check: the old search refuses
     with pytest.raises(ValueError, match="unregistered external banks cannot be verified"):
@@ -86,3 +93,17 @@ def test_exam_forge_fallback_only_without_a_check(ctx, tmp_path, monkeypatch):
     install(monkeypatch, "exam-forge", lambda ids: [])          # with a check the fallback is not used
     replace(ctx)
     assert deck.read_text() == "\\slide{aaa-EN-Demo}\n"
+
+
+def test_a_check_that_hangs_refuses_after_the_timeout(ctx, monkeypatch):
+    import threading
+    from slidemage.plugins import host
+    monkeypatch.setattr(host, "REFERENCE_CHECK_TIMEOUT_S", 0.2)
+    release = threading.Event()
+    install(monkeypatch, "bank", lambda ids: release.wait(10) or [])
+    try:
+        with pytest.raises(ValueError, match="bank cannot tell.*did not answer within"):
+            replace(ctx)
+    finally:
+        release.set()
+    assert (ctx.decks_dir / "replace.tex").read_text() == "\\slide{bbb-EN-Demo}\n"

@@ -140,8 +140,10 @@ def _refuse_lost_links(ctx: ProjectContext, kept: str, other: str) -> None:
     paths = [p for p in ctx.settings_dir.rglob("*") if p.relative_to(ctx.settings_dir).parts[0] not in CORE_SETTINGS
              and not p.name.startswith("library (conflict")]
     # TODO(C1): remove once Exam Forge with add_slide_reference_check is in the catalogue.
-    if any(p.id == "exam-forge" and p.state == "loaded" and not p.contributions.slide_reference_checks
-           for p in loaded):
+    # Also while Exam Forge is installed but not loaded (disabled, failed): its remembered bank folders are still
+    # there, and only a loaded Exam Forge with the check answers for them.
+    if not any(p.id == "exam-forge" and p.state == "loaded" and p.contributions.slide_reference_checks
+               for p in loaded):
         for folder in _legacy_exam_forge_folders():
             paths.extend(folder.rglob("*.json"))
     for path in sorted(set(paths)):
