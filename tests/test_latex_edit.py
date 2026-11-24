@@ -177,21 +177,24 @@ def test_ellipsis_list_has_its_own_item_label_and_a_reminder_comment():
     assert "\\item[\\SMBulletEllipsis] " in edit.text
 
 
-def test_multilingual_puts_the_selection_in_the_first_braces():
-    assert le.insert_multilingual("", "ml") == le.Edit("\\ml{}{}", 4)
-    assert le.insert_multilingual("Hi", "ml") == le.Edit("\\ml{Hi}{}", 8)
+def test_multilingual_puts_the_selection_in_the_first_language_and_the_cursor_in_the_second():
+    assert le.insert_multilingual("", ("EN", "DE")) == le.Edit("\\multilingualtext{EN={}, DE={}}",
+                                                               len("\\multilingualtext{EN={"))
+    text = "\\multilingualtext{EN={Hi}, DE={}}"
+    assert le.insert_multilingual("Hi", ("EN", "DE")) == le.Edit(text, text.index("DE={") + 4)
+    one = le.insert_multilingual("Hi", ("EN",))                     # a one-language project: nothing to go on to
+    assert one == le.Edit("\\multilingualtext{EN={Hi}}", len("\\multilingualtext{EN={Hi"))
 
 
-def test_both_languages_is_keyed_with_one_key_per_language_but_for_english_and_german():
-    both = next(i for i in le.INSERT_COMMANDS if i.kind == "wrap_multilingual")
-    assert le.multilingual_for(both, ("EN", "DE")) is both
-    assert le.multilingual_for(both, ("EN",)) is both
-    assert le.multilingual_for(both, ("EN", "FR")).hint == "\\multilingualtext*{EN={...}, FR={...}}"   # not EN/DE
-    keyed = le.multilingual_for(both, ("FR", "EN", "DE"))
-    assert keyed.hint == "\\multilingualtext*{FR={...}, EN={...}, DE={...}}"
+def test_the_languages_entry_has_one_key_per_project_language_and_no_star():
+    entry = next(i for i in le.INSERT_COMMANDS if i.kind == "wrap_multilingual")
+    assert entry.label == "All project languages" and "*" not in entry.hint
+    assert le.multilingual_for(entry, ("EN", "DE")).hint == "\\multilingualtext{EN={...}, DE={...}}"
+    keyed = le.multilingual_for(entry, ("FR", "EN", "DE"))
+    assert keyed.hint == "\\multilingualtext{FR={...}, EN={...}, DE={...}}" and "FR" in keyed.tip
     empty = le.insert_edit(keyed, "", "")
-    assert empty == le.Edit("\\multilingualtext*{FR={}, EN={}, DE={}}", len("\\multilingualtext*{FR={"))
-    text = "\\multilingualtext*{FR={Salut}, EN={}, DE={}}"
+    assert empty == le.Edit("\\multilingualtext{FR={}, EN={}, DE={}}", len("\\multilingualtext{FR={"))
+    text = "\\multilingualtext{FR={Salut}, EN={}, DE={}}"
     assert le.insert_edit(keyed, "Salut", "") == le.Edit(text, text.index("EN={") + 4)
 
 

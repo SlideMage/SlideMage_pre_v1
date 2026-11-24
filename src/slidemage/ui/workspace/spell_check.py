@@ -181,8 +181,9 @@ class SpellCheck(QObject):
         writable = not self.editor.is_read_only()
         menu.add_header(f"“{word.word}”")
         menu.add_item(_WAIT, "Looking for suggestions…", enabled=False)
-        menu.add_item(_IGNORE, "Ignore", meta="this session")
-        menu.add_item(_ADD, "Add to word list", detail=f"spelling-words-{word.language}.txt")
+        menu.add_item(_IGNORE, "Ignore", meta="this session", tip="Stop marking this word until SlideMage closes")
+        menu.add_item(_ADD, "Add to word list", detail=f"spelling-words-{word.language}.txt",
+                      tip="Accept the word in this project from now on")
         menu.add_separator()
         cancel = threading.Event()
         self._suggest_cancel = cancel

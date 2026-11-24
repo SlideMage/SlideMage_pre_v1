@@ -65,7 +65,7 @@ PROSE_COMMANDS: dict[str, tuple[str, str]] = {
     "titleframe": ("oTT", "title"), "quoteframe": ("TT", "body"), "quotesource": ("T", "arg"),
     "source": ("T", "footnote"), "SMAgendaTitle": ("T", "title"), "SMLink": ("mT", "arg"),
     "SMOrigHref": ("mT", "arg"), "SMQRCode": ("omTo", "caption"), "SMMugshot": ("mmmT", "caption"),
-    "SMTikzword": ("mT", "arg"), "SMWarningSign": ("ommTmm", "arg"),
+    "SMTikzword": ("mT", "arg"), "SMWarningSign": ("ommTmm", "arg"), "SMTextBox": ("doT", "arg"),
     "deckonly": ("doT", "arg"), "deckuncover": ("doT", "arg"), "deckvisible": ("doT", "arg"),
     "deckreveal": ("*oT", "arg"), "deckrevealfinal": ("*oT", "arg"),
     "tallitem": ("o", "item"), "tallitemnobullet": ("o", "item"),
@@ -456,23 +456,20 @@ class _Scanner:
         return self.skip_groups(after, end), kind
 
     def multilingual(self, pos: int, end: int, kind: str) -> int:
-        r"""\multilingualtext{EN text}{DE text}, or \multilingualtext*{EN={...}, DE={...}}: each text in its
-        language."""
+        r"""\multilingualtext{EN={...}, DE={...}} (the star of the older keyed form is read too): each text in its
+        language. The two-argument form \multilingualtext{EN}{DE} is gone (2026-11-24, compat_multilingual.py)."""
         text = self.text
         at = _skip_space(text, pos, end)
         if at < end and text[at] == "*":
-            groups, after = self.args(at + 1, end, "m")
-            if groups:
-                _, start, stop = groups[0]
-                for match in re.finditer(r"([A-Za-z]{2,3})\s*=\s*\{", text[start:stop]):
-                    brace = start + match.end() - 1
-                    close = _group_end(text, brace, stop)
-                    if close is not None:
-                        self.scan(brace + 1, close - 1, kind, match.group(1).lower())
-            return after
-        groups, after = self.args(pos, end, "TT")
-        for (_, start, stop), language in zip(groups, ("en", "de")):
-            self.scan(start, stop, kind, language)
+            at += 1
+        groups, after = self.args(at, end, "m")
+        if groups:
+            _, start, stop = groups[0]
+            for match in re.finditer(r"([A-Za-z]{2,3})\s*=\s*\{", text[start:stop]):
+                brace = start + match.end() - 1
+                close = _group_end(text, brace, stop)
+                if close is not None:
+                    self.scan(brace + 1, close - 1, kind, match.group(1).lower())
         return after
 
 

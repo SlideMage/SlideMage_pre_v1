@@ -95,8 +95,8 @@ def test_spans_carry_their_kind_and_language():
 
 
 def test_multilingual_text_is_read_in_the_language_of_each_argument():
-    two = r"\multilingualtext{Hello}{Hallo}"
-    keyed = r"\multilingualtext*{EN={Hi there}, DE={Servus}, FR={Salut}}"
+    two = r"\multilingualtext{EN={Hello}, DE={Hallo}}"
+    keyed = r"\multilingualtext*{EN={Hi there}, DE={Servus}, FR={Salut}}"        # the former star is still read
     assert [(two[s.start:s.end], s.language) for s in prose_spans(two, "en")] == [("Hello", "en"), ("Hallo", "de")]
     assert [(keyed[s.start:s.end], s.language) for s in prose_spans(keyed, "en")] == [
         ("Hi there", "en"), ("Servus", "de"), ("Salut", "fr")]

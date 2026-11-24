@@ -55,7 +55,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import change_fragments
-from . import project
+from . import compat_multilingual, project
 from .fileio import atomic_write
 from .progress import Progress
 from .tex_source import is_commented
@@ -109,7 +109,7 @@ CHANGES: list[Change] = [Change(
     fix="Nothing to change in the project. Update SlideMage on every computer that opens it.",
     detect=_detect_blocks_and_appendix_views,
     automatic=True,
-)]
+), compat_multilingual.CHANGE]
 
 # Releases from this one on need a registry entry for every "BREAKING:"
 # paragraph of their version.py history (tests/test_compat.py).

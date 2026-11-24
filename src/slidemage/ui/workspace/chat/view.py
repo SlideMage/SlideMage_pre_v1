@@ -608,7 +608,7 @@ class ChatView(Surface):
             if not choices and not route.model and not default:
                 menu.add_item("", reason, enabled=False)
         menu.add_separator()
-        menu.add_item("setup", "Set the default in AI setup…")
+        menu.add_item("setup", "Set the default in AI setup…", tip="Choose the default AI model per task")
         menu.triggered.connect(self._set_route)
         menu.closed.connect(menu.deleteLater)
         menu.popup_below(self.route_chip)

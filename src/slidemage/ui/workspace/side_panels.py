@@ -28,6 +28,7 @@ from .. import layout_settings
 from ..kit import kit_qss as q
 from ..kit.widgets import Card, DropdownButton, PopoverMenu, ResetSplitterHandle, Surface
 from .assistant import AssistantArea
+from .command_tips import tip_for
 from .panels import PANELS
 from .panels.base import PanelActions, SidePanel
 from .panels.plugin_box import PluginBoxPanel
@@ -272,7 +273,8 @@ class SidePanels(QWidget):
                 if panel.offered():
                     plugin_boxes.append((key, panel))
                 continue
-            menu.add_item(key, panel.title, meta=panel.meta(), icon="check" if key == self.current else "")
+            menu.add_item(key, panel.title, meta=panel.meta(), icon="check" if key == self.current else "",
+                          tip=tip_for(f"panel:{key}"))
         if plugin_boxes:
             menu.add_separator()
             menu.add_header("Plugins")
