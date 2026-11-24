@@ -30,6 +30,7 @@ from http.client import HTTPException
 from pathlib import Path
 
 from . import diagnostics, packages, tls_trust, updater
+from .fileio import write_json
 from .plugins import installer
 from .plugins.manifest import parse_version
 from .version import VERSION_NUMBER
@@ -157,7 +158,7 @@ def read_source(kind: packages.PackageKind, key: str) -> Source | None:
 
 def write_source(kind: packages.PackageKind, key: str, source: Source) -> None:
     path = source_path(kind, key)
-    path.write_text(json.dumps(asdict(source), indent=2) + "\n", encoding="utf-8")
+    write_json(path, asdict(source), sort_keys=False)
 
 
 def record_check(kind: packages.PackageKind, key: str, error: str = "") -> None:

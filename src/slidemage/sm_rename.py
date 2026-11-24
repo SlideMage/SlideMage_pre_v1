@@ -30,6 +30,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+from .fileio import write_text_exact
 from .tex_source import is_commented
 
 # Every gotham... identifier the vendored theme files use (checked
@@ -248,7 +249,7 @@ def rename_file(path: Path, counts: Counter | None = None, dry_run: bool = False
     if new == text:
         return False
     if not dry_run:
-        path.write_bytes(new.encode("utf-8"))
+        write_text_exact(path, new, expected_text=text)   # replaced whole; a file changed meanwhile is refused
     return True
 
 

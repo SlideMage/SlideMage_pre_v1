@@ -18,6 +18,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
+from .fileio import read_text_exact, write_text_exact
 from .tex_source import braced_argument
 
 
@@ -38,10 +39,26 @@ def sort_entries(path: Path) -> bool:
     quiet on every open of an already-tidy file."""
     if not path.is_file():
         return False
-    text = path.read_text(encoding="utf-8")
+    raw = read_text_exact(path)
+    new_text = _sorted(raw)
+    if new_text is None or new_text == raw:
+        return False
+    write_text_exact(path, new_text, expected_text=raw)
+    return True
+
+
+def _eol(text: str) -> str:
+    return "\r\n" if "\r\n" in text else "\n"
+
+
+def _sorted(raw: str) -> str | None:
+    """`raw` (a .bib's text as it is on disk) with its entries sorted by key, in the file's own line endings (a CRLF
+    file stays CRLF); None when it has no entry. Callers write it with write_text_exact: replaced, never truncated."""
+    eol = _eol(raw)
+    text = raw.replace("\r\n", "\n")
     first_entry = re.search(r"^@", text, re.MULTILINE)
     if first_entry is None:
-        return False
+        return None
     header = text[: first_entry.start()]
     body = text[first_entry.start():]
 
@@ -52,11 +69,7 @@ def sort_entries(path: Path) -> bool:
         return m.group(1).lower() if m else entry.lower()
 
     entries.sort(key=key_of)
-    new_text = header.rstrip("\n") + "\n\n" + "\n\n".join(entries) + "\n"
-    if new_text == text:
-        return False
-    path.write_text(new_text, encoding="utf-8", newline="\n")
-    return True
+    return (header.rstrip("\n") + "\n\n" + "\n\n".join(entries) + "\n").replace("\n", eol)
 
 
 # Per-entry-type field order for newly written entries (ui/dialogs/citation.py's
@@ -279,7 +292,7 @@ def format_entry(kind: str, key: str, fields: dict[str, str]) -> str:
 def add_entry(kind: str, key: str, fields: dict[str, str], path: Path) -> str:
     """Insert a new entry into `path` (default SlideMage.bib) and leave
     the file alphabetically sorted by key afterward -- appends the new
-    entry, then re-runs sort_entries() rather than computing its own
+    entry, then sorts with sort_entries()'s own _sorted() rather than computing its own
     insertion point, so "kept sorted" (the file's own header-comment
     invariant) is enforced by the exact same code path regardless of how
     the file might already be out of order. Raises ValueError if `key`
@@ -292,10 +305,11 @@ def add_entry(kind: str, key: str, fields: dict[str, str], path: Path) -> str:
     if key.lower() in {k.lower() for k in existing}:
         raise ValueError(f"citation key {key!r} already exists in {path.name}")
     entry_text = format_entry(kind, key, fields)
-    text = path.read_text(encoding="utf-8") if path.is_file() else ""
-    new_text = text.rstrip("\n") + "\n\n" + entry_text + "\n"
-    path.write_text(new_text, encoding="utf-8", newline="\n")
-    sort_entries(path)
+    exists = path.is_file()
+    raw = read_text_exact(path) if exists else ""
+    eol = _eol(raw)
+    appended = raw.rstrip("\r\n") + eol + eol + entry_text.replace("\n", eol) + eol
+    write_text_exact(path, _sorted(appended) or appended, expected_text=raw if exists else None)   # one write
     return entry_text
 
 

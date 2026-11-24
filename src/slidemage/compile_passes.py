@@ -17,14 +17,13 @@ changed on disk and refuse its next edit.
 """
 from __future__ import annotations
 
-import json
 import re
 import threading
 from pathlib import Path
 from typing import Optional
 
 from . import project
-from .fileio import read_json
+from .fileio import read_json, write_json
 
 
 # latexmk's own line at the start of every pass
@@ -50,9 +49,7 @@ def _load(ctx: project.ProjectContext) -> dict:
 
 
 def _write(ctx: project.ProjectContext, data: dict) -> None:
-    path = _store_path(ctx)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    write_json(_store_path(ctx), data)      # replaced, never truncated in place (fileio)
 
 
 # Job kinds that need the same passes (v5.20.0, direct instruction: "when a

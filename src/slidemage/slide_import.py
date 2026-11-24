@@ -25,6 +25,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .fileio import atomic_write
 from .progress import Progress
 from .project import ProjectContext
 
@@ -525,7 +526,7 @@ def import_presentation(ctx: ProjectContext, source_path: Path, deck, language: 
         header = slide_ids.build_new_slide_header()
         dest = ctx.slides_dir / slide_language.current_name(id_slug)
         ctx.slides_dir.mkdir(parents=True, exist_ok=True)
-        dest.write_text(header + body + "\n", encoding="utf-8", newline="")
+        atomic_write(dest, header + body + "\n")
         # Registered immediately, not batched until the end of the loop --
         # mint_slide_id() checks slide_ids.csv fresh on every call, so the
         # *next* iteration's mint would otherwise be free to draw this

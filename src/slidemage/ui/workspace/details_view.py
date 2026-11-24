@@ -299,7 +299,7 @@ class DetailsPane(Surface):
             return
         try:
             result = slide_rename.delete_slide_id(self.app.project, id_slug)
-        except (FileNotFoundError, OSError) as exc:
+        except (OSError, ValueError) as exc:      # ValueError: a store that cannot be read (nothing was deleted)
             QMessageBox.critical(self, "Delete slide failed", str(exc))
             return
         self.app.log(f"Deleted slide {id_slug} ({result['files_removed']} file(s), "

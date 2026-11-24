@@ -362,6 +362,7 @@ class CancelToken:
         self._event = threading.Event()
         self._lock = threading.Lock()
         self._processes: set[subprocess.Popen] = set()
+        self._stopped: set[subprocess.Popen] = set()    # killed by stop_current(): run_streamed lets go of them too
         self._job_killed = False
         self._skipped: set[str] = set()
         # Background renders run their process at below-normal priority (set right after it starts, so
@@ -385,6 +386,14 @@ class CancelToken:
     def _remove_process(self, proc: subprocess.Popen) -> None:
         with self._lock:
             self._processes.discard(proc)
+            self._stopped.discard(proc)
+
+    def stopping(self, proc: subprocess.Popen) -> bool:
+        """Whether `proc` was told to stop: the whole run (request_stop) or its job alone (stop_current)."""
+        if self._event.is_set():
+            return True
+        with self._lock:
+            return proc in self._stopped
 
     def request_stop(self, *, wait: bool = True) -> None:
         """Stop the whole run: kill all running jobs, skip the rest. `wait=False` sets the stop at once and
@@ -408,6 +417,7 @@ class CancelToken:
             if not processes:
                 return
             self._job_killed = True
+            self._stopped.update(processes)
         for proc in processes:
             self._kill(proc)
 
@@ -498,7 +508,9 @@ def run_streamed(
             try:
                 line = lines.get(timeout=0.5)
             except queue.Empty:
-                if cancel is not None and cancel.is_set():
+                # A stopped job's process the kill missed (a helper MiKTeX started) keeps the pipe open: let go of it
+                # after the grace time, whether the whole run was stopped or this job alone (A6, 2026-11-24).
+                if cancel is not None and cancel.stopping(proc):
                     if abandon_at is None:
                         abandon_at = time.monotonic() + STOP_GRACE_SECONDS
                     elif time.monotonic() >= abandon_at:

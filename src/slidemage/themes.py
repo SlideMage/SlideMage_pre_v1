@@ -28,6 +28,7 @@ from functools import partial
 from pathlib import Path, PurePosixPath
 
 from . import latex_help, packages, project
+from .fileio import atomic_write
 from .packages import os as os, shutil as shutil, uuid as uuid, zipfile as zipfile
 from .plugins import installer
 from .plugins.manifest import REQUIRES_RE, VERSION_RE, ManifestError, _text, matches
@@ -315,7 +316,7 @@ def new_theme(key: str, name: str, root: Path, start: str = "slidemage") -> Path
     theme.set("header:name", (name.strip() or key)[:40])
     target = root / template_file(key)
     try:
-        target.write_bytes(theme.text.encode("utf-8"))
+        atomic_write(target, theme.text)
     except OSError as exc:
         raise ThemeError(f"Could not write {target.name}: {exc}") from None
     return target
