@@ -4,7 +4,7 @@
 2026-08-20 direct instruction; since v8.18.0 with continuous saving).
 
 Since v8.18.0 the Source view saves a slide as you type, and versions are
-made on purpose, with "Update Version" (update_version()). The version line
+made on purpose, with "Update Version". The version line
 then says what the content is: \\setSlideVersion{1-2-0} is version 1.2.0
 itself, \\setSlideVersion{1-2-0+} (footer "v1.2.0+") has changed since
 1.2.0. The first autosave after a version freezes it, if it is not frozen
@@ -23,14 +23,20 @@ file's own comments).
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal, Optional
+from typing import TYPE_CHECKING, Literal, Optional
 
-from .fileio import Edits, StaleFileError, read_text_exact
+from .fileio import Edits, read_text_exact
 from . import slide_source
 from .project import ProjectContext
 from .slide_language import FROZEN_RE, frozen_name
 from .tex_source import is_commented
+
+if TYPE_CHECKING:
+    from .deck_language import ExpandedCall
+    from .slide_add import CreatedSlide
+    from .slide_usage import DeckUsage, Translation
 
 Version = tuple[int, int, int]
 BumpLevel = Literal["major", "minor", "patch"]
@@ -243,40 +249,37 @@ def mark_external_edit(ctx: ProjectContext, path: Path) -> bool:
     return True
 
 
-def changed_slides(ctx: ProjectContext, deck, language: str) -> list[str]:
-    """The id-slugs of the slides `deck` calls from their current file (not a pinned version) that
-    carry a "+": changed since their last version, so what the deck compiles to is not a version
-    any frozen file records. In the deck's order, each once."""
+def _live_slides(ctx: ProjectContext, deck, language: str):
     from . import deck_language, slide_language
 
-    found: dict[str, None] = {}
-    for slot in deck_language.deck_slots(ctx, deck, language):
-        call = slot.call
-        if call.version is not None or call.id_slug in found:
-            continue
-        path = ctx.slides_dir / slide_language.current_name(call.id_slug)
-        if not path.is_file():
-            continue
-        marker = parse_marker(slide_source.read_slide_source(path)[0])
-        if marker is not None and marker[1]:
-            found[call.id_slug] = None
-    return list(found)
+    slugs = dict.fromkeys(slot.call.id_slug for slot in deck_language.deck_slots(ctx, deck, language)
+                          if slot.call.version is None)
+    for slug in slugs:
+        path = ctx.slides_dir / slide_language.current_name(slug)
+        if path.is_file():
+            yield slug, path
 
 
-def saved_versions(ctx: ProjectContext, deck, language: str) -> dict[str, str]:
-    """{id-slug: its last version's frozen file name} for each slide `deck` calls with a "+" (changed_slides) whose
-    frozen file is there: what a deck compile typesets instead of the slide's current file while Settings → General
-    does not compile the changes (saved_version_lines). A slide whose frozen file is missing keeps its current file."""
-    from . import slide_language
+def changed_slides(ctx: ProjectContext, deck, language: str) -> list[str]:
+    """The live slides with a '+', in deck order."""
+    return [slug for slug, path in _live_slides(ctx, deck, language)
+            if (marker := parse_marker(read_text_exact(path))) and marker[1]]
 
+
+def saved_versions(ctx: ProjectContext, deck, language: str, *, pending=None) -> dict[str, str]:
+    """Frozen substitutions for a compile. Its prompt can project pending autosaves without writing them."""
     found = {}
-    for slug in changed_slides(ctx, deck, language):
-        marker = parse_marker(slide_source.read_slide_source(ctx.slides_dir / slide_language.current_name(slug))[0])
-        if marker is None:
-            continue
-        frozen = slide_language.frozen_name(slug, format_hyphen(marker[0]))
-        if (ctx.slides_dir / frozen).is_file():
-            found[slug] = frozen
+    for slug, path in _live_slides(ctx, deck, language):
+        raw = read_text_exact(path)
+        freeze = False
+        if pending and path in pending:
+            _, base = _base_file(path, slug, raw)
+            raw, freeze = prepare_autosave(raw, pending[path], base)
+        marker = parse_marker(raw)
+        if marker and marker[1]:
+            frozen = frozen_path(path, slug, marker[0])
+            if freeze or frozen.is_file():
+                found[slug] = frozen.name
     return found
 
 
@@ -320,13 +323,18 @@ def _updated_version(id_slug: str, raw: str, base_text: str | None, level: BumpL
     raise ValueError(f"{id_slug} has not changed since v{format_dot(base)}.")
 
 
-def plan_update(current_path: Path, id_slug: str, text: str, level: BumpLevel) -> tuple[Version, Version]:
-    """Read-only version prediction for UI hints."""
-    _, base_text = _base_file(current_path, id_slug, text)
-    new, base = _updated_version(id_slug, text, base_text, level)
-    if frozen_path(current_path, id_slug, new).exists():
-        raise ValueError(f"v{format_dot(new)} of {id_slug} is frozen already, so the current content cannot be.")
+def plan_update(current: Path, raw: str, base_text: str | None, frozen: frozenset[Path],
+                level: BumpLevel) -> tuple[Version, Version]:
+    slug = current.name.removesuffix("-current.tex")
+    new, base = _updated_version(slug, raw, base_text, level)
+    if frozen_path(current, slug, new) in frozen:
+        raise ValueError(f"v{format_dot(new)} of {slug} is frozen already, so the current content cannot be.")
     return new, base
+
+
+def update_hint(current: Path, id_slug: str, text: str, level: BumpLevel) -> tuple[Version, Version]:
+    _, base_text = _base_file(current, id_slug, text)
+    return plan_update(current, text, base_text, frozenset(current.parent.glob(f"{id_slug}-v*.tex")), level)
 
 
 def _marked_raw(raw: str, version: Version) -> str:
@@ -341,57 +349,16 @@ def version_edits(current: Path, raw: str, frozen: Path, frozen_before: str | No
     return {frozen: (frozen_before, after), current: (raw, after)}
 
 
-def update_version(ctx: ProjectContext, current_path: Path, id_slug: str, level: BumpLevel) -> tuple[Path, Version, Version]:
-    raw = read_text_exact(current_path)
-    base_path, base_text = _base_file(current_path, id_slug, raw)
-    new, base = _updated_version(id_slug, raw, base_text, level)
-    frozen = frozen_path(current_path, id_slug, new)
-    if frozen.exists():
-        raise ValueError(f"v{format_dot(new)} of {id_slug} is frozen already, so the current content cannot be.")
-    edits = version_edits(current_path, raw, frozen, None, new)
-    if base_text is not None:
-        edits[base_path] = (base_text, base_text)
-    try:
-        slide_source.commit_slide(ctx, current_path, edits, backup=raw != edits[current_path][1])
-    except OSError as exc:
-        raise ValueError(str(exc)) from exc  # the current Patch dialog reports ValueError
-    return frozen, new, base
-
-
-def overwrite_version(ctx: ProjectContext, current_path: Path, id_slug: str) -> Version:
-    raw = read_text_exact(current_path)
-    frozen, before = _base_file(current_path, id_slug, raw)
-    new, base = _updated_version(id_slug, raw, before, "patch")
-    if new == base:
-        raise ValueError(f"{id_slug} has not changed since v{format_dot(base)}.")
-    edits = version_edits(current_path, raw, frozen, before, base)
-    slide_source.commit_slide(ctx, current_path, edits, backup=raw != edits[current_path][1])
-    return base
-
-
-def revert_to_version(ctx: ProjectContext, current_path: Path, id_slug: str) -> Version:
-    """Give the slide back the content of the version it was changed from (the version its "+" is on), keeping
-    its own header and dropping the "+": the edits are elsewhere now (Update version → New slide, v8.58.0). No
-    version number is used up, unlike restore_version(). Returns that version. Raises ValueError when the slide
-    has no frozen version to go back to."""
-
-    raw = read_text_exact(current_path)
-    cur_text, eol = slide_source.editor_text(raw)
-    new_text, base = reverted_text(current_path, id_slug, cur_text)
-    if new_text != cur_text:
-        slide_source.save_slide_source(ctx, current_path, new_text, eol, expected_text=raw)
-    return base
-
-
-def reverted_text(current_path: Path, id_slug: str, cur_text: str) -> tuple[str, Version]:
-    """(`cur_text` given back the content of the version it was changed from, keeping its own header and
-    without the "+", that version). Nothing is written: revert_to_version() writes it, the Source view puts it
-    into the editor as one undoable edit. Raises ValueError when there is no frozen version to go back to."""
-    _, old_raw = _base_file(current_path, id_slug, cur_text)
-    base = parse_version(cur_text) or DEFAULT_BASELINE
-    if old_raw is None:
-        raise ValueError(f"{id_slug} has no frozen v{format_dot(base)} to go back to.")
-    return _restore_content(cur_text, slide_source.editor_text(old_raw)[0], base), base
+def reverted_text(current_raw: str, frozen_raw: str) -> str:
+    """Restore the frozen body under the live slide's inclusion and translation headers."""
+    current, eol = slide_source.editor_text(current_raw)
+    old, _ = slide_source.editor_text(frozen_raw)
+    metadata = re.compile(r"^%% (?:Included in decks|Translation of|(?:[A-Z]{2}|mult) translation): "
+                          r"[^\n]*(?:\n|$)(?:%%(?:\n|$))?", re.MULTILINE)
+    header = "".join(metadata.findall(current)).rstrip("\n")
+    body = metadata.sub("", old).lstrip("\n")
+    restored = header + "\n\n" + body if header else body
+    return set_marker(restored, parse_version(current) or DEFAULT_BASELINE).replace("\n", eol)
 
 
 def _restore_content(current: str, old: str, version: Version) -> str:
@@ -407,47 +374,7 @@ def _restore_content(current: str, old: str, version: Version) -> str:
 
 
 class RestoreError(ValueError):
-    """restore_version() cannot do it; the message says why."""
-
-
-def restore_version(ctx: ProjectContext, current_path: Path, id_slug: str, version_path: Path) -> tuple[Optional[Path], Version]:
-    """Make a frozen version's content the slide's current content (v5.22.0,
-    direct instruction), archiving what is current now.
-
-    1. The outgoing current.tex is frozen under its own tracked version
-       (1.0.0 if it was never tracked), exactly as a Save would -- nothing is
-       lost, and a deck can still pin it. Skipped (returns None) when that
-       version file already holds the same content. Content that has
-       changed since its version (a "+") is archived as the next patch
-       version above every known one.
-    2. current.tex gets the frozen file's content, keeping its own
-       "%% Included in decks" header, and a new version: the highest version
-       known (current or frozen) with the minor number bumped -- a version
-       number is never reused, so the restored 1.0.0 content becomes e.g.
-       1.2.0 while 1.1.0 stays archived.
-    Returns (archived file or None, the new version). Raises RestoreError if
-    the slide already has that content or the archive name is taken by
-    different content."""
-    raw = read_text_exact(current_path)
-    old_raw = read_text_exact(version_path)
-    known = [tuple(map(int, m.group(1).split("-"))) for p in current_path.parent.glob(f"{id_slug}-v*.tex")
-             if (m := FROZEN_RE.search(p.name))]
-    marker = parse_marker(raw)
-    cur_version = marker[0] if marker else DEFAULT_BASELINE
-    highest = max([cur_version, *known])
-    archive_version = bump(highest, "patch") if marker and marker[1] else cur_version
-    archive = frozen_path(current_path, id_slug, archive_version)
-    try:
-        existing = read_text_exact(archive)
-    except FileNotFoundError:
-        existing = None
-    new = bump(max(highest, archive_version), "minor")
-    edits = restore_edits(current_path, raw, version_path, old_raw, archive, existing, archive_version, new)
-    try:
-        slide_source.commit_slide(ctx, current_path, edits)
-    except (OSError, StaleFileError) as exc:
-        raise RestoreError(str(exc)) from exc
-    return archive if existing is None else None, new
+    """The selected content cannot replace the current slide."""
 
 
 def restore_edits(current: Path, raw: str, selected: Path, old_raw: str, archive: Path,
@@ -465,3 +392,196 @@ def restore_edits(current: Path, raw: str, selected: Path, old_raw: str, archive
     return {archive: (existing, archived if existing is None else existing),
             selected: (old_raw, old_raw),
             current: (raw, restored)}
+
+
+@dataclass(frozen=True)
+class Proposal:
+    edits: Edits
+    inputs: dict[Path, str | None]
+    occurrences: tuple[tuple[Path, ExpandedCall], ...]
+    frozen: frozenset[Path]
+    created: CreatedSlide | None = None
+    usages: list[DeckUsage] = field(default_factory=list)
+    translations: list[Translation] = field(default_factory=list)
+    changed: tuple[Path, ...] = ()     # live, changed slides resolved for the originating jobs
+    codes: tuple[str, ...] = ()
+    backups: dict[Path, Path] = field(default_factory=dict)
+
+    def with_edits(self, edits: Edits) -> Proposal:
+        """Keep each changed current slide's session backup in the same publication."""
+        backups = {self.backups[path]: (None, before) for path, (before, after) in edits.items()
+                   if path in self.backups and before != after}
+        ordered = {}
+        for path, pair in edits.items():
+            if backups and path in self.backups:
+                ordered.update(backups)
+                backups.clear()
+            ordered[path] = pair
+        return replace(self, edits=ordered)
+
+    def base_file(self, current: Path) -> Path:
+        version = parse_version(self.inputs[current]) or DEFAULT_BASELINE
+        return frozen_path(current, current.name.removesuffix("-current.tex"), version)
+
+    def update(self, current: Path, level: BumpLevel) -> tuple[Version, Version]:
+        return plan_update(current, self.inputs[current], self.inputs.get(self.base_file(current)), self.frozen, level)
+
+    def same_inputs(self, other: Proposal) -> bool:
+        def calls(proposal):
+            return [(deck, c.source, c.source_start, c.macro, c.id_slug, c.version, c.conditions, c.steps)
+                    for deck, c in proposal.occurrences]
+        return (self.inputs == other.inputs and self.frozen == other.frozen and self.changed == other.changed
+                and self.codes == other.codes and self.translations == other.translations and calls(self) == calls(other))
+
+
+def _revision_decks(ctx, read, jobs):
+    from . import deck_language, deck_scan
+
+    paths = (dict.fromkeys(job.deck.path for job in jobs) if jobs else
+             (p for p in deck_language.deck_files(ctx)
+              if not deck_scan.is_generated_wrapper(p.name) and not p.name.startswith(("#", "zzz_"))))
+    scanned = []
+    for path in paths:
+        raw = read(path)
+        if jobs or deck_scan.DOCUMENTCLASS_RE.search(raw):
+            deck = deck_scan.deck_from_text(path, raw, archived=path.parent == ctx.archive_dir)
+            scanned.append((deck, deck_language.resolve(deck, reader=read, strict_includes=True).calls))
+    return scanned
+
+
+def _job_slides(ctx, jobs, scanned, read, codes, *, compiling):
+    """Check every job's live, pinned and translated inputs. Keep requested updates in job order."""
+    from . import deck_language, slide_language
+
+    by_path = {deck.path: (deck.text, calls) for deck, calls in scanned}
+    links = slide_language.TranslationLinks(ctx.slides_dir, codes, reader=read)
+    changed = {}
+    for job in jobs:
+        raw, calls = by_path[job.deck.path]
+        if job.deck.text != raw:
+            raise ValueError(f"{job.deck.path.name} changed. Refresh the deck and try again.")
+        language = deck_language.language_for_job(job)
+        if job.resolve_translations:
+            calls = [slot.call for slot in deck_language.slots(ctx, calls, language, links=links)]
+        for call in calls:
+            if call.version:
+                read(ctx.slides_dir / frozen_name(call.id_slug, call.version))
+                continue
+            current = ctx.slides_dir / slide_language.current_name(call.id_slug)
+            marker = parse_marker(read(current))
+            if marker and marker[1] and not (compiling and job.current_edits):
+                changed[current] = None
+    return tuple(changed)
+
+
+def capture(ctx: ProjectContext, action: str, paths, *, jobs=(), approved: Proposal | None = None) -> Proposal:
+    """Capture exact file contents, occurrences and the names reserved for this edit."""
+    from . import deck_language, deck_scan, languages, slide_language, slide_usage
+
+    inputs: dict[Path, str | None] = {}
+
+    def optional(path: Path) -> str | None:
+        if path not in inputs:
+            try:
+                inputs[path] = read_text_exact(path)
+            except FileNotFoundError:
+                inputs[path] = None
+            except UnicodeDecodeError as exc:
+                raise ValueError(f"{path} is not valid UTF-8.") from exc
+        return inputs[path]
+
+    def read(path: Path) -> str:
+        raw = optional(path)
+        if raw is None:
+            raise FileNotFoundError(f"{path} was not found.")
+        return raw
+
+    for path in paths:
+        read(path)
+    scanned = _revision_decks(ctx, read, jobs)
+    occurrences = tuple((deck.path, call) for deck, calls in scanned for call in calls)
+    choose_calls = action in ("patch", "minor", "major", "update", "new_slide")
+    codes = languages.project_languages(ctx, reader=read).codes if choose_calls or jobs else ()
+    changed = _job_slides(ctx, jobs, scanned, read, codes, compiling=action == "compile") if jobs else ()
+
+    frozen = set()
+    backups = {}
+    for current in dict.fromkeys((*paths, *changed)):
+        if not slide_language.is_current_file(current):
+            continue
+        slug = current.name.removesuffix(slide_language.CURRENT_SUFFIX)
+        for path in current.parent.glob(f"{slug}-v*.tex"):
+            if FROZEN_RE.search(path.name):
+                read(path)
+                frozen.add(path)
+        if action != "revert":
+            backup = (approved.backups[current] if approved and current in approved.backups
+                      else slide_source.backup_path(ctx, current))
+            optional(backup)
+            backups[current] = backup
+
+    usages, translations = [], []
+    if choose_calls:
+        slug = paths[0].name.removesuffix(slide_language.CURRENT_SUFFIX)
+        blocks = [deck_scan.deck_from_text(p, read(p)) for p in deck_language.block_files(ctx, reader=read)]
+        files = slide_usage.physical_files(ctx, scanned, blocks)
+        usages = slide_usage.usages_in(files, slug)
+        translations = slide_usage.find_translations(ctx, slug, inputs[paths[0]], files=files, codes=codes)
+        for partner in translations:
+            read(partner.path)
+    cap = Proposal({}, inputs, occurrences, frozenset(frozen), usages=usages, translations=translations,
+                   changed=changed, backups=backups, codes=codes)
+    if action == "new_slide" or (approved and approved.created):
+        from .slide_branch import capture_identity
+        return capture_identity(ctx, cap, paths[0], approved.created if approved else None)
+    return cap
+
+
+def patch_edits(cap: Proposal, current: Path, level: BumpLevel, choices) -> Edits:
+    from .slide_usage import choice_edits
+    new, base = cap.update(current, level)
+    frozen = frozen_path(current, current.name.removesuffix("-current.tex"), new)
+    edits = version_edits(current, cap.inputs[current], frozen, None, new)
+    edits.update(choice_edits(cap.usages, choices, format_hyphen(base)))
+    return edits
+
+
+def batch_edits(cap: Proposal, paths, level: BumpLevel) -> Edits:
+    """Leave all calls as written. Publish all freezes before updating any live slide."""
+    edits = {}
+    for path in paths:
+        edits.update(patch_edits(cap, path, level, {}))
+    for path in paths:
+        edits[path] = edits.pop(path)
+    return edits
+
+
+def overwrite_edits(cap: Proposal, current: Path) -> Edits:
+    raw = cap.inputs[current]
+    frozen = cap.base_file(current)
+    before = cap.inputs.get(frozen)
+    slug = current.name.removesuffix("-current.tex")
+    new, base = _updated_version(slug, raw, before, "patch")
+    if new == base:
+        raise ValueError(f"{slug} has not changed since v{format_dot(base)}.")
+    return version_edits(current, raw, frozen, before, base)
+
+
+def restore(cap: Proposal, current: Path, selected: Path) -> Edits:
+    raw = cap.inputs[current]
+    marker = parse_marker(raw)
+    base = marker[0] if marker else DEFAULT_BASELINE
+    known = [tuple(map(int, FROZEN_RE.search(p.name).group(1).split("-"))) for p in cap.frozen]
+    highest = max([base, *known])
+    archive_version = bump(highest, "patch") if marker and marker[1] else base
+    archive = frozen_path(current, current.name.removesuffix("-current.tex"), archive_version)
+    return restore_edits(current, raw, selected, cap.inputs[selected], archive, cap.inputs.get(archive),
+                         archive_version, bump(max(highest, archive_version), "minor"))
+
+
+def revert_edits(cap: Proposal, current: Path) -> Edits:
+    frozen = cap.base_file(current)
+    if frozen not in cap.frozen:
+        raise ValueError(f"{current.name} has no frozen {frozen.name} to go back to.")
+    raw = cap.inputs[current]
+    return {current: (raw, reverted_text(raw, cap.inputs[frozen]))}

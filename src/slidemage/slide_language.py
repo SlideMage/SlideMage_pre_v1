@@ -193,8 +193,9 @@ class TranslationLinks:
     """One scan per resolution, including links recorded on only one side. `codes` are the project's
     languages (languages.Languages.codes); only they count as a slide's language."""
 
-    def __init__(self, slides_dir: Path, codes: tuple[str, ...], *,
+    def __init__(self, slides_dir: Path, codes: tuple[str, ...], *, reader=None,
                  new_slide: tuple[Path, str] | None = None) -> None:
+        self._reader = reader
         self.slides_dir = slides_dir
         self.codes = codes
         self._listed_ns = time.time_ns()
@@ -217,6 +218,8 @@ class TranslationLinks:
         return own_language(id_slug, self.codes)
 
     def header(self, id_slug: str) -> str:
+        if self._reader is not None:
+            return self._reader(self.slides_dir / current_name(id_slug))
         if id_slug not in self.headers:
             name = current_name(id_slug)
             path = self.slides_dir / name
@@ -246,7 +249,7 @@ class TranslationLinks:
         Kept like `header` keeps the text: a recent file is parsed again every time."""
         path = self.slides_dir / current_name(id_slug)
         stamp = self.stamps.get(path.name)
-        settled = stamp is not None and not self._racy(stamp)
+        settled = self._reader is None and stamp is not None and not self._racy(stamp)
         with _cache_lock:
             cached = _parsed.get(path)
         if settled and cached is not None and cached[0] == stamp:
@@ -268,7 +271,8 @@ class TranslationLinks:
             # The groups depend on the project's languages and the current files' text alone: unchanged stamps give
             # the groups of the last scan (the Group objects are frozen and shared, never changed).
             key, stamps = (self.slides_dir, self.codes), frozenset(self.stamps.items())
-            settled = not self._new_slide and not any(self._racy(stamp) for stamp in self.stamps.values())
+            settled = (self._reader is None and not self._new_slide
+                       and not any(self._racy(stamp) for stamp in self.stamps.values()))
             with _cache_lock:
                 cached = _groups_cache.get(key)
             reused = settled and cached is not None and cached[0] == stamps

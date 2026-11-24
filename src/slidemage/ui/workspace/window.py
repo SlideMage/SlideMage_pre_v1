@@ -192,8 +192,8 @@ class WorkspaceWindow(QMainWindow):
             slide_text=lambda path: self.centre.slide_text(path), is_dirty=lambda path: self.centre.unsaved(path),
             edit_slide_text=lambda path, change, **kw: self.centre.edit_slide_text(path, change, **kw),
             save_source=lambda: self.centre.save(),
-            restore_version=lambda path: self.centre.restore_version(path),
-            freeze_version=lambda id_slug, level: self.centre.freeze_version(id_slug, level),
+            restore_version=lambda path: self.centre.revise("restore", [path]),
+            freeze_version=lambda path, level: self.centre.revise(level, [path]),
             edit_deck=self.slide_list.edit, add_slide=self.slide_list.add_slide,
             translate=lambda language=None: self.assistant.translate_slide(language),
             add_reference=lambda key: self.centre.source.add_reference(key),
@@ -598,6 +598,17 @@ class WorkspaceWindow(QMainWindow):
         target = self.centre.preview._target
         if target is not None and target.source_path == path and not self.compiling:
             self.centre.preview.render_after_save()
+
+    def adopt_deck_revisions(self, edits) -> None:
+        from ...deck_scan import deck_from_text
+
+        for i, deck in enumerate(self.decks):
+            if deck.path in edits:
+                revised = deck_from_text(deck.path, edits[deck.path][1], deck.archived, self.deck_groups)
+                self.decks[i] = revised
+                if self.state.deck and self.state.deck.path == deck.path:
+                    self.state.set_deck(revised)
+        self.topbar.set_decks(self.decks, self.deck_groups)
 
     def after_version_updates(self, paths) -> None:
         """Notify once after a batch of version writes, retaining reusable pinned previews.

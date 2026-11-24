@@ -360,10 +360,10 @@ class SourceFile(Surface):
         self._backed_up = False
         self._set_conflict(None)
 
-    def adopt_disk(self) -> None:
-        """Take the file on disk into the clean buffer as one edit, keeping cursor, scroll position and
-        undo history: Update Version rewrote its version line."""
-        self._load_snapshot()
+    def adopt_text(self, raw: str) -> None:
+        """Adopt the exact committed text in a clean editor, preserving its Undo history."""
+        self.raw_text = raw
+        self.text, self.eol = slide_source.editor_text(raw)
         self.editor.patch_text(self.text)
         self.editor.mark_saved()
 

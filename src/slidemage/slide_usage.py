@@ -32,7 +32,7 @@ from typing import Optional
 
 from . import deck_editor, deck_language, languages, slide_language, slide_versioning
 from .deck_scan import Deck, deck_from_text, read_deck, scan_decks
-from .fileio import write_texts
+from .fileio import Edits, write_texts
 from .project import ProjectContext
 
 PINNED = deck_editor.PINNED_TO_PLAIN
@@ -122,36 +122,41 @@ def find_usage(ctx: ProjectContext, id_slug: str, decks: Optional[list[Deck]] = 
     real deck, its calls resolved to that language and numbered among the slides it shows. Without,
     the calls are as written in each physical file, and a block or fragment is an entry of its own.
     """
-    usages = []
-
-    def add(deck, every, block=None, users=()):
-        places = [(c, i) for i, c in enumerate(every, start=1) if c.id_slug == id_slug]
-        if places:
-            usages.append(DeckUsage(deck, [c for c, _ in places], [i for _, i in places], len(every),
-                                    block, list(users)))
-
     if language is not None:
         links = slide_language.links_for(ctx)
-        for deck in _real_decks(ctx, decks):
-            add(deck, [slot.call for slot in deck_language.deck_slots(ctx, deck, language, links=links)])
-        return usages
+        files = [(deck, [s.call for s in deck_language.deck_slots(ctx, deck, language, links=links)], None, [])
+                 for deck in _real_decks(ctx, decks)]
+        return usages_in(files, id_slug)
     scanned = deck_calls(ctx, decks)
+    blocks = (read_deck(p) for p in deck_language.block_files(ctx))
+    return usages_in(physical_files(ctx, scanned, blocks), id_slug)
+
+
+def physical_files(ctx, scanned, blocks):
     users = decks_by(scanned, "source")
     files = {deck.path: deck for deck, _ in scanned}
     for _, calls in scanned:
         for call in calls:
             if call.source not in files:
                 files[call.source] = deck_from_text(call.source, call.source_text)
-    for path in deck_language.block_files(ctx):
-        if path not in files:
-            files[path] = read_deck(path)
-    for path, deck in files.items():
-        block = path.stem if path.parent == ctx.blocks_dir or path in users else None
-        add(deck, deck_language.calls_in(deck.text, deck.chapters, comments=True), block, users.get(path, ()))
+    for block in blocks:
+        files.setdefault(block.path, block)
+    return [(deck, deck_language.calls_in(deck.text, deck.chapters, comments=True),
+             path.stem if path.parent == ctx.blocks_dir or path in users else None, users.get(path, []))
+            for path, deck in files.items()]
+
+
+def usages_in(files, id_slug: str) -> list[DeckUsage]:
+    usages = []
+    for deck, calls, block, users in files:
+        places = [(c, i) for i, c in enumerate(calls, 1) if c.id_slug == id_slug]
+        if places:
+            usages.append(DeckUsage(deck, [c for c, _ in places], [i for _, i in places], len(calls), block, users))
     return usages
 
 
-def find_translations(ctx: ProjectContext, id_slug: str, text: str, decks: Optional[list[Deck]] = None) -> list[Translation]:
+def find_translations(ctx: ProjectContext, id_slug: str, text: str, decks: Optional[list[Deck]] = None, *,
+                      files=None, codes=None) -> list[Translation]:
     """The slide's translation partners, named by its own header comment
     ("%% Translation of:" / "%% <LANG> translation:"), with the decks that use
     each. A partner whose file is gone is left out."""
@@ -162,13 +167,16 @@ def find_translations(ctx: ProjectContext, id_slug: str, text: str, decks: Optio
     partners += [slide_language.bare_id(x.group(2))
                  for x in slide_language.LANG_TRANSLATION_RE.finditer(text)]
     out = []
-    codes = languages.project_languages(ctx).codes
+    codes = codes or languages.project_languages(ctx).codes
     for bare in dict.fromkeys(partners):
-        partner = slide_language.current_id_slug_for_bare_id(ctx, bare)
         path = slide_language.current_path_for_bare_id(ctx, bare)
-        if partner is None or path is None or partner == id_slug:
+        if path is None:
             continue
-        used = list(dict.fromkeys(d.name for u in find_usage(ctx, partner, decks)
+        partner = path.name.removesuffix(slide_language.CURRENT_SUFFIX)
+        if partner == id_slug:
+            continue
+        usages = find_usage(ctx, partner, decks) if files is None else usages_in(files, partner)
+        used = list(dict.fromkeys(d.name for u in usages
                                   for d in (u.decks if u.block else [u.deck])))
         out.append(Translation(partner, slide_language.own_language(partner, codes), path, used))
     return out
@@ -191,7 +199,12 @@ def set_pin(deck_path: Path, expected_text: str, calls: list[deck_editor.SlideCa
         raise ValueError("Pin the call in its source file; a per-deck choice needs Unlink first.")
     deck = deck_from_text(deck_path, expected_text)
     calls = deck_language.source_calls(deck, calls)
-    text = expected_text
+    text = pinned_text(expected_text, calls, version)
+    write_texts({deck_path: (expected_text, text)})
+    return text
+
+
+def pinned_text(text, calls, version):
     for call in sorted(calls, key=lambda c: c.call_start, reverse=True):
         if version is None:
             macro = PINNED.get(call.macro)
@@ -199,18 +212,12 @@ def set_pin(deck_path: Path, expected_text: str, calls: list[deck_editor.SlideCa
             macro = PINNABLE.get(call.macro) or (call.macro if call.macro in PINNED else None)
         if macro is not None:
             text = deck_editor.replace_call_variant(text, call, macro, new_version=version)
-    write_texts({deck_path: (expected_text, text)})
     return text
 
 
-def apply_choices(ctx: ProjectContext, id_slug: str, choices: dict[Path, str], frozen_version: Optional[str]) -> list[str]:
-    """Rewrite the decks' calls as chosen ({file path: "current" | "keep"};
-    frozen_version is the hyphenated version just frozen, "1-1-0" -- None if
-    nothing was frozen, then "keep" can pin nothing). Re-reads every deck, so
-    a deck edited since the dialog opened is handled on its current text.
-    Returns one log line per deck that changed."""
-    log = []
-    for usage in find_usage(ctx, id_slug):
+def choice_edits(usages, choices: dict[Path, str], frozen_version: str) -> Edits:
+    edits = {}
+    for usage in usages:
         choice = choices.get(usage.deck.path)
         if choice == "current":
             version, wanted = None, PINNED
@@ -220,7 +227,6 @@ def apply_choices(ctx: ProjectContext, id_slug: str, choices: dict[Path, str], f
             continue
         calls = [c for c in usage.calls if c.editable and c.macro in wanted]
         if calls:
-            set_pin(usage.deck.path, usage.deck.text, calls, version)
-            verb = "now uses the new version" if choice == "current" else f"stays on {slide_versioning.version_label(frozen_version)}"
-            log.append(f"    {usage.deck.name}: {len(calls)} call(s) changed -- {verb}")
-    return log
+            raw = usage.deck.text
+            edits[usage.deck.path] = (raw, pinned_text(raw, calls, version))
+    return edits

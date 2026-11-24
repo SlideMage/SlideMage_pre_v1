@@ -178,7 +178,7 @@ def _english_and_german_by_default(request, monkeypatch):
 
     languages._cache.clear()
     if request.node.get_closest_marker("infer_languages") is None:
-        monkeypatch.setattr(languages, "infer", lambda ctx: languages.Languages("en", ("de",)))
+        monkeypatch.setattr(languages, "infer", lambda ctx, *, reader=None: languages.Languages("en", ("de",)))
     yield
     languages._cache.clear()
 

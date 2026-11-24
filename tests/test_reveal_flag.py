@@ -128,7 +128,7 @@ def test_taking_the_flag_out_does_not_make_the_slide_look_changed_but_putting_it
     assert slide_versioning._changed_since(text, frozen_text)               # adding the flag is a real change
     # plan_update agrees: nothing to make a version of
     with pytest.raises(ValueError, match="has not changed"):
-        slide_versioning.plan_update(current, ID, text, "patch")
+        slide_versioning.update_hint(current, ID, text, "patch")
     assert slide_versioning.mark_external_edit(project, current) is False
 
 

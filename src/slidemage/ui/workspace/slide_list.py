@@ -105,6 +105,7 @@ class SlideList(QWidget):
         self._resolved: Optional[deck_outline.Outline] = None   # what `_outline` was resolved from (state.outline)
         self._deck_path: Optional[Path] = None
         self._returning: Optional[DeckWork] = None     # show_deck(): the deck's work the next rebuild restores
+        self._offered_undo: DeckUndo | None = None
         self._undo: list[tuple[Path, DeckUndo]] = []   # oldest first
         self.blocks: dict[Path, str] = {}   # block file -> title, for the block rows shown
         self._block_work = None
@@ -171,7 +172,7 @@ class SlideList(QWidget):
         undo = QShortcut(QKeySequence.StandardKey.Undo, self)
         undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         undo.activated.connect(self.undo)
-        toast.action_triggered.connect(lambda key: self.undo() if key == "undo" else None)
+        toast.action_triggered.connect(lambda key: self.undo(offered=True) if key == "undo" else None)
 
         self._thumbnail_paths = set()
         self._thumbnail_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='list-thumbnails')
@@ -1225,6 +1226,7 @@ class SlideList(QWidget):
         return run
 
     def deck_edited(self, deck_path: Path, summary: str, entry: DeckUndo | None) -> None:
+        self._offered_undo = entry
         if entry is None:
             self.toast.show_message(summary)
             return
@@ -1238,12 +1240,14 @@ class SlideList(QWidget):
         """Drop the undo entries of files a multi-file change rewrote: an old snapshot must not undo part of it."""
         self._undo = [(path, entry) for path, entry in self._undo if entry.edits.keys().isdisjoint(paths)]
 
-    def undo(self) -> None:
-        deck = self.deck
-        if deck is None:
+    def undo(self, *, offered: bool = False) -> None:
+        if offered:
+            index = next((i for i, (_, entry) in enumerate(self._undo) if entry is self._offered_undo), None)
+        elif self.deck is not None:
+            paths = {self.deck.path, *(r.deck_call.source for r in self.rows() if r.deck_call.source)}
+            index = next((i for i in reversed(range(len(self._undo))) if self._undo[i][0] in paths), None)
+        else:
             return
-        paths = {deck.path, *(r.deck_call.source for r in self.rows() if r.deck_call.source)}
-        index = next((i for i in reversed(range(len(self._undo))) if self._undo[i][0] in paths), None)
         if index is None:
             return
         path, entry = self._undo[index]
@@ -1260,10 +1264,10 @@ class SlideList(QWidget):
             return
         del self._undo[index]
         if centre is not None:
-            for edited in entry.edits:
+            for edited, (before, _) in entry.edits.items():
                 file = centre.source.file_for(edited)
                 if file is not None:
-                    file.adopt_disk()
+                    file.adopt_text(before)
         self.app.after_deck_edit(path, f"Undid last change to {path.stem}")
 
     def _change_variant(self, row: SlideRow, macro: str, version: Optional[str]) -> None:

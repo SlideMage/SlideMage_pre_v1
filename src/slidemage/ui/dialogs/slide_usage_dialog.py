@@ -8,8 +8,7 @@ Also names the slide's translations, which this save leaves unchanged.
 It is a question that a save (the Source
 view) and "Freeze as" (the Slide versions panel) put, not a viewer; the "Used in
 decks" panel shows the same facts without asking anything.
-ask_deck_versions() and apply_deck_versions() are the two halves of that question
-for those callers."""
+Its answer selects call edits from the captured usage."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -23,13 +22,11 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QGridLayout,
     QLabel,
-    QMessageBox,
     QVBoxLayout,
     QWidget,
 )
 
-from ... import deck_editor, slide_usage, slide_versioning
-from ...project import ProjectContext
+from ... import slide_usage, slide_versioning
 
 CURRENT = "current"
 KEEP = "keep"
@@ -134,14 +131,12 @@ class DeckVersions:
 
 
 def ask_deck_versions(
-    parent: QWidget, project: ProjectContext, id_slug: str, text: str,
+    parent: QWidget, id_slug: str, usages, translations,
     new_version: slide_versioning.Version, old_version: slide_versioning.Version,
 ) -> Optional[DeckVersions]:
     """Before `id_slug` (whose current `text`) moves from `old_version` to `new_version`:
     ask what each deck does when the slide is used in several decks, pinned somewhere
     or translated. None if the user cancelled; nothing to ask gives an empty answer."""
-    usages = slide_usage.find_usage(project, id_slug)
-    translations = slide_usage.find_translations(project, id_slug, text)
     if not slide_usage.needs_dialog(usages, translations):
         return DeckVersions({}, None)
     dialog = SlideUsageDialog(
@@ -150,16 +145,3 @@ def ask_deck_versions(
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
     return DeckVersions(dialog.choices(), translations[0].path if dialog.open_translation() else None)
-
-
-def apply_deck_versions(app, id_slug: str, choices: dict[Path, str], frozen: slide_versioning.Version) -> None:
-    """Rewrite the decks as chosen, once the new version is saved (`frozen`: the version
-    that was frozen), log what changed and refresh the open deck."""
-    if not choices:
-        return
-    try:
-        for line in slide_usage.apply_choices(app.project, id_slug, choices, slide_versioning.format_hyphen(frozen)):
-            app.log(line)
-        app.refresh_open_deck_editors()
-    except (deck_editor.StaleFileError, ValueError) as exc:
-        QMessageBox.warning(app, "Decks not updated", f"The slide is saved, but a deck could not be changed: {exc}")
