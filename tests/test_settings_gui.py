@@ -278,6 +278,39 @@ def test_the_default_translation_prompt_is_saved_with_its_blank_lines(ctx, qapp)
     assert tp.get_default_prompt(ctx) == tp.PromptConfig("Translate.", 3) and not page.dirty()
 
 
+def test_translation_save_errors_keep_the_pending_edit_and_conflicted_file(ctx, qapp):
+    tp.set_prompt(ctx, "translator", "en", "de", tp.PromptConfig("Stored override"))
+    path = ctx.settings_dir / "translation_prompts.json"
+    original = path.read_bytes()
+    app = FakeApp(ctx)
+    sheet = open_sheet(qapp, app, tab=PROMPTS)
+    page = translation(sheet)
+    conflicted = b"<<<<<<< HEAD\n" + original + b"=======\n{}\n>>>>>>> branch\n"
+    path.write_bytes(conflicted)
+
+    for index in range(page.chooser.count()):     # default, existing override, new override
+        page.chooser.setCurrentIndex(index)
+        if page.choice() == "new":
+            page.model_combo.setCurrentText("new-model")
+            page.source_combo.setCurrentText("en")
+            page.target_combo.setCurrentText("fr")
+        pending = f"  Pending prompt {index}\n"
+        page.editor.edit.setPlainText(pending)
+        page.blank_spin.setValue(3)
+        choice = page.choice()
+        assert not page.save()
+        assert "translation_prompts.json cannot be read" in page.editor.status.text()
+        assert page.editor.status.property("tone") == "error"
+        assert page.editor.edit.toPlainText() == pending and page.blank_spin.value() == 3
+        assert page.choice() == choice and page.dirty() and page.editor.save_button.isEnabled()
+        assert path.read_bytes() == conflicted
+    assert not any(message.startswith("Saved") for message in app.logged)
+
+    path.write_bytes(original)                  # repair the conflict and retry the pending edit
+    assert page.save() and not page.dirty()
+    assert tp.get_prompt(ctx, "new-model", "en", "fr") == tp.PromptConfig(pending.strip(), 3)
+
+
 def test_a_new_override_needs_its_model_languages_and_text_and_is_selected_once_saved(ctx, qapp):
     app = FakeApp(ctx)
     sheet = open_sheet(qapp, app, tab=PROMPTS)
