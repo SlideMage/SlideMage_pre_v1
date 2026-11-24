@@ -1108,31 +1108,35 @@ class PreviewPane(Surface):
             return
         current = self._current_steps(job.spec.target)
         if current is not None:
-            key, revision, draft, _scan = current
-            self._request_steps(job.spec.target, key, revision, draft, FOREGROUND)
+            key, revision, draft, scan = current
+            # The foreground PDF already has the steps of an unrestricted standalone render.
+            reuse = (job.spec.complete and job.spec.revision == revision and not job.spec.target.needs_context
+                     and (not scan.final_flag or job.view == reveal_steps.INSTRUCTOR))
+            self._request_steps(job.spec.target, key, revision, draft, FOREGROUND, job.request if reuse else None)
 
     def _request_steps(self, target: PreviewTarget, key: tuple, revision: SourceRevision, draft: bool,
-                       priority: int) -> None:
+                       priority: int, rendered: RenderRequest | None = None) -> None:
         """Queue the all-steps render for this pane selection."""
         if key in self.model.steps.pages:
             return
         spec = PreviewRequest(target, revision, key[3], key[4], RenderOptions(saved=not draft, all_steps=True))
 
         def render():
-            self._queue_steps(spec, key, priority)
+            self._queue_steps(spec, key, priority, rendered)
 
         if key[0] == 'draft':
             render()
         else:
             self._adopt_stored_steps(spec, key, render)
 
-    def _queue_steps(self, spec: PreviewRequest, key: tuple, priority: int) -> None:
+    def _queue_steps(self, spec: PreviewRequest, key: tuple, priority: int,
+                     rendered: RenderRequest | None = None) -> None:
         service, log = self._renders, self.app.log
         ticket = key[-1][0]
         renderer = service.renderer(spec.target.context)
 
         def build(cancel):
-            request = service.request(spec.target, spec.revision.text, spec.view, spec.language, log, spec=spec)
+            request = rendered or service.request(spec.target, spec.revision.text, spec.view, spec.language, log, spec=spec)
             pdf = request.wait(cancel)[0]
             found = _read_pages(renderer, ticket, spec, None)
             if found.status == 'current':
