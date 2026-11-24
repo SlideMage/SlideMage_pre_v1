@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from slidemage import slide_language, slide_usage
-from slidemage.deck_scan import scan_decks
+from slidemage import deck_language, slide_language, slide_usage, slide_versioning
+from slidemage.deck_scan import read_deck, scan_decks
 from slidemage.fileio import write_texts
 
 
@@ -15,6 +15,14 @@ DECK = (
     "\\slide{abc-EN-Demo}\n\\omitslide{abc-EN-Demo}\n\\slide{xyz-EN-Other}\n"
     "\\end{document}\n"
 )
+
+
+def capture_patch(ctx):
+    current = ctx.slides_dir / "abc-EN-Demo-current.tex"
+    current.parent.mkdir(exist_ok=True)
+    current.write_text("\\setSlideVersion{1-1-0+}\nedited\n")
+    (current.parent / "abc-EN-Demo-v1-1-0.tex").write_text("\\setSlideVersion{1-1-0}\nold\n")
+    return slide_versioning.capture(ctx, "patch", [current])
 
 
 @pytest.fixture
@@ -47,30 +55,33 @@ def test_usage_lists_decks_and_their_state(ctx, project):
 
 
 def test_set_pin_pins_unpins_and_repins_only_the_calls_that_can(ctx, project):
-    follows = slide_usage.find_usage(ctx, "abc-EN-Demo")[0]
-    new = slide_usage.set_pin(follows.deck.path, follows.deck.text, follows.calls, "1-1-0")
+    def pin(name, version):
+        deck = read_deck(project / f"{name}.tex")
+        calls = [c for c in deck_language.resolve(deck).calls if c.id_slug == "abc-EN-Demo"]
+        return slide_usage.set_pin(deck.path, deck.text, calls, version)
+
+    new = pin("follows", "1-1-0")
     assert "\\slideversion{abc-EN-Demo}{1-1-0}" in new and "\\omitslideversion{abc-EN-Demo}{1-1-0}" in new
     assert "\\slide{xyz-EN-Other}" in new
-    again = next(u for u in slide_usage.find_usage(ctx, "abc-EN-Demo") if u.deck.name == "follows")
-    slide_usage.set_pin(again.deck.path, again.deck.text, again.calls, "1-2-0")      # a pinned call moves on
-    assert (project / "follows.tex").read_text(encoding="utf-8").count("{1-2-0}") == 2
-    again = next(u for u in slide_usage.find_usage(ctx, "abc-EN-Demo") if u.deck.name == "follows")
-    slide_usage.set_pin(again.deck.path, again.deck.text, again.calls, None)
-    assert (project / "follows.tex").read_text(encoding="utf-8") == DECK
-    steps = next(u for u in slide_usage.find_usage(ctx, "abc-EN-Demo") if u.deck.name == "steps")
-    assert slide_usage.set_pin(steps.deck.path, steps.deck.text, steps.calls, "1-0-0") == steps.deck.text
+    assert pin("follows", "1-2-0").count("{1-2-0}") == 2
+    assert pin("follows", None) == DECK
+    steps = project / "steps.tex"
+    assert pin("steps", "1-0-0") == steps.read_text()
 
 
 def test_move_to_current_unpins_and_keep_pins(ctx, project):
+    follows_path = project / "follows.tex"
+    follows_path.write_text(DECK.replace(r"\end{document}", r"\slideversion{abc-EN-Demo}{1-0-0}" + "\n" + r"\end{document}"))
     choices = {project / f"{name}.tex": choice for name, choice in
                [("follows", "keep"), ("pinned", "current"), ("steps", "keep")]}
-    edits = slide_usage.choice_edits(slide_usage.find_usage(ctx, "abc-EN-Demo"), choices, "1-1-0")
+    edits = slide_usage.choice_edits(capture_patch(ctx).usages, choices, "1-1-0")
     write_texts(edits)
 
     assert len(edits) == 2
     follows = (project / "follows.tex").read_text(encoding="utf-8")
     assert "\\slideversion{abc-EN-Demo}{1-1-0}" in follows
     assert "\\omitslideversion{abc-EN-Demo}{1-1-0}" in follows
+    assert r"\slideversion{abc-EN-Demo}{1-0-0}" in follows
     assert "\\slide{xyz-EN-Other}" in follows                 # other slides untouched
     pinned = (project / "pinned.tex").read_text(encoding="utf-8")
     assert "\\slide{abc-EN-Demo}" in pinned and "\\omitslide{abc-EN-Demo}" in pinned
@@ -80,22 +91,29 @@ def test_move_to_current_unpins_and_keep_pins(ctx, project):
 
 def test_current_leaves_followers_and_keep_leaves_pins_alone(ctx, project):
     before = (project / "follows.tex").read_bytes()
-    assert not slide_usage.choice_edits(slide_usage.find_usage(ctx, "abc-EN-Demo"),
+    assert not slide_usage.choice_edits(capture_patch(ctx).usages,
                                        {project / "follows.tex": "current", project / "pinned.tex": "keep"}, "1-1-0")
     assert (project / "follows.tex").read_bytes() == before
     assert "{1-0-0}" in (project / "pinned.tex").read_text(encoding="utf-8")
 
 
-def test_dialog_defaults_to_moving_every_deck_to_the_current_version(ctx, project):
+def test_dialog_defaults_to_leaving_calls_as_written(ctx, project):
     from PySide6.QtWidgets import QApplication
     from slidemage.ui.dialogs.slide_usage_dialog import SlideUsageDialog
 
     QApplication.instance() or QApplication([])
-    usages = slide_usage.find_usage(ctx, "abc-EN-Demo")
+    follows = project / "follows.tex"
+    follows.write_text(DECK.replace(r"\omitslide{abc-EN-Demo}", r"\omitslideversion{abc-EN-Demo}{1-0-0}"))
+    usages = capture_patch(ctx).usages
     translation = slide_usage.Translation("abc-DE-Demo", "DE", Path("x.tex"), ["follows"])
-    dialog = SlideUsageDialog(None, "abc-EN-Demo", "1.1.0", "1.0.0", usages, [translation])
+    dialog = SlideUsageDialog(None, "abc-EN-Demo", "1.1.1", "1.1.0", usages, [translation])
 
-    assert dialog.choices() == {project / "follows.tex": "current", project / "pinned.tex": "current"}   # \slidestep: no choice
+    assert dialog.choices() == {}
+    assert all(combo.currentText() == "Leave calls as written" for combo in dialog._combos.values())
+    combo = dialog._combos[follows]
+    assert [combo.itemText(i) for i in range(combo.count()) if combo.itemData(i) == "keep"] == ["Keep v1.1.0"]
+    missing = SlideUsageDialog(None, "abc-EN-Demo", "1.1.0", None, usages, [])
+    assert all(combo.findData("keep") == -1 for combo in missing._combos.values())
     assert not dialog.open_translation()
 
 
@@ -110,7 +128,7 @@ def test_dialog_returns_choices_from_the_captured_usages_or_cancel(ctx, project,
     answers = iter([QDialog.DialogCode.Accepted, QDialog.DialogCode.Rejected])
     monkeypatch.setattr(dialogs.SlideUsageDialog, "exec", lambda self: next(answers))
     asked = dialogs.ask_deck_versions(None, "abc-EN-Demo", slide_usage.find_usage(ctx, "abc-EN-Demo"), [], (1, 1, 0), (1, 0, 0))
-    assert asked.choices == {project / "follows.tex": "current", project / "pinned.tex": "current"} and asked.open_translation is None
+    assert asked.choices == {} and asked.open_translation is None
     assert dialogs.ask_deck_versions(None, "abc-EN-Demo", slide_usage.find_usage(ctx, "abc-EN-Demo"), [], (1, 1, 0), (1, 0, 0)) is None
 
 
@@ -136,7 +154,6 @@ def test_the_decks_already_scanned_are_not_scanned_again_and_one_translation_sca
 @pytest.mark.parametrize("folder", ["blocks", "decks", "."])
 def test_block_version_asks_once_for_two_decks_and_pins_the_block(ctx, qapp, monkeypatch, folder):
     from PySide6.QtWidgets import QComboBox, QDialog, QLabel
-    from slidemage import deck_language
     from slidemage.ui.dialogs import slide_usage_dialog as dialogs
 
     ctx.blocks_dir.mkdir()
@@ -146,18 +163,17 @@ def test_block_version_asks_once_for_two_decks_and_pins_the_block(ctx, qapp, mon
     include = (r"\slideblock{Literaturrecherche}" if folder == "blocks" else
                r"\input{Literaturrecherche}")
     before = "\\documentclass{beamer}\n\\begin{document}\n" + include + "\n\\end{document}\n"
-    # A deck and a block may have the same stem; only the block holds the call.
     names = ("Literaturrecherche" if folder == "blocks" else "wrapper", "course")
-    for name in names:
-        (ctx.decks_dir / f"{name}.tex").write_text(before, encoding="utf-8")
-    usages = slide_usage.find_usage(ctx, "abc-EN-Demo")
-    assert len(usages) == 1 and usages[0].deck.path == block
-    assert {d.name for d in usages[0].decks} == set(names)
+    wrapper, course = (ctx.decks_dir / f"{name}.tex" for name in names)
+    wrapper.write_text(before.replace(include, "\\slide{abc-EN-Demo}\n" + include))
+    course.write_text(before.replace(include, r"\input{nested}"))
+    (ctx.root / "nested.tex").write_text(include + "\n" + include)
+    usages = capture_patch(ctx).usages
+    by_path = {u.deck.path: u for u in usages}
+    assert set(by_path) == {wrapper, block}
+    assert len(by_path[block].calls) == 1 and {d.path for d in by_path[block].decks} == {wrapper, course}
     assert slide_usage.needs_dialog(usages, [])
-    visible = slide_usage.find_usage(ctx, "abc-EN-Demo", language="EN")
-    assert {u.deck.name: u.calls[0].block for u in visible} == dict.fromkeys(
-        names, "Literaturrecherche" if folder == "blocks" else None)
-    deck = usages[0].decks[0]
+    deck = read_deck(wrapper)
     with pytest.raises(ValueError, match="source file"):
         slide_usage.set_pin(deck.path, deck.text, deck_language.active_calls(deck), "1-0-0")
     asked = []
@@ -167,17 +183,16 @@ def test_block_version_asks_once_for_two_decks_and_pins_the_block(ctx, qapp, mon
         labels = [label.text() for label in dialog.findChildren(QLabel)]
         assert "Literaturrecherche (used by 2 decks)" in labels
         assert any("Unlink" in label for label in labels)
-        combos = dialog.findChildren(QComboBox)
-        assert len(combos) == 1 and dialog.choices() == {block: dialogs.CURRENT}
-        combo = combos[0]
+        assert len(dialog.findChildren(QComboBox)) == 2 and dialog.choices() == {}
+        combo = dialog._combos[block]
         combo.setCurrentIndex(combo.findData(dialogs.KEEP))
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(dialogs.SlideUsageDialog, "exec", keep)
-    answer = dialogs.ask_deck_versions(None, "abc-EN-Demo", usages, [], (1, 1, 0), (1, 0, 0))
+    answer = dialogs.ask_deck_versions(None, "abc-EN-Demo", usages, [], (1, 1, 1), (1, 1, 0))
     assert len(asked) == 1 and answer.choices == {block: dialogs.KEEP}
-    edits = slide_usage.choice_edits(usages, answer.choices, "1-0-0")
+    edits = slide_usage.choice_edits(usages, answer.choices, "1-1-0")
     assert list(edits) == [block]
     write_texts(edits)
-    assert block.read_text(encoding="utf-8") == "\\slideversion{abc-EN-Demo}{1-0-0}\n"
-    assert all(d.path.read_text(encoding="utf-8") == before for d in usages[0].decks)
+    assert block.read_text(encoding="utf-8") == "\\slideversion{abc-EN-Demo}{1-1-0}\n"
+    assert wrapper.read_text() == by_path[wrapper].deck.text and course.read_text() == before.replace(include, r"\input{nested}")

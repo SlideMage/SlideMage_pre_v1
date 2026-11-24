@@ -189,7 +189,16 @@ def source_calls(deck: Deck, calls: list[SlideCall]) -> list[SlideCall]:
         raise ValueError("Edit this call in its source file, not in the deck that links it.")
     if any(c.source_text != deck.text for c in expanded):
         raise ValueError("The slide call changed. Refresh the slide list and try again.")
-    physical = {c.call_start: c for c in calls_in(deck.text, deck.chapters)} if expanded else {}
+    physical = {}
+    if expanded:
+        # Match executable tokens, keeping the raw line for the line-editing guards.
+        physical = {c.call_start: c for c in deck_editor.parse_slide_calls(deck, match_text=masked(deck.text))}
+        for occurrence in expanded:
+            target = physical.get(occurrence.source_start)
+            original = occurrence.expanded
+            if (target is None or target.call_end - target.call_start != original.call_end - original.call_start
+                    or call_text(target) != call_text(original)):
+                raise ValueError(f"The call at {deck.path}:{occurrence.source_line} spans different source text.")
     return list({c.call_start: c for c in (
         physical[c.source_start] if c.source is not None else c for c in calls)}.values())
 
