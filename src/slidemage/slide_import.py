@@ -25,7 +25,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .fileio import atomic_write
+from .fileio import Edits, atomic_write, write_texts
 from .progress import Progress
 from .project import ProjectContext
 
@@ -452,6 +452,8 @@ class ImportedSlide:
 class ImportSummary:
     imported: list[ImportedSlide] = field(default_factory=list)
     skipped_blank: int = 0
+    after: str | None = None
+    warning: str = ""
 
 
 def media_filename(id_slug: str, index: int, ext: str) -> str:
@@ -460,14 +462,12 @@ def media_filename(id_slug: str, index: int, ext: str) -> str:
 
 
 def import_presentation(ctx: ProjectContext, source_path: Path, deck, language: str, log=None,
-                        on_progress=None) -> ImportSummary:
+                        on_progress=None, *, is_dirty=None) -> ImportSummary:
     """Extracts every slide from `source_path` (.pptx or .odp) and appends
     one new SlideMage slide per non-blank source slide to the end of
     `deck` -- new slide files under slides/, their images (if any) under
     media/, a fresh \\slide{} call for each appended to `deck` in source
-    order, and each new id registered in slide_ids.csv, same conventions
-    slide_ids.create_slide_file()/append_slide_id() use for a slide
-    created by hand.
+    order, and each new id registered in slide_ids.csv, in one text commit.
 
     `log`, if given, is called once per slide actually imported (not for
     a skipped blank one) -- this can create many files in one call, and a
@@ -495,7 +495,12 @@ def import_presentation(ctx: ProjectContext, source_path: Path, deck, language: 
     summary = ImportSummary()
     expected_text = deck.text
     insert_at, indent = deck_editor.append_position(deck)
-    media_dir = ctx.media_dir
+    csv = ctx.slide_ids_csv
+    before = slide_ids.read_registry(csv)
+    occupied = slide_ids.occupied_ids(ctx, before)
+    media: dict[Path, bytes] = {}
+    edits: Edits = {}
+    ids, calls = [], []
 
     for n, content in enumerate(contents, 1):
         if on_progress is not None:
@@ -504,43 +509,39 @@ def import_presentation(ctx: ProjectContext, source_path: Path, deck, language: 
             summary.skipped_blank += 1
             continue
 
-        slide_id = slide_ids.mint_slide_id(ctx)
+        slide_id = slide_ids.draw_slide_id(occupied)
+        ids.append(slide_id)
         fallback_slug = f"Imported-Slide-{len(summary.imported) + summary.skipped_blank + 1}"
         slug = slug_from_title(content.title, fallback_slug)
         id_slug = f"{slide_id}-{language}-{slug}"
 
         image_rel_paths: list[str] = []
-        media_dir.mkdir(parents=True, exist_ok=True)
         for index, (blob, ext) in enumerate(content.images):
             filename = media_filename(id_slug, index, ext)
-            (media_dir / filename).write_bytes(blob)
+            media[ctx.media_dir / filename] = blob
             image_rel_paths.append(f"media/{filename}")
 
-        # `layout` is which frame environment the slide's own new .tex
-        # file uses (standardframe/figureframe) -- unrelated to which
-        # \slide-family macro the deck calls it with below. Every
-        # imported slide is referenced the plain, unconditional way
-        # (\slide{}), regardless of which layout its own content ended
-        # up using.
         layout, body = slide_content_to_tex(content, image_rel_paths)
-        header = slide_ids.build_new_slide_header()
         dest = ctx.slides_dir / slide_language.current_name(id_slug)
-        ctx.slides_dir.mkdir(parents=True, exist_ok=True)
-        atomic_write(dest, header + body + "\n")
-        # Registered immediately, not batched until the end of the loop --
-        # mint_slide_id() checks slide_ids.csv fresh on every call, so the
-        # *next* iteration's mint would otherwise be free to draw this
-        # same id again before it's ever recorded anywhere.
-        slide_ids.append_slide_id(ctx, slide_id)
-
-        new_text = deck_editor.insert_slide_call(
-            deck.path, expected_text, insert_at, indent, "slide", id_slug,
-        )
-        insert_at += len(new_text) - len(expected_text)
-        expected_text = new_text
-
+        edits[dest] = (None, slide_ids.build_new_slide_header() + body + "\n")
+        calls.append(indent + deck_editor.format_call("slide", id_slug))
         summary.imported.append(ImportedSlide(id_slug=id_slug, layout=layout, title=content.title))
-        if log is not None:
-            log(f"Imported {id_slug} ({layout})")
 
+    if not summary.imported:
+        return summary
+    after = deck_editor.splice_lines(expected_text, insert_at, calls)
+    edits[deck.path] = (expected_text, after)
+    edits[csv] = (before, slide_ids.append_ids(before, ids))
+    for path, blob in media.items():
+        atomic_write(path, blob, exclusive=True)
+    if is_dirty is not None and is_dirty(deck.path):
+        raise ValueError(f"{deck.path.name} has unsaved edits. Save them before importing.")
+    write_texts(edits, unused_slide_ids=(ctx.slides_dir, set(ids)))
+    summary.after = after
+    if log is not None:
+        try:
+            for imported in summary.imported:
+                log(f"Imported {imported.id_slug} ({imported.layout})")
+        except Exception as exc:
+            summary.warning = f"Import log could not be updated: {exc}"
     return summary

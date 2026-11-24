@@ -12,6 +12,7 @@ from pathlib import Path
 import pytest
 
 from conftest import DECK_TEXT, make_project, wait_until
+from slidemage import fileio
 from slidemage import deck_scan, plugin_api
 from slidemage.background_renders import BackgroundRenderer
 from slidemage.plugins import host as host_module
@@ -130,21 +131,56 @@ def test_insert_slides_all_or_nothing(host, pctx, monkeypatch):
     deck = snapshot(pctx)
     before = set(pctx.slides_dir.iterdir())
     csv = pctx.slide_ids_csv.read_bytes() if pctx.slide_ids_csv.exists() else None
-    real = host_module.slide_ids.mint_slide_id
-    calls = []
+    publish = fileio.atomic_write
 
-    def flaky(ctx):
-        calls.append(1)
-        if len(calls) == 2:
+    def flaky(path, data, **kwargs):
+        if path.name.endswith("-B-current.tex"):
             raise OSError("disk full")
-        return real(ctx)
+        return publish(path, data, **kwargs)
 
-    monkeypatch.setattr(host_module.slide_ids, "mint_slide_id", flaky)
+    monkeypatch.setattr(fileio, "atomic_write", flaky)
     with pytest.raises(OSError):
         host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a"), ("B", "b")], "en")
     assert set(pctx.slides_dir.iterdir()) == before
     assert (pctx.slide_ids_csv.read_bytes() if pctx.slide_ids_csv.exists() else None) == csv
     assert (pctx.decks_dir / "test.tex").read_bytes() == DECK_TEXT.encode()
+
+
+def test_insert_slides_preserves_a_concurrent_registry_append(host, pctx, monkeypatch):
+    deck = snapshot(pctx)
+    position = host.insert_positions(deck)[0]
+    publish = fileio.write_text_exact
+    before = set(pctx.slides_dir.iterdir())
+    csv = pctx.slide_ids_csv
+    csv_before = csv.read_bytes()
+
+    def publish_with_append(path, data, **kwargs):
+        if path == csv:
+            csv.write_bytes(csv_before + b'"xyz"\r\n')
+        return publish(path, data, **kwargs)
+
+    monkeypatch.setattr(fileio, "write_text_exact", publish_with_append)
+    with pytest.raises(plugin_api.StaleFileError, match="Restored all files"):
+        host.insert_slides(deck, position, [("A", "a")], "en")
+    assert deck.path.read_bytes() == DECK_TEXT.encode()
+    assert set(pctx.slides_dir.iterdir()) == before
+    assert csv.read_bytes() == csv_before + b'"xyz"\r\n'
+
+
+def test_insert_refuses_an_id_that_appears_under_another_slug(host, pctx, monkeypatch):
+    deck = snapshot(pctx)
+    draw = host_module.slide_ids.draw_slide_id
+
+    def draw_then_publish(occupied):
+        bare = draw(occupied)
+        (pctx.slides_dir / f"{bare.upper()}-EN-Elsewhere-current.tex").write_text("newer slide", encoding="utf-8")
+        return bare
+
+    monkeypatch.setattr(host_module.slide_ids, "draw_slide_id", draw_then_publish)
+    with pytest.raises(plugin_api.StaleFileError, match="Slide ID already in use"):
+        host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a")], "en")
+    assert not list(pctx.slides_dir.glob("*-A-current.tex"))
+    assert deck.path.read_bytes() == DECK_TEXT.encode()
 
 
 def test_stale(host, pctx):
@@ -320,7 +356,6 @@ def state(host, pctx):
 @pytest.mark.parametrize("where", ["fsync", "replace"])
 def test_a_failure_while_writing_a_slide_leaves_nothing_behind(host, pctx, state, monkeypatch, where):
     deck, deck_bytes, slides, csv = state
-    from slidemage import fileio
     real_fsync, real_replace = os.fsync, os.replace
     calls = []
 
@@ -344,27 +379,8 @@ def test_a_failure_while_writing_a_slide_leaves_nothing_behind(host, pctx, state
     assert_untouched(pctx, deck_bytes, slides, csv)
 
 
-def test_a_slide_file_that_is_created_and_then_fails_is_removed(host, pctx, state, monkeypatch):
-    """The new file is tracked before its content is written: a failure that leaves a partial file is cleaned."""
-    deck, deck_bytes, slides, csv = state
-
-    real = host_module.atomic_write
-
-    def partial(path, data, **kw):
-        if not path.name.endswith("-current.tex"):
-            return real(path, data, **kw)           # the restore of slide_ids.csv
-        path.write_bytes(data.encode()[:7])
-        raise OSError("injected partial write")
-
-    monkeypatch.setattr(host_module, "atomic_write", partial)
-    with pytest.raises(OSError, match="injected"):
-        host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a")], "en")
-    assert_untouched(pctx, deck_bytes, slides, csv)
-
-
 def test_a_failure_during_the_deck_commit_after_a_partial_write_keeps_the_deck(host, pctx, state, monkeypatch):
     deck, deck_bytes, slides, csv = state
-    from slidemage import fileio
     real_fdopen = os.fdopen
 
     class Partial:
@@ -391,14 +407,14 @@ def test_a_failure_during_the_deck_commit_after_a_partial_write_keeps_the_deck(h
         return Partial(handle) if "wb" in mode and fdopen.deck_phase[0] else handle
 
     fdopen.deck_phase = [False]
-    real_slide_calls = host_module.deck_editor.insert_slide_calls
+    publish = fileio.atomic_write
 
-    def calls(*args, **kw):
-        fdopen.deck_phase[0] = True              # the slides are written; now the deck
-        return real_slide_calls(*args, **kw)
+    def publish_with_fault(path, data, **kwargs):
+        fdopen.deck_phase[0] = path == deck.path
+        return publish(path, data, **kwargs)
 
     monkeypatch.setattr(fileio.os, "fdopen", fdopen)
-    monkeypatch.setattr(host_module.deck_editor, "insert_slide_calls", calls)
+    monkeypatch.setattr(fileio, "atomic_write", publish_with_fault)
     with pytest.raises(OSError, match="injected"):
         host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a"), ("B", "b")], "en")
     assert_untouched(pctx, deck_bytes, slides, csv)
@@ -406,7 +422,6 @@ def test_a_failure_during_the_deck_commit_after_a_partial_write_keeps_the_deck(h
 
 def test_a_failed_rename_of_the_deck_keeps_the_deck(host, pctx, state, monkeypatch):
     deck, deck_bytes, slides, csv = state
-    from slidemage import fileio
     real = os.replace
 
     def replace(src, dst, *a):
@@ -423,13 +438,15 @@ def test_a_failed_rename_of_the_deck_keeps_the_deck(host, pctx, state, monkeypat
 def test_a_deck_changed_at_the_commit_is_not_overwritten(host, pctx, state, monkeypatch):
     """The expected-text check is made at the moment of the replacement, not only before the slides are written."""
     deck, deck_bytes, slides, csv = state
-    real = host_module.deck_editor.apply
+    publish = fileio.write_text_exact
     other = deck_bytes + b"%% edited elsewhere\r\n"
 
-    def apply(path, expected, mutate):
-        return real(path, expected, lambda t: (path.write_bytes(other), mutate(t))[1])
+    def publish_with_outside_edit(path, text, **kwargs):
+        if path == deck.path:
+            path.write_bytes(other)
+        return publish(path, text, **kwargs)
 
-    monkeypatch.setattr(host_module.deck_editor, "apply", apply)
+    monkeypatch.setattr(fileio, "write_text_exact", publish_with_outside_edit)
     with pytest.raises(plugin_api.StaleFileError):
         host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a")], "en")
     assert_untouched(pctx, other, slides, csv)

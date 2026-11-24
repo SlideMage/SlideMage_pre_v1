@@ -1,7 +1,0 @@
-kind: fixed
-reason: docs/Code_Review_2026-11-24-v1.0.md D1: PreviewPane mixed its widgets with its own caching and lookup logic
-
-The Preview pane's remembered state moved out of `ui/workspace/preview_view.py` into `ui/workspace/preview_model.py`, plain Python classes without widgets or timers: `DisplayCache` (decoded pages held for a return visit), `ReadAhead` (the deck's stored pages read ahead, decoded and compressed, with their bounds PREFETCHED and PRELOAD_BYTES), `StepState` (step page lists, the step picked per slide, scans, failed, recheck and stored sets), `Lookups` (the render store lookups out per slot, the chooser's answer) and `AdhocBuffer` (the temporary page of a buffer render), held together by `PreviewModel` with `invalidate_selection`, `invalidate_slide` and `close`. The pane keeps its widgets, timers, executors and Qt signals; work that ran on the display or prefetch executor or the step queue still does, and results still come back by signal. No behaviour changed. Tests: tests/test_preview_model.py (the model without a window), tests/test_preview_state.py (the transitions that once caused flicker, "Counting…" and stale steps); the display-cache test now has the application fixture it needs when it runs first.
-
-NEW: Internal tidy-up of the Preview; nothing looks or works differently.
-- The Preview's page caching code was reorganised so later fixes to it are safer.

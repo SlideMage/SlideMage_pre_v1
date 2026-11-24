@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Safe file writes and tolerant JSON reads with no SlideMage dependencies: every store and record SlideMage
+"""Safe file writes and tolerant JSON reads: every store and record SlideMage
 keeps is written complete beside its target and renamed into place, so a crash or a second process never
 sees half a file."""
 
@@ -45,9 +45,11 @@ _write_stamp = 0
 
 
 def writer_stamp() -> int:
-    """The generation of the last guarded publication, including writes later rolled back."""
-    with _write_lock:
-        return _write_stamp
+    """The generation of the last guarded publication, including writes later rolled back. Read without the write
+    lock: a write holds it while it touches the disk (seconds on a network or Dropbox drive), and a caller on the GUI
+    thread must not wait for that. A plain int read is atomic; write_texts(expected_stamp=...) compares again under
+    the lock, so a stamp read just before a publication is refused there, not trusted."""
+    return _write_stamp
 
 
 class PartialWriteError(OSError):
@@ -179,12 +181,23 @@ def write_text_exact(path: Path, text: str, *, expected_text: str | None = None)
     atomic_write(path, text, expected_text=expected_text, mode=mode)
 
 
-def write_texts(edits: Edits, *, expected_stamp: int | None = None) -> None:
-    """Check every snapshot, then publish in order. None requires a new file."""
+def write_texts(edits: Edits, *, expected_stamp: int | None = None,
+                unused_slide_ids: tuple[Path, set[str]] | None = None) -> None:
+    """Check every snapshot, then publish in order. None requires a new file.
+
+    If given, the case-folded unused slide IDs must also be absent from the slide filenames.
+    """
     global _write_stamp
     with _write_lock:
         if expected_stamp is not None and expected_stamp != _write_stamp:
             raise StaleFileError("Files changed since the project was checked.")
+        if unused_slide_ids is not None:
+            from .slide_ids import ids_on_disk
+
+            directory, ids = unused_slide_ids
+            collisions = ids & {i.casefold() for i in ids_on_disk(directory)}
+            if collisions:
+                raise StaleFileError(f"Slide ID already in use: {', '.join(sorted(collisions))} -- reload and retry.")
         for path, (before, _) in edits.items():
             if before is None:
                 if os.path.lexists(path):

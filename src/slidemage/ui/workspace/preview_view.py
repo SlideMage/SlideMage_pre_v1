@@ -38,12 +38,11 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt, Signal, QTimer
 from PySide6.QtGui import QColor, QImage, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QVBoxLayout, QWidget
 
-from ... import (deck_context, deck_editor, deck_language, languages, latex_lint, render_lookup, reveal_steps, slide_preview, slide_snapshot, slide_source,
+from ... import (deck_context, deck_editor, deck_language, languages, latex_lint, render_key, render_lookup, reveal_steps, slide_preview, slide_snapshot, slide_source,
                  slide_versioning, timing)
 from ...ai.workspace import WorkspaceContext
 from ...ai.tools.slidemage import slide_target
 from ...deck_outline import SlideRow
-from ...fileio import text_sha256
 from ...preview_target import PreviewTarget
 from ...preview_requests import PreviewRequest, RenderOptions, RenderRequest, RenderService, SourceRevision
 from ...preview_metrics import PreviewMetrics
@@ -61,7 +60,7 @@ from ..kit.widgets import Button, Chip, ElidedLabel, PopoverMenu, SplitButton, S
 from . import render_check
 from .menus import VIEW_LABELS
 from .preview_model import (DISPLAY_BYTES, DISPLAY_ENTRIES, DISPLAY_WIDTH, PREFETCHED, PRELOAD_BYTES, PRELOAD_PAUSE,  # noqa: F401
-                            PRELOAD_RETRY, STEP_CACHE, DisplayCache, PreviewModel, preload_page)
+                            PRELOAD_RETRY, STEP_CACHE, DisplayCache, PreviewModel, display_pixmap)
 from .reveal_bar import RevealBar, RowSpec
 from .state import VIEWS, WorkspaceState
 
@@ -77,7 +76,6 @@ PANE_SIDE_MARGIN = SPACE.xl    # the Preview's margin left and right (chips, pag
 PAGE_SIDE_INSET = 8      # the page inside its area, left and right: the shadow's room
 PROBE_MS = 1500          # idle time before the step bar counts a slide's steps in the background
 SETTLE_MS = 150          # the selection must rest this long before the step bar starts counting the slide's steps
-CHECKING = "Checking current source and settings…"
 NEIGHBOURS = 4           # slides around the one on show whose steps are counted while the pane is idle
 SCROLLING_MS = 300       # slide changes closer than this are scrolling: no checks until the selection rests
 LOADING = "Loading…"
@@ -173,12 +171,49 @@ def render_context(window, path: Path) -> Optional[tuple[PreviewTarget, str, str
     return None if target is None else (target, state.view, language)
 
 
+@dataclass(frozen=True)
+class _PageResult:
+    ticket: int
+    request: PreviewRequest
+    status: str
+    record: dict | None = None
+    pages: tuple[bytes, ...] = ()
+    decoded: tuple[int, str, QImage | QPixmap | None] | None = None
+
+    @property
+    def key(self) -> tuple:
+        return (self.request.target.key, self.request.view, self.request.language)
+
+    @property
+    def count(self) -> int:
+        return len(self.pages) or int(self.decoded is not None)
+
+
+def _read_pages(renderer, ticket, spec, choice, cached=(), *, prefetch=False, decode=True):
+    status, record = render_lookup.select(dict(resolver=renderer.resolver, unit=spec.unit, spec=spec),
+                                          strict=not prefetch)
+    if record is None:
+        return _PageResult(ticket, spec, status)
+    if prefetch:
+        data = renderer.store.page(record, record['pages'])
+        pages = (data,) if data is not None else ()
+    else:
+        pages = tuple(renderer.store.pages(record) or ())
+    if not pages:
+        return _PageResult(ticket, spec, status, record)
+    i = min(max(len(pages) if choice is None else choice, 1), len(pages)) - 1
+    digest = hashlib.sha256(pages[i]).hexdigest()
+    image = QImage.fromData(pages[i]) if decode and digest not in cached else None
+    return _PageResult(ticket, spec, status, record, pages, (i, digest, image))
+
+
 @dataclass
 class _Job:
     """A finished render, handed from the worker thread to the GUI thread."""
     pdf: Optional[Path] = None
     png: Optional[bytes] = None
     image: Optional[QImage] = None
+    record: dict | None = None
     error: Optional[str] = None
     target_key: tuple = ()
     view: str = ""
@@ -192,6 +227,7 @@ class _Job:
     requested: float = 0
     metrics: Optional[dict] = None
     request: Optional[RenderRequest] = None
+    spec: PreviewRequest | None = None
     revision_text: Optional[str] = None
     remote: bool = False
     steps_ok: bool = True           # a whole-slide render: count its reveal steps
@@ -246,7 +282,6 @@ class PageView(QWidget):
         self.pixmap: Optional[QPixmap] = None
         self._scaled: Optional[tuple[QSize, QPixmap]] = None    # the pixmap at the page's size: not rescaled per paint
         self.message = ""
-        self.dimmed = False     # the page of the slide shown before, kept faint while the new one loads
         self.badge = ""         # a short note drawn on the page's top-right corner
         self.review = ("", "")  # the watermark's text and note for a slide its deck marks as under review
         self.setMinimumSize(PAGE_MIN_WIDTH, 180)
@@ -254,7 +289,11 @@ class PageView(QWidget):
         self.render_button.hide()
 
     def show_image(self, pixmap: QPixmap, badge: str = "") -> None:
-        self.pixmap, self.message, self._scaled, self.dimmed, self.badge = pixmap, "", None, False, badge
+        if self.pixmap is pixmap and self.badge == badge:
+            return
+        if self.pixmap is not pixmap:
+            self._scaled = None
+        self.pixmap, self.message, self.badge = pixmap, "", badge
         self.render_button.hide()
         self.update()
 
@@ -264,15 +303,8 @@ class PageView(QWidget):
             self.review = (text, note)
             self.update()
 
-    def keep_dimmed(self) -> None:
-        """Keep the page on show, faint: it is the slide shown before, while the new one's check is out."""
-        if self.pixmap is not None and not self.dimmed:
-            self.dimmed = True
-            self.render_button.hide()
-            self.update()
-
     def show_message(self, message: str, can_render: bool) -> None:
-        self.pixmap, self.message, self._scaled, self.dimmed = None, message, None, False
+        self.pixmap, self.message, self._scaled, self.badge = None, message, None, ""
         self.render_button.setVisible(can_render)
         self._place_button()
         self.update()
@@ -328,10 +360,7 @@ class PageView(QWidget):
         painter.drawRoundedRect(page, RADIUS_SM, RADIUS_SM)
         if self.pixmap is not None:
             scaled = self._scaled_pixmap(page)
-            if self.dimmed:
-                painter.setOpacity(0.35)
             painter.drawPixmap(page, scaled, QRectF(scaled.rect()))
-            painter.setOpacity(1.0)
             if self.review[0]:
                 paint_review_mark(painter, page, *self.review)
             if self.badge:
@@ -362,9 +391,9 @@ class PreviewPane(Surface):
     _finished = Signal(object)    # a _Job, from the worker thread
     _batch_progressed = Signal(object)
     _batch_finished = Signal(object, str)
-    _steps_ready = Signal(object, object, str)   # (key, page images, error), from the step queue's thread
-    _looked_up = Signal(object, object, object, object)   # (slot, identity, arrive, found), from the display worker
-    _prefetch_done = Signal(object, object, object)        # (context, ident, (bytes, digest, QImage) or None), read ahead
+    _steps_ready = Signal(object, object, str)   # (key, result, error), from the step queue's thread
+    _looked_up = Signal(object, object, object, object, object)   # slot, identity, future, receiver, result
+    _prefetch_done = Signal(object, object, object)        # (context, identity, result), read ahead
 
     def __init__(self, app, state: WorkspaceState,
                  buffer: Callable[[], Optional[str]]) -> None:
@@ -392,10 +421,7 @@ class PreviewPane(Surface):
         # for the slot replaces it, and a selection change drops them all.
         self._display_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='preview-display')
         self._looked_up.connect(self._on_looked_up)
-        # The stored pages of the deck's view, read ahead on a worker of their own (not behind the selection's lookups),
-        # outward from the slide on show: the nearest PREFETCHED decoded (ident -> (QPixmap, digest)), the others as
-        # compressed images (ident -> (bytes, digest), at most PRELOAD_BYTES). Keyed with the file's mtime, so they outlive a change of
-        # slide, unlike the lookups, and the slide scrolled or clicked to shows at once. One deck, view and language.
+        # Read ahead on a separate worker. A selected lookup can reuse these decoded pixels by digest.
         self.deck_targets: Callable[[], list] = lambda: []
         self._prefetch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='preview-prefetch')
         self.model = PreviewModel()           # what the pane remembers (preview_model): pages held, read ahead, ...
@@ -404,6 +430,7 @@ class PreviewPane(Surface):
         self._defer_checks = False            # scrolling: show what is held, check once the selection rests
         self._remote = {}
         self._shown_mtime = 0
+        self._shown_language = None
         self._debounce = QTimer(self)
         self._debounce.setSingleShot(True)
         # Autosave already waits for typing to settle. Coalesce save notifications in this event-loop turn
@@ -549,13 +576,14 @@ class PreviewPane(Surface):
                    language: Optional[str] = None) -> None:
         """Show `target` (None: just `message`). `row` is its row in the open deck, if it has one; `language` the
         one to typeset it in when that is not the top bar's."""
-        changed = target is None or self._target is None or target.key != self._target.key
+        previous = self._target
+        changed = (target is None or previous is None or target.key != previous.key
+                   or target.source_path != previous.source_path
+                   or getattr(target.deck, 'path', None) != getattr(previous.deck, 'path', None))
         mtime = _mtime(target.source_path) if target else 0
-        if changed or mtime != self._shown_mtime:
+        if changed or mtime != self._shown_mtime or language != self._shown_language:
             self._invalidate()
-            self._record = None
         if changed:
-            self._error = ""
             self.model.invalidate_slide()
             self._steps.drop_background()
             now = time.monotonic()
@@ -577,6 +605,7 @@ class PreviewPane(Surface):
                 f"which {count} {'deck uses' if count == 1 else 'decks use'}: {', '.join(decks)}.")
         self._language = language
         self._shown_mtime = mtime
+        self._shown_language = language
         self._refresh()
 
     def set_version_state(self, state) -> None:
@@ -603,8 +632,6 @@ class PreviewPane(Surface):
 
     def _on_context_changed(self, _value: str) -> None:
         self._invalidate()
-        self._record = None
-        self._error = ""      # a failure belongs to the view and language it happened in
         self._refresh()
 
     def buffer_changed(self, path: Path) -> None:
@@ -624,69 +651,62 @@ class PreviewPane(Surface):
             self.model.steps.recheck_saved()
             self._refresh()
 
-    def _image(self, target: PreviewTarget) -> Optional[tuple[QPixmap, bool, str]]:
-        """Show the chooser's page; held pixels authorize nothing while the strict check runs."""
-        view, language = self.state.view, self.language
-        key = (target.key, view, language)
-        self._record = None
+    @staticmethod
+    def _capture(target: PreviewTarget, text: str | None = None) -> SourceRevision | None:
         try:
-            buffer = self._buffer()
-            text = buffer if buffer is not None else target.source_path.read_text(encoding='utf-8')
-            mtime, text_hash = _mtime(target.source_path), text_sha256(text)
-            spec = PreviewRequest(target, SourceRevision.capture(target.source_path, text), view, language)
+            return SourceRevision.capture(target.source_path, text)
         except (OSError, ValueError):
             return None
+
+    def _selection_revision(self, target: PreviewTarget, saved: SourceRevision | None) -> SourceRevision | None:
+        buffer = self._buffer()
+        if buffer is None or (saved is not None and buffer == saved.text):
+            return saved
+        return self._capture(target, buffer)
+
+    def _matches(self, result: _PageResult, revision: SourceRevision | None) -> bool:
+        target = self._target
+        return (target is not None and not target.hidden and result.ticket == self._generation
+                and result.key == (target.key, self.state.view, self.language) and revision is not None
+                and result.request.revision.path == revision.path
+                and result.request.revision.content_hash == revision.content_hash
+                and result.request.revision.mtime_ns == revision.mtime_ns)
+
+    def _decode_hints(self, spec: PreviewRequest) -> set[str]:
+        key = (spec.target.key, spec.view, spec.language)
+        held = self.model.pixmaps.get(key)
+        recent = self.model.steps.pixmap
+        ahead = self.model.ahead
+        ident = (*key, spec.revision.mtime_ns)
+        prefetched = ahead.prefetched.get(ident) if ahead.context == (self._deck_name(), *key[1:]) else None
+        return {digest for digest in (held.image_hash if held else None, recent[0] if recent else None,
+                                      prefetched[1] if prefetched else None) if digest is not None}
+
+    def _local_page(self, target: PreviewTarget, revision: SourceRevision | None) -> _PageResult | None:
         adhoc = self.model.adhoc
-        adhoc_here = adhoc.holds(key)
-        if adhoc_here and adhoc.spec is not None and not adhoc.spec.complete:
-            same = text == adhoc.text
-            return adhoc.value[1], same, adhoc.value[2] if same else 'Older than the editor buffer'
-        request = self._last_request
-        if (request is not None and not request.done.is_set() and request.spec.revision.content_hash == text_hash
-                and (request.spec.target.key, request.spec.view, request.spec.language) == key):
-            if adhoc_here:
-                return adhoc.value[1], True, adhoc.value[2]
-            held = self.model.pixmaps.get(key)
-            if held is not None and (held.mtime, held.content_hash) == (mtime, text_hash):
-                return held.pixmap, True, ''
-        ident = (*key, mtime, text_hash)
-        keep = (mtime, text_hash) if not self._is_draft(target) else None
-        if not self._defer_checks and self.model.lookups.asked != (self._generation, ident):
-            self.model.lookups.asked = (self._generation, ident)
+        if (revision is not None and adhoc.holds((target.key, self.state.view, self.language))
+                and adhoc.value.ticket == self._generation and adhoc.text == revision.text):
+            return adhoc.value
+        return None
+
+    def _selected_lookup(self, target: PreviewTarget, revision: SourceRevision | None) -> _PageResult | None:
+        if revision is None:
+            return None
+        spec = PreviewRequest(target, revision, self.state.view, self.language)
+        ticket = self._generation
+        ident = (target.key, spec.view, spec.language, revision.mtime_ns, revision.content_hash)
+        recording = (self._last_request is not None and not self._last_request.done.is_set()
+                     and self._local_page(target, revision) is not None)
+        if not self._defer_checks and not recording and self.model.lookups.asked != (ticket, ident):
+            self.model.lookups.asked = (ticket, ident)
             renderer = self._renders.renderer(target.context)
             choice = self.model.steps.choice.get(target.source_path)
-
-            def select():
-                state, record = render_lookup.select(dict(resolver=renderer.resolver, unit=spec.unit, spec=spec),
-                                                     strict=True)
-                pages = renderer.store.pages(record) if record is not None else None
-                data = pages[-1] if pages else None
-                image = QImage.fromData(data) if data is not None else QImage()
-                n = len(pages or ())
-                step = min(max(choice if choice is not None else n, 1), n)
-                step_image = QImage.fromData(pages[step - 1]) if pages and step != n else image
-                return state, record, hashlib.sha256(data).hexdigest() if data else None, image, (pages, step, step_image)
-
-            self._look_up('page', ident, select, lambda found: self._page_found(ident, keep, found))
-        if self.model.lookups.stored is not None and self.model.lookups.stored[0] == ident:
-            _, pixmap, _, state, record = self.model.lookups.stored
-            if (state != 'current' and adhoc_here and adhoc.text == text
-                    and (pixmap is None or (adhoc.spec is not None and adhoc.spec.target.needs_context))):
-                return adhoc.value[1], False, 'Temporary preview; render to verify current source and settings.'
-            if pixmap is not None:
-                self._record = record
-                note = {'current': '', 'previous': 'Previous render; render to verify current source and settings.',
-                        'reference': 'Instructor reference; not verified for this deck, view or reveal steps.'}[state]
-                return pixmap, state == 'current', note
-            # Nothing stored shows this text (typing): keep the last page of this slide, marked as older
-            held = self.model.pixmaps.get(key)
-            older = adhoc.value[1] if adhoc_here else held.pixmap if held is not None else None
-            return (older, False, SOURCE_CHANGED) if older is not None else None
-        held = self.model.pixmaps.get(key)
-        if held is not None and (held.mtime, held.content_hash) == (mtime, text_hash):
-            return held.pixmap, False, CHECKING
-        preloaded = self.model.ahead.page(ident[:4], (self._deck_name(), ident[1], ident[2]))
-        return (preloaded[0], False, CHECKING) if preloaded is not None else None
+            hints = self._decode_hints(spec)
+            missing = _PageResult(ticket, spec, 'missing')
+            self._look_up('page', ident, lambda: _read_pages(renderer, ticket, spec, choice, hints),
+                          lambda result: self._page_found(result if result is not None else missing))
+        result = self.model.lookups.stored
+        return result if result is not None and self._matches(result, revision) else None
 
     def _check_when_recorded(self, request) -> None:
         """Check the delivered pixels as soon as publication finishes."""
@@ -704,13 +724,12 @@ class PreviewPane(Surface):
         if getattr(request, 'done', None) is not None:
             QTimer.singleShot(50, poll)
 
-    def _remember(self, key: tuple, pixmap: QPixmap, png: Optional[bytes], mtime: int, text: Optional[str]) -> None:
-        """Hold saved pixels for checking, and the selected render as temporary until the store can answer."""
-        if self._target is not None and key == (self._target.key, self.state.view, self.language):
-            self.model.adhoc.hold_saved(key, pixmap, text)
-        self.model.pixmaps.put(key, pixmap, mtime, text_sha256(text)
-                          if text is not None else None,
-                          hashlib.sha256(png).hexdigest() if png is not None else str(pixmap.cacheKey()))
+    def _remember(self, result: _PageResult, text: str, note: str = "", *, full: bool = False) -> None:
+        self.model.adhoc.hold(result, text, note, full=full)
+        if not note and not full and result.request.complete and result.decoded is not None:
+            _, digest, pixmap = result.decoded
+            revision = result.request.revision
+            self.model.pixmaps.put(result.key, pixmap, revision.mtime_ns, revision.content_hash, digest)
 
     def _deck_name(self) -> str:
         deck = self.state.deck
@@ -735,52 +754,30 @@ class PreviewPane(Surface):
             except Exception:  # noqa: BLE001 -- the store is a help: a failed lookup finds nothing
                 found = None
             try:
-                pane._looked_up.emit(slot, identity, arrive, found)
+                pane._looked_up.emit(slot, identity, done, arrive, found)
             except RuntimeError:     # the pane is gone
                 pass
 
         future.add_done_callback(finished)
 
-    def _on_looked_up(self, slot, identity: tuple, arrive: Callable, found) -> None:
-        if self._closed or not self.model.lookups.arrive(slot, identity):
-            return                      # replaced or dropped since
+    def _on_looked_up(self, slot, identity: tuple, future, arrive: Callable, found) -> None:
+        if self._closed or self.model.lookups.slots.get(slot) != (identity, future):
+            return
+        self.model.lookups.arrive(slot, identity)
         if identity[0] == self._generation:
             arrive(found)
 
-    def _page_found(self, ident: tuple, keep: Optional[tuple], found) -> None:
+    def _page_found(self, result: _PageResult) -> None:
         target = self._target
-        if target is None or (target.key, self.state.view, self.language, _mtime(target.source_path)) != ident[:4]:
-            return
-        buffer = self._buffer()
-        try:
-            text = buffer if buffer is not None else target.source_path.read_text(encoding='utf-8')
-        except OSError:
-            return
-        if text_sha256(text) != ident[4]:
+        if target is None or not self._matches(result, self._selection_revision(target, self._capture(target))):
             self._refresh()
             return
-        state, record, digest, image, steps = found if found is not None else ('missing', None, None, QImage(), None)
-        pixmap = None
-        if not image.isNull():
-            held = self.model.pixmaps.get(ident[:3])
-            if held is not None and held.image_hash == digest:
-                pixmap = held.pixmap
-                if keep is not None:
-                    held.mtime, held.content_hash = keep
-            else:
-                pixmap = QPixmap.fromImage(image)
-                if keep is not None:
-                    pixmap = self.model.pixmaps.put(ident[:3], pixmap, *keep, digest)
-        self.model.lookups.stored = (ident, pixmap, digest, state, record)
-        if state == 'current' and pixmap is not None and target.needs_context:
-            self._context_modes[ident[:3]] = deck_context.DECK
-            if self.model.adhoc.holds(ident[:3]):
-                self.model.adhoc.forget(full=True)
-        if (steps is not None and steps[0]
-                and (state == 'current' or self.model.adhoc.spec is None or not self.model.adhoc.spec.target.needs_context)):
-            self._steps_found(self._current_steps(target)[0], steps)
-        else:
-            self._refresh()
+        self.model.lookups.stored = result
+        if result.status == 'current' and result.pages and target.needs_context and self._last_request is None:
+            self._context_modes[result.key] = deck_context.DECK
+            if self.model.adhoc.holds(result.key):
+                self.model.adhoc.forget()
+        self._refresh()
 
     def _preload_order(self) -> list:
         """The slides whose stored pages are read ahead, nearest first: one after, one before, two after, ... through
@@ -801,22 +798,34 @@ class PreviewPane(Surface):
         return order
 
     def _prefetch_neighbours(self) -> None:
-        """Read the stored pages of the deck's view ahead, outward from the slide on show: the nearest PREFETCHED are
-        decoded, the others kept compressed (up to PRELOAD_BYTES), so the slide scrolled or clicked to shows at once. Only
-        what the background renders stored: nothing is compiled. Called once the selection rests; reads queued for
-        the order of before are dropped and queued again in the new one."""
+        """Warm the decode cache outward from the selected slide without delaying its lookup."""
         background = getattr(self.app, "background", None)
         if background is None or self._closed:
             return
         view, language, deck = self.state.view, self.language, self._deck_name()
+        ticket = self._generation
         context = (deck, view, language)
         ahead = self.model.ahead
         ahead.switch_context(context)
         ahead.cancel_queued()
         order = [(other, (other.key, view, language, _mtime(other.source_path))) for other in self._preload_order()]
         owner = weakref.ref(self)
+
+        def read(other, held, decode):
+            if held is None:
+                time.sleep(PRELOAD_PAUSE)
+            revision = PreviewPane._capture(other)
+            renderer = background.renderer
+            if revision is None or renderer is None:
+                return None
+            spec = PreviewRequest(other, revision, view, language)
+            if held is not None:
+                return _PageResult(ticket, spec, 'decoded', pages=(held,),
+                                   decoded=(0, hashlib.sha256(held).hexdigest(), QImage.fromData(held)))
+            return _read_pages(renderer, ticket, spec, None, prefetch=True, decode=decode)
+
         for other, ident, decode, held in ahead.plan(order, time.monotonic()):
-            future = self._prefetch_executor.submit(preload_page, background, other, view, language, held, decode)
+            future = self._prefetch_executor.submit(read, other, held, decode)
             ahead.prefetching[ident] = future
 
             def finished(done, ident=ident):
@@ -834,15 +843,14 @@ class PreviewPane(Surface):
 
             future.add_done_callback(finished)
 
-    def _on_prefetched(self, context, ident, found) -> None:
-        self.model.ahead.prefetching.pop(ident, None)
-        if self._closed:
+    def _on_prefetched(self, context, ident, result: _PageResult | None) -> None:
+        if self._closed or context != self.model.ahead.context:
             return
-        if not self.model.ahead.arrived(context, ident, found):
-            return
-        target = self._target                  # scrolled there while it was read: show it now
-        if target is not None and (target.key, self.state.view, self.language, _mtime(target.source_path)) == ident:
-            self._refresh()
+        found = None
+        if result is not None and result.decoded is not None:
+            i, digest, image = result.decoded
+            found = result.pages[i], digest, image
+        self.model.ahead.arrived(context, ident, found)
 
     def _checking(self) -> bool:
         """Whether a check of the slide on show is still out (or waits for the selection to rest)."""
@@ -899,59 +907,31 @@ class PreviewPane(Surface):
                                            else "Render the saved file in the selected view")
         self._render.set_text(f"Render this slide · {short_view(view)} · {language}")
 
-        status, tone, icon, can_render = "", "muted", "", False
-        has_image = False
-        if target is None:
-            self._page.show_message(self._message or "Select a slide in the list.", False)
-        elif target.hidden or (row is not None and row.hidden):
-            self._page.show_message(f"This slide is not typeset in the {VIEW_LABELS[view]} view.", False)
-        else:
-            found = self._image(target)
-            has_image = found is not None
-            if found is None and not busy_here and self._checking():
-                # Its check is out: the last page stays with "Loading…" until the answer, not a flash of "No preview"
-                # for every slide scrolled past (v8.53.0).
-                if self._page.pixmap is None:
-                    self._page.show_message(LOADING, False)
-                else:
-                    self._page.keep_dimmed()
-                status, tone, icon = LOADING, "info", "autorenew"
-            elif found is None:
-                self._page.show_message(
-                    f"No preview for the {VIEW_LABELS[view]} view yet." if not busy_here else "Rendering…",
-                    not busy_here)
-                if not busy_here:
-                    self._render_context_slide(target)
-            else:
-                if self._awaiting_step(target) and self._page.pixmap is not None:
-                    # The slide opens at a step picked before (the first, scrolled in from the one before): the stored page
-                    # is its final state, so it is not shown for the instant until the step's own page is read.
-                    self._page.keep_dimmed()
-                else:
-                    self._page.show_image(found[0], SOURCE_CHANGED if found[2] == SOURCE_CHANGED else "")
-                if found[2]:
-                    status, tone, icon, can_render = found[2], "info" if found[1] else "warning", "edit_note", not found[1]
-                elif not found[1]:
-                    status, tone, icon, can_render = "Older than the slide's source", "warning", "history", True
+        saved = self._capture(target) if target is not None and not hidden else None
+        revision = self._selection_revision(target, saved) if target is not None and not hidden else None
+        whole = self._selected_lookup(target, revision) if revision is not None else None
+        local = self._local_page(target, revision) if revision is not None else None
+        step_state = self._current_steps(target, saved, local) if saved is not None else None
+        steps = self._update_reveal(target, row, step_state, whole)
+        status, tone, can_render = self._show_selected_page(target, hidden, busy_here, whole, local, steps,
+                                                                 step_state, revision)
         if busy_here:
-            status = "Rendering…" if job is self._active else "Waiting to render…"
-            tone, icon, can_render = "info", "autorenew", False
+            progress = "Rendering…" if job is self._active else "Waiting to render…"
+            status = f"{status} · {progress}" if self._page.pixmap is not None else progress
+            tone, can_render = "info", False
         elif self._error:
-            status, tone, icon, can_render = "Render failed", "error", "error_outline", target is not None
-        # An unsaved draft is not in a page rendered from the file; offer to render the buffer.
-        shown = target is not None and not hidden
-        draft = shown and not busy_here and self._is_draft(target)
-        current = shown and self.model.adhoc.value is not None and self.model.adhoc.value[0] == (
-            target.key, view, language) and self._buffer() is not None \
-            and self._buffer() == self.model.adhoc.text
-        self._status_draft = bool(draft and not current)
+            status = f"{status} · Render failed" if self._page.pixmap is not None else "Render failed"
+            tone, can_render = "error", target is not None
+        self._status_draft = bool(revision is not None and saved is not None and not busy_here
+                                  and revision.text != saved.text and local is None)
         if self._status_draft:
             if not status:
-                status, tone, icon = "Unsaved edits are not in this preview", "warning", "edit_note"
+                status, tone = "Unsaved edits are not in this preview", "warning"
             can_render = True
         if self._batch_status:
             if self._batch_cancel is not None:
-                status, tone, can_render = self._batch_status, "info", False
+                status = f"{status} · {self._batch_status}" if self._page.pixmap is not None else self._batch_status
+                tone, can_render = "info", False
             elif status:
                 status = f"{status} · {self._batch_status}"
             else:
@@ -962,14 +942,129 @@ class PreviewPane(Surface):
         self._status_button.setText("Render draft · Ctrl+Enter" if self._status_draft else "Render now")
         self._status_chip.setVisible(bool(status))
         self._status_chip.set_text(status)
+        self._status_chip.setToolTip(status)
         self._status_chip.set_tone(tone)
         self._status_button.setVisible(can_render)
         self._error_label.setText(self._error)
         self._error_label.setVisible(bool(self._error))
-        # Cache lookup above may have changed the PDF for this exact view.
         self._rebuild_menu()
-        # The image found above: asking again would redo (and replace) the selection the background check made.
-        self._update_reveal(target, row, shown, shown and has_image)
+
+    def _page_pixmap(self, result: _PageResult, index: int) -> QPixmap | None:
+        if result.decoded is not None and result.decoded[0] == index:
+            _, digest, image = result.decoded
+        else:
+            digest, image = hashlib.sha256(result.pages[index]).hexdigest(), None
+        recent = self.model.steps.pixmap
+        if recent is not None and recent[0] == digest:
+            return recent[1]
+        key, revision = result.key, result.request.revision
+        held = self.model.pixmaps.get(key)
+        if held is not None and held.image_hash == digest:
+            return held.pixmap
+        prepared = self.model.steps.image
+        if image is None and prepared is not None and prepared[0] == digest:
+            image = prepared[1]
+        if isinstance(image, QPixmap):
+            pixmap = image
+        elif image is not None:
+            pixmap = QPixmap.fromImage(image)
+        else:
+            ahead = self.model.ahead.page((*key, revision.mtime_ns), (self._deck_name(), *key[1:]), digest)
+            pixmap = ahead[0] if ahead is not None else QPixmap.fromImage(QImage.fromData(result.pages[index]))
+        if pixmap.isNull():
+            return None
+        pixmap = display_pixmap(pixmap)
+        if result.status == 'current' and index == result.count - 1 and result.request.complete:
+            pixmap = self.model.pixmaps.put(key, pixmap, revision.mtime_ns, revision.content_hash, digest)
+        self.model.steps.pixmap = (digest, pixmap)
+        return pixmap
+
+    @staticmethod
+    def _page_label(result: _PageResult, index: int) -> str:
+        spec, record = result.request, result.record
+        view, language = spec.view, spec.language
+        known_revision = record is None
+        if record is not None:
+            unit = record.get('unit', '').rsplit(':', 3)
+            view, language = unit[-2:] if len(unit) == 4 else ("", "")
+            root = spec.target.context.root.absolute()
+            source = spec.revision.path
+            known_revision = (len(unit) == 4 and unit[1] == spec.target.id_slug and source.is_relative_to(root)
+                              and [render_key.KIND_PROJECT, source.relative_to(root).as_posix(),
+                                   spec.revision.content_hash] in record.get('manifest', ()))
+        version = (slide_versioning.version_text(spec.revision.text) or spec.target.version) if known_revision else None
+        origin = f"{short_view(view)} · {language}" if view in VIEW_LABELS and language else "Unknown origin"
+        revision = (slide_versioning.version_label(version) if version else "Unversioned") if known_revision else "Unknown revision"
+        label = f"{origin} · {revision}"
+        if result.count > 1:
+            label += f" · Step {index + 1}/{result.count}"
+        prefix = {'previous': 'Previous render', 'reference': 'Instructor reference',
+                  'rendered': 'Temporary preview'}.get(result.status)
+        return f"{prefix} · {label}" if prefix else label
+
+    def _show_selected_page(self, target, hidden, busy, whole, local, steps, step_state, revision) -> tuple:
+        """Choose the page and describe the result that supplied its pixels."""
+        self._record = None
+        empty = "", "muted", False
+        if target is None:
+            self._page.show_message(self._message or "Select a slide in the list.", False)
+            return empty
+        if hidden:
+            self._page.show_message(f"This slide is not typeset in the {VIEW_LABELS[self.state.view]} view.", False)
+            return empty
+        choice = self.model.steps.choice.get(target.source_path)
+        result = whole if whole is not None and whole.count else None
+        if local is not None and (result is None or (local.request.target.needs_context and result.status != 'current')
+                                  or not local.request.complete):
+            result = local
+        if step_state is not None:
+            key, step_revision, _draft, scan = step_state
+            restricted = (target.macro in ("slidestep", "slidefinal") or scan.own_frame_spec is not None
+                          or scan.frame_breaks or (scan.final_flag and self.state.view != reveal_steps.INSTRUCTOR))
+            matching_steps = steps is not None and self._matches(steps, step_revision)
+            needs_steps = restricted or result is None or not result.pages
+            same_source = revision is not None and (revision.content_hash == step_revision.content_hash or
+                                                    (local is not None and local.request.revision == step_revision))
+            if same_source and matching_steps and (result is None or (steps.count > 1 and needs_steps
+                                                                     and (restricted or choice is not None))):
+                result = steps
+            elif (same_source and not matching_steps and choice is not None and needs_steps and scan.may_reveal
+                  and key not in self.model.steps.failed):
+                self._page.show_message(LOADING, False)
+                return LOADING, "info", False
+        if result is not None:
+            index = min(max(result.count if choice is None else choice, 1), result.count) - 1
+            pixmap = self._page_pixmap(result, index)
+            if pixmap is not None:
+                self._record = result.record
+                self._page.show_image(pixmap)
+                label = self._page_label(result, index)
+                if result is local and self.model.adhoc.note:
+                    label = f"{label} · {self.model.adhoc.note}"
+                current = result.status == 'current'
+                return label, "info" if current else "warning", not current
+        if self._checking():
+            self._page.show_message(LOADING, False)
+            return LOADING, "info", False
+        if whole is not None:
+            adhoc = self.model.adhoc
+            label = "Unknown origin"
+            if adhoc.holds(whole.key) and adhoc.text != revision.text:
+                old = adhoc.value
+                older = self._page_pixmap(old, old.count - 1)
+                label = self._page_label(old, old.count - 1)
+                self._record = old.record if older is not None else None
+            else:
+                held = self.model.pixmaps.get(whole.key)
+                older = held.pixmap if held is not None and held.content_hash != revision.content_hash else None
+            if older is not None:
+                self._page.show_image(older, SOURCE_CHANGED)
+                return f"{SOURCE_CHANGED} · {label}", "warning", True
+        self._page.show_message("Rendering…" if busy else f"No preview for the {VIEW_LABELS[self.state.view]} view yet.",
+                                not busy)
+        if not busy:
+            self._render_context_slide(target)
+        return empty
 
     # -- the reveal steps --------------------------------------------------------------------
 
@@ -977,96 +1072,84 @@ class PreviewPane(Surface):
         """The pane is rendering for the user: background step renders wait (read from the queue's thread)."""
         return self._active is not None or self._pending is not None
 
-    def _steps_done(self, key: tuple, pages: list[bytes], error: str) -> None:
+    def _steps_done(self, key: tuple, result: _PageResult, error: str) -> None:
         try:
-            self._steps_ready.emit(key, pages, error)
+            self._steps_ready.emit(key, result if not error else None, error)
         except RuntimeError:     # the pane is gone
             pass
 
-    def _steps_key(self, target: PreviewTarget, view: str, language: str, draft: bool,
-                   stamp) -> tuple:
-        """Pane state for an all-steps selection or a temporary buffer render; a saved one follows the file's mtime."""
-        identity = target.key[1:3] + target.key[5:]       # not the macro, the versions or the steps of the call
-        return ("draft" if draft else "saved", str(target.source_path), identity, view, language,
-                hash(stamp) if draft else (self._generation, _mtime(target.source_path)))
+    def _steps_key(self, spec: PreviewRequest, ticket: int, temporary: bool) -> tuple:
+        target, revision = spec.target, spec.revision
+        identity = target.key[1:3] + target.key[5:]       # the all-steps render drops the call's restriction
+        return ("draft" if temporary else "saved", str(revision.path), identity, spec.view, spec.language,
+                (ticket, revision.mtime_ns, revision.content_hash))
 
-    def _scan_of(self, path: Path, text: Optional[str], stamp) -> reveal_steps.SlideScan:
-        key = (str(path), stamp if text is not None else _mtime(path))
-
-        def make() -> reveal_steps.SlideScan:
-            source = text
-            if source is None:
-                try:
-                    source = slide_source.read_slide_source(path)[0]
-                except OSError:
-                    source = ""
-            return reveal_steps.scan_slide(source)
-
-        return self.model.steps.scan(key, make)
-
-    def _awaiting_step(self, target: PreviewTarget) -> bool:
-        """Whether the slide is to open at a step picked before, whose page is not read yet."""
-        if self.model.steps.choice.get(target.source_path) is None:
-            return False
-        key, _text, _draft, scan = self._current_steps(target)
-        return key not in self.model.steps.pages and scan.may_reveal and key not in self.model.steps.failed
-
-    def _current_steps(self, target: PreviewTarget):
-        """(key, text, draft, scan) of the page list that belongs to what the pane shows now."""
-        view, language = self.state.view, self.language
-        shown = (target.key, view, language)
-        if self.model.adhoc.value is not None and self.model.adhoc.value[0] == shown and self.model.adhoc.full and self.model.adhoc.text is not None:
-            text = self.model.adhoc.text
-            key = self._steps_key(target, view, language, True, text)
-            return key, text, bool(self.model.adhoc.value[2]), self._scan_of(target.source_path, text, hash(text))
-        mtime = _mtime(target.source_path)
-        return (self._steps_key(target, view, language, False, None), None, False,
-                self._scan_of(target.source_path, None, mtime))
+    def _current_steps(self, target: PreviewTarget, saved: SourceRevision | None = None,
+                       local: _PageResult | None = None):
+        """The key, captured revision, draft flag and scan for this slide's all-steps render."""
+        if saved is None:
+            saved = self._capture(target)
+        if saved is None:
+            return None
+        adhoc = self.model.adhoc
+        if local is None:
+            local = self._local_page(target, self._selection_revision(target, saved))
+        temporary = local is not None and adhoc.full
+        revision = local.request.revision if temporary else saved
+        spec = PreviewRequest(target, revision, self.state.view, self.language, RenderOptions(all_steps=True))
+        key = self._steps_key(spec, self._generation, temporary)
+        scan = self.model.steps.scan((revision.path, revision.content_hash),
+                                     lambda: reveal_steps.scan_slide(revision.text))
+        return key, revision, temporary and bool(adhoc.note), scan
 
     def _after_render(self, job: _Job) -> None:
-        """A render of the slide was accepted: its pages are the step list when it kept every step."""
-        target = self._target
-        if target is None or not job.steps_ok:
+        """Count the reveal steps of the accepted render."""
+        if not job.steps_ok or job.spec is None:
             return
-        draft = bool(job.note)
-        text = job.buffer_text if draft else job.revision_text
-        key = self._steps_key(target, job.view, job.language, draft or bool(target.needs_context), text)
-        if key in self.model.steps.pages or self._steps.pending(key):
-            return
-        self._request_steps(target, key, job.request.spec.revision.text if job.request is not None else text,
-                            draft, FOREGROUND)
+        current = self._current_steps(job.spec.target)
+        if current is not None:
+            key, revision, draft, scan = current
+            # The foreground PDF already has the steps of an unrestricted standalone render.
+            reuse = (job.spec.complete and job.spec.revision == revision and not job.spec.target.needs_context
+                     and (not scan.final_flag or job.view == reveal_steps.INSTRUCTOR))
+            self._request_steps(job.spec.target, key, revision, draft, FOREGROUND, job.request if reuse else None)
 
-    def _request_steps(self, target: PreviewTarget, key: tuple, text: Optional[str], draft: bool,
-                       priority: int) -> None:
+    def _request_steps(self, target: PreviewTarget, key: tuple, revision: SourceRevision, draft: bool,
+                       priority: int, rendered: RenderRequest | None = None) -> None:
         """Queue the all-steps render for this pane selection."""
-        if text is None:
-            try:
-                text = target.source_path.read_text(encoding='utf-8')
-            except OSError:
-                return
-        if key[0] == 'draft':
-            self._queue_steps(target, key, text, draft, priority)
-        elif key not in self.model.steps.pages:      # the store's pages first (off the GUI thread), a render if it has none
-            self._adopt_stored_steps(target, key, lambda: self._queue_steps(target, key, text, draft, priority))
+        if key in self.model.steps.pages:
+            return
+        spec = PreviewRequest(target, revision, key[3], key[4], RenderOptions(saved=not draft, all_steps=True))
 
-    def _queue_steps(self, target: PreviewTarget, key: tuple, text: str, draft: bool, priority: int) -> None:
-        view, language = key[3], key[4]
+        def render():
+            self._queue_steps(spec, key, priority, rendered)
+
+        if key[0] == 'draft':
+            render()
+        else:
+            self._adopt_stored_steps(spec, key, render)
+
+    def _queue_steps(self, spec: PreviewRequest, key: tuple, priority: int,
+                     rendered: RenderRequest | None = None) -> None:
         service, log = self._renders, self.app.log
-        renderer = service.renderer(target.context)
+        ticket = key[-1][0]
+        renderer = service.renderer(spec.target.context)
 
         def build(cancel):
-            request = service.request(target, text, view, language, log, saved=not draft, all_steps=True)
+            request = rendered or service.request(spec.target, spec.revision.text, spec.view, spec.language, log, spec=spec)
             pdf = request.wait(cancel)[0]
-            state, record = render_lookup.select(dict(resolver=renderer.resolver, unit=request.spec.unit,
-                                                     spec=request.spec), strict=True)
-            pages = renderer.store.pages(record) if state == 'current' else None
-            return pages if pages is not None else reveal_steps.read_pages(pdf)
+            found = _read_pages(renderer, ticket, spec, None)
+            if found.status == 'current':
+                return found
+            record = request.preview_result.record if request.preview_result is not None else None
+            return _PageResult(ticket, spec, 'previous' if record is not None else 'rendered', record,
+                               tuple(reveal_steps.read_pages(pdf)))
 
         self._steps.submit(key, priority, build)
 
-    def _adopt_stored_steps(self, target: PreviewTarget, key: tuple,
+    def _adopt_stored_steps(self, spec: PreviewRequest, key: tuple,
                             render: Optional[Callable[[], None]] = None) -> None:
-        """Read the chooser's step pages off-thread; `render` runs if none were found for this selection."""
+        """Read the chooser's step pages off-thread and queue a count if none were found."""
         background = getattr(self.app, "background", None)
         if key in self.model.steps.pages and key not in self.model.steps.recheck:
             return
@@ -1076,61 +1159,78 @@ class PreviewPane(Surface):
             return
         if render is not None:
             self.model.steps.count_after[key] = render
-        choice = self.model.steps.choice.get(target.source_path)
+        choice = self.model.steps.choice.get(spec.target.source_path)
+        ticket = key[-1][0]
+        hints = self._decode_hints(spec)
+        missing = _PageResult(ticket, spec, 'missing')
 
         def read():
             renderer = background.renderer
-            if renderer is None:
-                return None
-            spec = PreviewRequest(target, SourceRevision.capture(target.source_path), key[3], key[4],
-                                  RenderOptions(all_steps=True))
-            _state, record = render_lookup.select(dict(resolver=renderer.resolver, unit=spec.unit, spec=spec), strict=True)
-            pages = renderer.store.pages(record) if record is not None else None
-            if not pages:
-                return None
-            step = min(max(choice if choice is not None else len(pages), 1), len(pages))
-            image = QImage.fromData(pages[step - 1]) if len(pages) > 1 else None
-            return pages, step, image
+            return _read_pages(renderer, ticket, spec, choice, hints) if renderer is not None else missing
 
-        self._look_up(('steps', key), key, read, lambda found: self._steps_found(key, found))
+        self._look_up(('steps', key), key, read,
+                      lambda result: self._steps_found(key, result if result is not None else missing))
 
-    def _steps_found(self, key: tuple, found) -> None:
-        outcome, render = self.model.steps.read(key, found)
-        if outcome in ('dropped', 'kept'):
+    def _accepts_steps(self, key: tuple, result: _PageResult) -> bool:
+        if result.ticket != self._generation or key != self._steps_key(result.request, result.ticket, key[0] == 'draft'):
+            return False
+        spec = result.request
+        if key[0] == 'draft':
+            target = self._target
+            current = self._current_steps(target) if target is not None else None
+            return current is not None and key[:3] + key[4:] == current[0][:3] + current[0][4:]
+        saved = self._capture(spec.target)
+        return (saved is not None and spec.revision.path == saved.path
+                and (spec.revision.mtime_ns, spec.revision.content_hash) == (saved.mtime_ns, saved.content_hash))
+
+    def _steps_found(self, key: tuple, result: _PageResult) -> None:
+        if not self._accepts_steps(key, result):
+            self.model.steps.count_after.pop(key, None)
+            return
+        changed, render = self.model.steps.read(key, self._keep_step_decode(result))
+        if changed:
             self._refresh()
         if render is not None:
             render()
 
+    def _keep_step_decode(self, result: _PageResult) -> _PageResult:
+        if result.decoded is None or result.decoded[2] is None:
+            return result
+        i, digest, image = result.decoded
+        self.model.steps.image = (digest, image)
+        return replace(result, decoded=(i, digest, None))
+
     def _settled(self) -> None:
-        """The selection rested: the step bar may count the slide now, if it is still waiting for its steps."""
-        target = self._target
-        if self._defer_checks:
-            self._defer_checks = False         # the selection rests: check the slide on show now
-            if target is not None and not self._closed:
-                self._refresh()
-        if target is not None and not self._closed:
-            hidden = target.hidden or (self._row is not None and self._row.hidden)
-            self._update_reveal(target, self._row, not hidden, not hidden and self._page.pixmap is not None)
+        """The selection rested: the step bar may count the slide now."""
+        self._defer_checks = False
+        if self._target is not None and not self._closed:
+            self._refresh()
             self._prefetch_neighbours()
 
     def _probe_steps(self) -> None:
-        """Idle: count the steps of the slide on show (and of its other versions when its reveals depend on them)."""
+        """Idle: count the steps of the slide on show and of the nearest slides."""
         target = self._target
         if target is None or self._closed or (self._row is not None and self._row.hidden):
             return
         if self._steps_busy():
-            self._probe.start(PROBE_MS)       # the user's own render first; ask again afterwards
+            self._probe.start(PROBE_MS)
             return
-        key, text, draft, scan = self._current_steps(target)
-        if key not in self.model.steps.pages and key not in self.model.steps.failed:
-            self._request_steps(target, key, text, draft, BACKGROUND)
+        current = self._current_steps(target)
+        if current is None:
+            return
+        key, revision, draft, scan = current
+        if key not in self.model.steps.failed:
+            self._request_steps(target, key, revision, draft, BACKGROUND)
         if scan.version_dependent and self._reveal.expanded:
-            self._request_other_views(target, key, text, draft, self._served_views())
-        view, language = self.state.view, self.language
+            self._request_other_views(target, key, revision, draft, self._served_views())
         for other, _row in self.neighbours()[:NEIGHBOURS]:
-            other_key = self._steps_key(other, view, language, False, None)
-            if other_key not in self.model.steps.pages and other_key not in self.model.steps.failed:
-                self._request_steps(other, other_key, None, False, BACKGROUND)
+            saved = self._capture(other)
+            if saved is None:
+                continue
+            spec = PreviewRequest(other, saved, self.state.view, self.language, RenderOptions(all_steps=True))
+            other_key = self._steps_key(spec, self._generation, False)
+            if other_key not in self.model.steps.failed:
+                self._request_steps(other, other_key, saved, False, BACKGROUND)
 
     def _block_calls(self, row: Optional[SlideRow]) -> tuple[list, list]:
         """(every slide call of the open deck, the calls that decide the steps at `row`'s place)."""
@@ -1155,19 +1255,22 @@ class PreviewPane(Surface):
         block = self._block_calls(self._row)[1] or [self._row.call]
         return [v for v in VIEWS if any(c.included_in(v) for c in block)]
 
-    def _request_other_views(self, target: PreviewTarget, key: tuple, text: Optional[str], draft: bool,
+    def _request_other_views(self, target: PreviewTarget, key: tuple, revision: SourceRevision, draft: bool,
                              views: list[str]) -> None:
         for view in views:
             other = key[:3] + (view,) + key[4:]
             if view != key[3] and other not in self.model.steps.pages and other not in self.model.steps.failed:
-                self._request_steps(target, other, text, draft, BACKGROUND)
+                self._request_steps(target, other, revision, draft, BACKGROUND)
 
-    def _on_steps_ready(self, key: tuple, pages: list[bytes], error: str) -> None:
-        if self._closed:
+    def _on_steps_ready(self, key: tuple, result: _PageResult | None, error: str) -> None:
+        if self._closed or key[-1][0] != self._generation or (not error and not self._accepts_steps(key, result)):
             return
-        if not self.model.steps.rendered(key, pages, error):
+        if not error and not result.pages:
+            error = "the render has no pages"
+        if not error:
+            result = self._keep_step_decode(result)
+        if not self.model.steps.rendered(key, result, error):
             self.app.log(f"    (reveal steps not counted: {error})")
-            return
         self._refresh()
 
     def _on_tick_toggled(self, view: str, step: int) -> None:
@@ -1176,11 +1279,14 @@ class PreviewPane(Surface):
         target, row, deck, edit = self._target, self._row, self.state.deck, self.edit_deck
         if target is None or row is None or deck is None or edit is None:
             return
-        key, _text, draft, scan = self._current_steps(target)
+        current = self._current_steps(target)
+        if current is None:
+            return
+        key, _revision, draft, scan = current
         pages = self.model.steps.pages.get(key)
         if pages is None:
             return
-        rows = self._step_rows(target, row, key, len(pages), scan, draft)
+        rows = self._step_rows(target, row, key, pages.count, scan, draft)
         spec = rows[view]
         if not spec.editable or spec.plan is None:
             return
@@ -1190,9 +1296,7 @@ class PreviewPane(Surface):
                                         "visibility matrix instead.")
             return
         calls, block = self._block_calls(row)
-        served = [v for v in VIEWS if any(c.included_in(v) for c in block)]
-        counts = {v: len(self.model.steps.pages.get(key[:3] + (v,) + key[4:]) or ()) or
-                  (len(pages) if not scan.version_dependent else 0) for v in served}
+        counts = self._step_counts(key, pages.count, scan)
         call = row.deck_call
         id_slug, project = call.id_slug, self.app.project
         wording = deck_editor.format_steps(steps, counts[view]) if len(steps) < counts[view] else "all steps"
@@ -1230,15 +1334,20 @@ class PreviewPane(Surface):
             self.model.steps.choice[target.source_path] = step
             self._refresh()
 
+    def _step_counts(self, key: tuple, n: int, scan: reveal_steps.SlideScan) -> dict[str, int]:
+        counts = {key[3]: n}
+        for view in VIEWS:
+            if view != key[3]:
+                pages = self.model.steps.pages.get(key[:3] + (view,) + key[4:])
+                counts[view] = pages.count if pages is not None else (n if not scan.version_dependent else 0)
+        return counts
+
     def _step_rows(self, target: PreviewTarget, row: Optional[SlideRow], key: tuple, n: int,
                    scan: reveal_steps.SlideScan, draft: bool = False) -> dict[str, RowSpec]:
         call = row.call if row is not None else None
-        calls, block = self._block_calls(row) if self.edit_deck is not None else ([], [])
+        _calls, block = self._block_calls(row) if self.edit_deck is not None else ([], [])
         served = [v for v in VIEWS if any(c.included_in(v) for c in block)]
-        counts: dict[str, int] = {}
-        for view in VIEWS:
-            pages = self.model.steps.pages.get(key[:3] + (view,) + key[4:])
-            counts[view] = len(pages) if pages is not None else (n if not scan.version_dependent else 0)
+        counts = self._step_counts(key, n, scan)
         rows: dict[str, RowSpec] = {}
         for view in VIEWS:
             present = call is None or call.included_in(view)
@@ -1262,9 +1371,10 @@ class PreviewPane(Surface):
             return False, ("The slide's own frame decides which steps exist (\\begin{frame}<spec> or "
                            "allowframebreaks); \\slidestep has no effect on it.")
         if draft:
-            saved = self.model.steps.pages.get(self._steps_key(self._target, key[3], key[4], False, None)) \
-                if self._target is not None else None
-            if saved is None or len(saved) != counts[view]:
+            revision = self._capture(self._target)
+            spec = PreviewRequest(self._target, revision, key[3], key[4]) if revision is not None else None
+            saved = self.model.steps.pages.get(self._steps_key(spec, self._generation, False)) if spec is not None else None
+            if saved is None or saved.count != counts[view]:
                 return False, "Save the slide to edit its steps: the editor buffer may have other steps."
         if any(not counts.get(v) for v in served):
             return False, "Counting the steps of the other versions\u2026"
@@ -1276,51 +1386,40 @@ class PreviewPane(Surface):
                          "\\slidestep calls that override it.")
         return True, " ".join(notes)
 
-    def _update_reveal(self, target: Optional[PreviewTarget], row: Optional[SlideRow], shown: bool,
-                       has_image: bool) -> None:
-        """Show the step bar for the slide on show, and the page of the step picked."""
+    def _update_reveal(self, target: PreviewTarget | None, row: SlideRow | None, selection,
+                       whole: _PageResult | None) -> _PageResult | None:
+        """Update the bar and its counts, and schedule any missing all-steps render."""
         bar = self._reveal
-        if target is None or not shown:
+        if selection is None:
             bar.setVisible(False)
-            return
-        key, text, draft, scan = self._current_steps(target)
+            return None
+        key, revision, draft, scan = selection
         if ((key not in self.model.steps.pages or key in self.model.steps.recheck) and key[0] != 'draft'
                 and key not in self.model.steps.failed and not self._defer_checks):
-            self._adopt_stored_steps(target, key)           # a current render in the store: no counting at all
-        pages = self.model.steps.pages.get(key)
-        if pages is None:
+            spec = PreviewRequest(target, revision, key[3], key[4], RenderOptions(all_steps=True))
+            self._adopt_stored_steps(spec, key)
+        steps = self.model.steps.pages.get(key)
+        count = steps.count if steps is not None else 0
+        if steps is not None:
+            self.model.steps.pages.move_to_end(key)
+        elif whole is not None and whole.request.revision.content_hash == revision.content_hash:
+            count = len(whole.pages)
+        self._probe.start(PROBE_MS)
+        if not count:
             if scan.may_reveal and key not in self.model.steps.failed:
                 bar.show_counting()
-                # The user is looking at "Counting": do it now, ahead of any neighbour's count, not after the idle wait
-                # - once the selection has rested (`_settled`): moving through slides starts no count.
                 if not self._steps_busy() and not self._settle.isActive():
-                    self._request_steps(target, key, text, draft, FOREGROUND)
+                    self._request_steps(target, key, revision, draft, FOREGROUND)
             else:
                 bar.setVisible(False)
-            self._probe.start(PROBE_MS)
-            return
-        self.model.steps.pages.move_to_end(key)
-        self._probe.start(PROBE_MS)
-        n = len(pages)
+            return None
         view = self.state.view
-        rows = self._step_rows(target, row, key, n, scan, draft)
-        step = min(max(self.model.steps.choice.get(target.source_path, n), 1), n)
+        rows = self._step_rows(target, row, key, count, scan, draft)
+        step = min(max(self.model.steps.choice.get(target.source_path, count), 1), count)
         bar.set_state(view, step, rows, draft)
         if bar.expanded and scan.version_dependent:
             self._probe.start(0)
-        restricted = (target.macro == "slidestep" or scan.own_frame_spec is not None or scan.frame_breaks
-                      or (scan.final_flag and view != reveal_steps.INSTRUCTOR))
-        if n > 1 and (step != n or restricted or not has_image):
-            if self.model.steps.pixmap is None or self.model.steps.pixmap[:2] != (key, step):
-                if self.model.steps.image is not None and self.model.steps.image[:2] == (key, step):
-                    pixmap = QPixmap.fromImage(self.model.steps.image[2])       # decoded by the display worker
-                else:
-                    pixmap = QPixmap()
-                    pixmap = pixmap if pixmap.loadFromData(pages[step - 1]) else None
-                self.model.steps.image = None
-                self.model.steps.pixmap = (key, step, pixmap) if pixmap is not None else None
-            if self.model.steps.pixmap is not None and self.model.steps.pixmap[:2] == (key, step):
-                self._page.show_image(self.model.steps.pixmap[2])
+        return steps
 
     def _rebuild_menu(self) -> None:
         all_enabled = self.can_render_all
@@ -1391,17 +1490,10 @@ class PreviewPane(Surface):
     def _open_pdf(self) -> None:
         """Open a copy independent of store replacement and eviction."""
         if self._record is not None:
-            target, view, language = self._target, self.state.view, self.language
-            buffer = self._buffer()
-            text = buffer if buffer is not None else None
-            renderer = self._renders.renderer(target.context)
+            record = self._record
+            renderer = self._renders.renderer(self._target.context)
 
             def copy():
-                spec = PreviewRequest(target, SourceRevision.capture(target.source_path, text), view, language)
-                _state, record = render_lookup.select(dict(resolver=renderer.resolver, unit=spec.unit, spec=spec),
-                                                      strict=True)
-                if record is None:
-                    return None
                 owner = renderer.store.pdf_copy(record)
                 return owner, owner.__enter__()
 
@@ -1412,7 +1504,7 @@ class PreviewPane(Surface):
                     if pdf is not None:
                         slide_preview.open_pdf(pdf)
 
-            self._look_up('pdf', (target.key, view, language, text), copy, open_copy)
+            self._look_up('pdf', (record['key'], record.get('rendered_at')), copy, open_copy)
         elif self._target is not None and self.model.adhoc.spec is not None and not self._busy:
             spec = self.model.adhoc.spec
             job = self._job(self._target, external=True, revision_text=self.model.adhoc.text)
@@ -1455,6 +1547,8 @@ class PreviewPane(Surface):
         self._generation += 1
         self._steps.preempt()
         job.generation = self._generation
+        if job.request is not None:
+            job.spec = replace(job.request.spec, target=job.spec.target, view=job.view, language=job.language)
         job.requested = time.perf_counter()
         self._shown_mtime = job.mtime
         if self._pending is None or self._pending[1].request is not job.request:
@@ -1505,6 +1599,10 @@ class PreviewPane(Surface):
                             # Recording continues independently; its stored image is the fallback if the temp file vanished.
                             job.pdf, job.png, _, _ = job.request.wait(job.cancel)
                     if job.png is not None:
+                        built = job.request.preview_result
+                        # Publication can advance while the pane still owns the early pixels.
+                        if built is not None and built.display_png is job.png:
+                            job.record = built.record
                         job.image = QImage.fromData(job.png)
                 else:
                     job.pdf = work()
@@ -1536,6 +1634,8 @@ class PreviewPane(Surface):
             return False
         buffer = self._buffer()
         text = job.revision_text if job.revision_text is not None else job.buffer_text
+        if text is None and job.spec is not None:
+            text = job.spec.revision.text
         if text is None:
             return True
         try:
@@ -1568,6 +1668,9 @@ class PreviewPane(Surface):
             self.app.log(f"*** Render failed: {job.error} ***")
         else:
             self._last_request = job.request
+            if not job.external:
+                self.model.lookups.cancel_all()
+                self.model.lookups.stored = None
             self.model.lookups.asked = None
             self._check_when_recorded(job.request)
             if self._target is not None and self._target.needs_context and not job.external:
@@ -1580,16 +1683,12 @@ class PreviewPane(Surface):
                 pdf = Path(folder) / job.pdf.name
                 shutil.copyfile(job.pdf, pdf)
                 slide_preview.open_pdf(pdf)
-            else:
-                pixmap = QPixmap.fromImage(job.image) if job.image is not None else QPixmap()
-                if not pixmap.isNull() or (job.png is not None and pixmap.loadFromData(job.png)):
-                    key = (job.target_key, job.view, job.language)
-                    if job.note or (job.request is not None and (not job.request.spec.complete
-                                                               or job.request.spec.target.needs_context)):
-                        self.model.adhoc.hold_render(key, pixmap, job.note, job.revision_text, job.steps_ok,
-                                                     job.request.spec if job.request is not None else None)
-                    else:
-                        self._remember(key, pixmap, job.png, job.mtime, job.revision_text)
+            elif job.spec is not None:
+                result = self._rendered_page(job.spec, job.generation, job.png, job.record, job.image)
+                if result is not None:
+                    full = job.steps_ok and (job.note or job.spec.target.needs_context or not job.spec.complete)
+                    text = job.spec.revision.text if job.revision_text is None else job.revision_text
+                    self._remember(result, text, job.note, full=bool(full))
             job.pdf = None
             self.rendered.emit()
             if not job.external:
@@ -1607,7 +1706,10 @@ class PreviewPane(Surface):
             self.app.log(f"Preview timing: {job.metrics}")
 
     def _job(self, target: PreviewTarget, **fields) -> _Job:
-        return _Job(target_key=target.key, view=self.state.view, language=self.language,
+        view, language = self.state.view, self.language
+        revision = self._capture(target, fields.get('revision_text'))
+        spec = PreviewRequest(target, revision, view, language) if revision is not None else None
+        return _Job(target_key=target.key, view=view, language=language, spec=spec,
                     mtime=_mtime(target.source_path), source=target.source_path, **fields)
 
     def render_now(self) -> None:
@@ -1619,16 +1721,6 @@ class PreviewPane(Surface):
             self.render_buffer()
         else:
             self.render_now()
-
-    def _is_draft(self, target: PreviewTarget) -> bool:
-        """The editor holds text that is not in the saved file."""
-        buffer = self._buffer()
-        if buffer is None:
-            return False
-        try:
-            return buffer != slide_source.read_slide_source(target.source_path)[0]
-        except OSError:
-            return False
 
     def _render_saved(self, precheck: bool, *, force: bool = False) -> None:
         target = self._target
@@ -1826,7 +1918,8 @@ class PreviewPane(Surface):
         for job in (self._active, self._pending[1] if self._pending else None, self._remote.get(request)):
             if job is not None and job.request is request and job.generation == self._generation:
                 return request
-        job = _Job(target_key=target.key, source=target.source_path, mtime=_mtime(target.source_path),
+        spec = replace(request.spec, target=target)
+        job = _Job(target_key=target.key, source=target.source_path, mtime=_mtime(target.source_path), spec=spec,
                    view=view, language=language, generation=self._generation,
                    revision_text=text, buffer_text=None if saved else text,
                    note='' if saved else 'Rendered from the editor buffer, not the saved file',
@@ -1851,77 +1944,71 @@ class PreviewPane(Surface):
             job.error = str(request.error)
         else:
             job.pdf, job.png, _, _ = request.result
+            job.record = request.preview_result.record if request.preview_result is not None else None
         job.metrics = dict(request.metrics or {})
         self._on_finished(job)
         job.remote = False
 
+    @staticmethod
+    def _rendered_page(spec, ticket, png, record=None, image=None) -> _PageResult | None:
+        if isinstance(png, Path):
+            png = png.read_bytes()
+        pixmap = QPixmap.fromImage(image) if image is not None else QPixmap()
+        if pixmap.isNull() and (png is None or not pixmap.loadFromData(png)):
+            return None
+        digest = hashlib.sha256(png).hexdigest() if png is not None else str(pixmap.cacheKey())
+        return _PageResult(ticket, spec, 'current' if record is not None else 'rendered', record,
+                           decoded=(0, digest, pixmap))
+
     def publish_batch_result(self, result, generation) -> str:
-        """Publish a valid batch result without changing the selected slide or view."""
+        """Publish a batch result with its captured pane ticket."""
         if self._closed:
             return 'superseded'
         spec = result.request
-        target, revision, options = spec.target, spec.revision, spec.options
-        matching = (self._target is not None and self._target.key == target.key
+        saved = self._capture(spec.target)
+        if saved is None or (spec.options.saved and saved.text != spec.revision.text):
+            return 'superseded'
+        matching = (self._target is not None and self._target.key == spec.target.key
                     and (self.state.view, self.language) == (spec.view, spec.language))
-        try:
-            saved = target.source_path.read_text(encoding='utf-8') == revision.text
-        except OSError:
-            saved = False
-        buffer = self._buffer() if matching else None
-        if buffer is not None and buffer != revision.text:
-            return 'superseded'
-        # A newer render owns the visible pane. A view switch alone need not
-        # reject useful batch output when the captured revision is still current.
-        if matching and generation != self._generation and (self.model.adhoc.value is not None or self._active is not None):
-            return 'superseded'
-        if saved:
-            return self.publish_refresh(target, revision.text, _mtime(target.source_path),
-                                        spec.view, spec.language,
-                                        result.artifact(), self._generation)
-        if options.saved:
-            return 'superseded'
-        if not matching or buffer is None:
+        if not matching:
+            if saved.text == spec.revision.text:
+                self.rendered_target.emit(spec.revision.path)
             return 'cached'
-        pixmap = QPixmap()
-        if result.display_png is None or not pixmap.loadFromData(result.display_png):
+        revision = self._selection_revision(self._target, self._capture(self._target))
+        page = self._rendered_page(spec, generation, result.display_png, result.record)
+        if page is None:
             raise RuntimeError('The rendered preview image could not be read')
-        key = (target.key, spec.view, spec.language)
-        self.model.adhoc.hold_batch(key, pixmap, 'Rendered from the editor buffer, not the saved file',
-                                    revision.text, spec)
-        self.model.lookups.asked = None
-        self._error = ''
-        self._refresh()
-        self.rendered.emit()
-        self.rendered_target.emit(target.source_path)
-        return 'displayed'
+        note = 'Rendered from the editor buffer, not the saved file' if saved.text != spec.revision.text else ''
+        return self._publish_page(page, revision, note)
 
     def publish_refresh(self, target, text, revision, view, language, artifact, generation) -> str:
         """GUI-thread publication of a saved preview refresh, without changing the focus."""
         if self._closed:
             return 'superseded'
-        try:
-            if _mtime(target.source_path) != revision or target.source_path.read_text(encoding='utf-8') != text:
-                return 'superseded'
-        except OSError:
+        saved = self._capture(target)
+        if saved is None or saved.mtime_ns != revision or saved.text != text:
             return 'superseded'
-        matching = (self._target is not None and self._target.key == target.key
-                    and (self.state.view, self.language) == (view, language))
-        # A changed buffer or a later pane render owns the visible page, even if disk is unchanged.
-        if matching and (generation != self._generation or (self._buffer() is not None and self._buffer() != text)):
-            return 'superseded'
-        pdf, png, _, _ = artifact
-        pixmap = QPixmap()
-        if png is None or not pixmap.loadFromData(png):
+        if self._target is None or (target.key, view, language) != (self._target.key, self.state.view, self.language):
+            self.rendered_target.emit(target.source_path)
+            return 'cached'
+        spec = PreviewRequest(target, saved, view, language, RenderOptions(saved=True))
+        page = self._rendered_page(spec, generation, artifact[1])
+        if page is None:
             raise RuntimeError('The rendered preview image could not be read')
-        key = (target.key, view, language)
-        self._remember(key, pixmap, png, revision, text)
-        if matching:
-            self.model.lookups.asked = None
-            self._error = ''
-            self._refresh()
+        return self._publish_page(page, self._selection_revision(self._target, saved))
+
+    def _publish_page(self, page: _PageResult, revision: SourceRevision | None, note: str = "") -> str:
+        if not self._matches(page, revision):
+            return 'superseded'
+        self._remember(page, page.request.revision.text, note)
+        self.model.lookups.cancel_all()
+        self.model.lookups.stored = None
+        self.model.lookups.asked = None
+        self._error = ''
+        self._refresh()
         self.rendered.emit()
-        self.rendered_target.emit(target.source_path)
-        return 'displayed' if matching else 'cached'
+        self.rendered_target.emit(page.request.revision.path)
+        return 'displayed'
 
     def render_transcript(self) -> None:
         """A one-slide transcript preview of the buffer (nothing is written to disk)."""

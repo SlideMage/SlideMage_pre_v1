@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import deck_editor, deck_language
 from .deck_scan import Chapter, Deck, parse_chapters, slugify
-from .fileio import StaleFileError, read_text_exact, write_text_exact, write_texts
+from .fileio import StaleFileError, read_text_exact, write_texts
 from .filelock import build_lock
 from .project import ProjectContext
 from .slide_usage import deck_calls, decks_by
@@ -241,4 +241,4 @@ def update_metadata(path: Path, field: str, value: str, *, expected: str | None 
     after = (pattern.sub(lambda _m: line, before, count=1) if pattern.search(before)
              else line + deck_editor.eol(before) + before)
     if after != before:
-        write_text_exact(path, after, expected_text=before)
+        write_texts({path: (before, after)})

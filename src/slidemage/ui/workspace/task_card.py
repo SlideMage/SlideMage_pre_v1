@@ -46,7 +46,7 @@ class TaskCardView(Surface):
         self._handlers = {
             "stop": tasks.stop, "apply": tasks.apply, "reject": self._reject, "diff": self._full_diff, "view": self._view,
             "undo": self._undo, "close": tasks.close_card, "compare": self._compare_with_current, "rendered": self._compare_rendered, "again": tasks.run_again,
-            "source": self._open_source, "log": self._open_log, "sign_in": self.sign_in_clicked.emit}
+            "retry_insertion": tasks.retry_insertion, "source": self._open_source, "log": self._open_log, "sign_in": self.sign_in_clicked.emit}
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)

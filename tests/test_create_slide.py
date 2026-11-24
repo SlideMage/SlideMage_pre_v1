@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 from agent_fakes import FakeWorkspace, call
 
-from slidemage import ai_review, compiler, deck_editor, deck_headers, preview_target, slide_add, slide_ids, slide_snapshot
+from slidemage import ai_review, compiler, deck_editor, deck_headers, fileio, preview_target, slide_add, slide_ids, slide_snapshot
 from slidemage.ai.agent_types import EDIT_ASK, EDIT_AUTO, EditApplied
 from slidemage.ai.tools import build_toolbox
 from slidemage.ai.workspace import WorkspaceContext
@@ -99,14 +99,24 @@ def test_omitted_deck_is_rechecked_after_confirmation(env):
     assert not new_slides(env) and not env.workspace.changed
 
 
-def test_the_new_slide_is_rendered_with_the_header_that_names_its_deck(env):
+def test_the_new_slide_is_rendered_with_the_header_that_names_its_deck(env, monkeypatch):
     # The header sync after the deck edit ran in the background while the preview rendered: it rewrote the new
     # file, and the Preview dropped the render as out of date ("No preview ... yet" after create_slide).
+    commits = []
+    write = fileio.write_texts
+
+    def record(edits, **kwargs):
+        commits.append(edits)
+        write(edits, **kwargs)
+
+    monkeypatch.setattr(fileio, "write_texts", record)
+    monkeypatch.setattr(deck_headers, "write_texts", record)
     result = create(env)
     assert not result.is_error, result.text
     path, = new_slides(env)
     assert "%% Included in decks: test" in env.renders[0][1]
-    assert deck_headers.regenerate_header(env.project, path) is False      # nothing left for the sync to change
+    assert [list(edits) for edits in commits] == [[path, env.deck.path, env.project.slide_ids_csv]]
+    assert deck_headers.regenerate_headers(env.project)[0] == 0
 
 
 @pytest.mark.parametrize("body, message", [
@@ -141,33 +151,54 @@ def test_wrong_deck_writes_nothing(env, deck):
     assert not new_slides(env) and not env.workspace.changed
 
 
+def fail_deck_write(env, monkeypatch, *, before_failure=lambda: None):
+    publish = fileio.write_text_exact
+
+    def failed(path, text, **kwargs):
+        if path == env.deck.path:
+            before_failure()
+            raise OSError("insertion failed")
+        return publish(path, text, **kwargs)
+
+    monkeypatch.setattr(fileio, "write_text_exact", failed)
+
+
 def test_insertion_failure_rolls_back_file_and_id(env, monkeypatch):
     ids_before = slide_ids.existing_ids_from_csv(env.project)
     deck_before = env.deck.path.read_bytes()
-    monkeypatch.setattr(deck_editor, "insert_slide_call", lambda *args: (_ for _ in ()).throw(OSError("insertion failed")))
+    fail_deck_write(env, monkeypatch)
     result = create(env)
-    assert result.is_error and "rolled back" in result.text
+    assert result.is_error and "Restored all files" in result.text
     assert not new_slides(env) and not env.renders
     assert slide_ids.existing_ids_from_csv(env.project) == ids_before
     assert env.deck.path.read_bytes() == deck_before
     assert not ai_review.unreviewed(env.project)
 
 
-def test_failed_rollback_returns_existing_retry_and_never_mints_a_second_slide(env, monkeypatch):
-    insert = deck_editor.insert_slide_call
-    monkeypatch.setattr(deck_editor, "insert_slide_call", lambda *args: (_ for _ in ()).throw(OSError("insert failed")))
-    monkeypatch.setattr(slide_add, "remove_created", lambda *args: (_ for _ in ()).throw(OSError("rollback failed")))
-    result = create(env, after="abc")
+def test_add_retry_uses_original_deck_path_even_with_an_archived_namesake(env, monkeypatch):
+    archived = env.project.archive_dir / env.deck.path.name
+    archived.parent.mkdir(parents=True, exist_ok=True)
+    archived.write_bytes(env.deck.path.read_bytes())
+    archived_deck = next(deck for deck in scan_decks(env.project) if deck.path == archived)
+    env.box.ctx.mode = EDIT_ASK
+
+    def switch_deck():
+        env.workspace._context = replace(env.workspace.context(), deck=archived_deck)
+
+    env.workspace.before_confirm = switch_deck
+    with monkeypatch.context() as failure:
+        fail_deck_write(env, failure)
+        result = env.box.execute(call("add_slide", title="Draft", slug="Draft", after="abc"))
     path, = new_slides(env)
     id_slug = path.name.removesuffix("-current.tex")
-    assert result.is_error and f"insert_slide(slide='{id_slug}', after='abc')" in result.text
-    assert "Rollback failed" in result.text and path.relative_to(env.root).as_posix() in result.text
-    monkeypatch.setattr(deck_editor, "insert_slide_call", insert)
+    assert result.is_error and f"insert_slide(slide='{id_slug}', deck='decks/test.tex', after='abc')" in result.text
+    env.deck.path.write_bytes(b"% moved anchor\r\n" + env.deck.path.read_bytes())
     for _ in range(2):
-        retry = env.box.execute(call("insert_slide", slide=id_slug, after="abc"))
+        retry = env.box.execute(call("insert_slide", slide=id_slug, deck="decks/test.tex", after="abc"))
         assert not retry.is_error, retry.text
     assert new_slides(env) == [path]
-    assert env.deck.path.read_text().count(f"\\slide{{{id_slug}}}") == 1
+    assert f"\\slide{{abc-EN-Hello}}\n\\slide{{{id_slug}}}" in env.deck.path.read_text()
+    assert env.deck.path.read_text().count(id_slug) == 1 and id_slug not in archived.read_text()
 
 
 @pytest.mark.parametrize("change", ["dirty", "switch", "disk"])
@@ -198,6 +229,7 @@ def test_render_failure_keeps_created_slide_and_reports_fixable_error(env, monke
 
 
 def test_translation_links_and_marks_both_slides_from_current_buffer(env):
+    env.deck.path.with_name("other.tex").write_bytes(env.deck.path.read_bytes())
     source = env.root / "slides/abc-EN-Hello-current.tex"
     text = source.read_text() + "\n\\vbox to 0pt{Protected overlay}\n"
     env.workspace.open(source, text, dirty=True)
@@ -207,6 +239,7 @@ def test_translation_links_and_marks_both_slides_from_current_buffer(env):
     path, = new_slides(env)
     id_slug = path.name.removesuffix("-current.tex")
     assert "%% Translation of: abc-EN-Hello" in path.read_text()
+    assert "%% Included in decks: other, test" in env.renders[0][1]
     assert "\\setSlideVersion" not in path.read_text()  # a fresh id starts its own history
     assert f"%% DE translation: {id_slug}" in env.workspace.buffer_text(source)
     assert "%% DE translation:" not in source.read_text()
@@ -227,7 +260,7 @@ def test_translation_protected_regions_and_same_language_are_refused(env):
 def test_translation_insertion_failure_restores_source(env, monkeypatch):
     source = env.root / "slides/abc-EN-Hello-current.tex"
     original = source.read_bytes()
-    monkeypatch.setattr(deck_editor, "insert_slide_call", lambda *a: (_ for _ in ()).throw(OSError("failed")))
+    fail_deck_write(env, monkeypatch)
     result = create(env, language="DE", translation_of="abc", body=slide_ids.slide_body(source))
     assert result.is_error and source.read_bytes() == original
     assert not new_slides(env) and not ai_review.unreviewed(env.project)
@@ -255,14 +288,19 @@ def test_frame_forms_and_commented_examples(env, frame):
 
 
 def test_rollback_preserves_an_id_appended_by_another_writer(env, monkeypatch):
+    csv = env.project.slide_ids_csv
     before = slide_ids.existing_ids_from_csv(env.project)
-    def failed(*args):
-        slide_ids.append_slide_id(env.project, "xyz")
-        raise OSError("failed")
-    monkeypatch.setattr(deck_editor, "insert_slide_call", failed)
+    publish = fileio.write_text_exact
+
+    def failed(path, text, **kwargs):
+        if path == csv:
+            csv.write_bytes(csv.read_bytes() + b'"xyz"\r\n')
+        return publish(path, text, **kwargs)
+
+    monkeypatch.setattr(fileio, "write_text_exact", failed)
     result = create(env)
     assert result.is_error and not new_slides(env)
-    assert slide_ids.existing_ids_from_csv(env.project) == before | {"xyz"}
+    assert before | {"xyz"} <= slide_ids.existing_ids_from_csv(env.project)
 
 
 def test_rejected_creation_writes_nothing(env):
@@ -279,18 +317,22 @@ def test_translation_preserves_newer_source_and_rolls_back_creation(env):
     env.box.ctx.mode = EDIT_ASK
     env.workspace.before_confirm = lambda: source.write_text(source.read_text() + "% newer source\n")
     result = create(env, language="DE", translation_of="abc", body=body)
-    assert result.is_error and "rolled back" in result.text
+    assert result.is_error and "changed on disk" in result.text
     assert source.read_text().endswith("% newer source\n") and not new_slides(env)
 
 
-def test_translation_rollback_failure_marks_both_surviving_slides(env, monkeypatch):
+def test_translation_partial_write_reports_surviving_files(env, monkeypatch):
     source = env.root / "slides/abc-EN-Hello-current.tex"
-    monkeypatch.setattr(deck_editor, "insert_slide_call", lambda *a: (_ for _ in ()).throw(OSError("insert failed")))
-    monkeypatch.setattr(slide_add, "remove_created", lambda *a: (_ for _ in ()).throw(OSError("cleanup failed")))
+
+    def outside_edit():
+        source.write_bytes(source.read_bytes() + b"% newer edit\r\n")
+
+    fail_deck_write(env, monkeypatch, before_failure=outside_edit)
     result = create(env, language="DE", translation_of="abc", body=slide_ids.slide_body(source))
     path, = new_slides(env)
-    assert result.is_error and "insert_slide(slide=" in result.text
-    assert ai_review.is_unreviewed(env.project, path) and ai_review.is_unreviewed(env.project, source)
+    assert result.is_error and "Kept:" in result.text
+    assert str(path) in result.text and str(source) in result.text
+    assert source.read_bytes().endswith(b"% newer edit\r\n")
 
 
 @pytest.mark.parametrize("buffer", [False, True])

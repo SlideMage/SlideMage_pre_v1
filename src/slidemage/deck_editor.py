@@ -23,6 +23,7 @@ the engine to try the next alternative at the same position.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -1011,24 +1012,15 @@ def insert_slide_call(
         steps = normalize_steps(steps or DEFAULT_STEPS)
     token = format_call(macro, id_slug, version, conditions, steps)
 
-    def mutate(text: str) -> str:
-        return _splice(text, insert_at, f"{indent}{token}{eol(text)}")
-
-    return apply(deck_path, expected_text, mutate)
+    return apply(deck_path, expected_text, lambda text: splice_lines(text, insert_at, [indent + token]))
 
 
-def insert_block(deck_path: Path, expected_text: str, insert_at: int, indent: str, key: str, title: str) -> str:
-    """Insert a block and its section heading together, as one undoable edit."""
+def block_insertion(text: str, insert_at: int, indent: str, key: str, title: str) -> str:
+    """The deck text with a heading and its block call inserted together."""
     if not BLOCK_KEY_RE.fullmatch(key):
         raise ValueError("Invalid topic block key.")
-    title = _section_title(title)
-
-    def mutate(text: str) -> str:
-        newline = eol(text)
-        return _splice(text, insert_at,
-                       f"{indent}\\section{{{title}}}{newline}{indent}\\slideblock{{{key}}}{newline}")
-
-    return apply(deck_path, expected_text, mutate)
+    return splice_lines(text, insert_at, [f"{indent}\\section{{{_section_title(title)}}}",
+                                         f"{indent}\\slideblock{{{key}}}"])
 
 
 def insert_slide_calls(
@@ -1037,12 +1029,14 @@ def insert_slide_calls(
     """Insert one plain ``\\slide{}`` line per slug, consecutively and in
     order, at `insert_at` as a single edit -- so either all land or none."""
 
-    def mutate(text: str) -> str:
-        line_end = eol(text)
-        lines = "".join(f"{indent}{format_call('slide', slug)}{line_end}" for slug in id_slugs)
-        return _splice(text, insert_at, lines)
+    lines = [indent + format_call("slide", slug) for slug in id_slugs]
+    return apply(deck_path, expected_text, lambda text: splice_lines(text, insert_at, lines))
 
-    return apply(deck_path, expected_text, mutate)
+
+def splice_lines(text: str, insert_at: int, lines: Iterable[str]) -> str:
+    """Insert formatted lines, using the captured text's line ending."""
+    newline = eol(text)
+    return _splice(text, insert_at, "".join(line + newline for line in lines))
 
 
 def move_slide_call(deck_path: Path, expected_text: str, call: SlideCall, neighbor: SlideCall) -> str:
