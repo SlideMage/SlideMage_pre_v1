@@ -753,7 +753,7 @@ def test_the_pane_shows_the_choosers_current_and_previous_page(window, monkeypat
             else:
                 tex.pages = count
                 assert render_unit(renderer, unit)
-            preview._stored_asked = None
+            preview.model.lookups.asked = None
             preview._refresh()
             expected_state, record = select(dict(resolver=renderer.resolver, unit=unit), strict=True)
             assert expected_state == state and record['unit'] == unit.label

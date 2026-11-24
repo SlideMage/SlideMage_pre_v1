@@ -222,14 +222,14 @@ class _Lifetime:
             owner._display_executor.shutdown(wait=False, cancel_futures=True)
             owner._prefetch_executor.shutdown(wait=False, cancel_futures=True)
             owner.model.ahead.drop()
-            owner._lookups.clear()
+            owner.model.lookups.slots.clear()
             owner._pdf_copies.close()
             owner._renders.close()
             owner._steps.close()
             owner._pending = None
             owner._generation += 1
             owner.model.pixmaps.clear()
-            owner._stored = None
+            owner.model.lookups.stored = None
             owner.model.steps.pixmap = owner.model.steps.image = None
         if self.job is not None:
             self.job.cancel.set()
@@ -395,14 +395,11 @@ class PreviewPane(Surface):
         # must not wait behind a long validation. One pending lookup per slot ('page', ('steps', key)); a newer one
         # for the slot replaces it, and a selection change drops them all.
         self._display_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='preview-display')
-        self._lookups: dict = {}              # slot -> (identity with the generation first, Future)
         self._looked_up.connect(self._on_looked_up)
-        self._stored: Optional[tuple] = None  # identity, pixmap, digest, chooser state, record
-        self._stored_asked = None             # what the page was last looked up for; the poll asks again
         # The stored pages of the deck's view, read ahead on a worker of their own (not behind the selection's lookups),
         # outward from the slide on show: the nearest PREFETCHED decoded (ident -> (QPixmap, digest)), the others as
         # compressed images (ident -> (bytes, digest), at most PRELOAD_BYTES). Keyed with the file's mtime, so they outlive a change of
-        # slide, unlike `_lookups`, and the slide scrolled or clicked to shows at once. One deck, view and language.
+        # slide, unlike the lookups, and the slide scrolled or clicked to shows at once. One deck, view and language.
         self.deck_targets: Callable[[], list] = lambda: []
         self._prefetch_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='preview-prefetch')
         self.model = PreviewModel()           # what the pane remembers (preview_model): pages held, read ahead, ...
@@ -631,7 +628,7 @@ class PreviewPane(Surface):
 
     def _poll_selection(self):
         if self._target is not None and self.isVisible() and not self._closed:
-            self._stored_asked = None
+            self.model.lookups.asked = None
             # Ask the store again for the saved step lists, but keep showing them until it answers: dropping them
             # here put "Counting…" in the step bar and the last step on the page every 5 s.
             self.model.steps.recheck_saved()
@@ -663,8 +660,8 @@ class PreviewPane(Surface):
                 return held.pixmap, True, ''
         ident = (*key, mtime, text_hash)
         keep = (mtime, text_hash) if not self._is_draft(target) else None
-        if not self._defer_checks and self._stored_asked != (self._generation, ident):
-            self._stored_asked = (self._generation, ident)
+        if not self._defer_checks and self.model.lookups.asked != (self._generation, ident):
+            self.model.lookups.asked = (self._generation, ident)
             renderer = self._renders.renderer(target.context)
             choice = self.model.steps.choice.get(target.source_path)
 
@@ -680,8 +677,8 @@ class PreviewPane(Surface):
                 return state, record, hashlib.sha256(data).hexdigest() if data else None, image, (pages, step, step_image)
 
             self._look_up('page', ident, select, lambda found: self._page_found(ident, keep, found))
-        if self._stored is not None and self._stored[0] == ident:
-            _, pixmap, _, state, record = self._stored
+        if self.model.lookups.stored is not None and self.model.lookups.stored[0] == ident:
+            _, pixmap, _, state, record = self.model.lookups.stored
             if (state != 'current' and adhoc_here and self._adhoc_text == text
                     and (pixmap is None or (self._adhoc_spec is not None and self._adhoc_spec.target.needs_context))):
                 return self._adhoc[1], False, 'Temporary preview; render to verify current source and settings.'
@@ -711,7 +708,7 @@ class PreviewPane(Surface):
             self.rendered_target.emit(request.spec.target.source_path)
             if self._last_request is request:
                 self._last_request = None
-                self._stored_asked = None
+                self.model.lookups.asked = None
                 self._refresh()
         if getattr(request, 'done', None) is not None:
             QTimer.singleShot(50, poll)
@@ -735,13 +732,10 @@ class PreviewPane(Surface):
         """Run `work()` (a store lookup with its reads and decodes) on the display worker; `arrive(its result)` runs
         on the GUI thread, if the selection is still the one asked for (the generation is part of the identity)."""
         identity = (self._generation, identity)
-        held = self._lookups.get(slot)
-        if self._closed or (held is not None and held[0] == identity):
+        if self._closed or not self.model.lookups.begin(slot, identity):
             return
-        if held is not None:
-            held[1].cancel()
         future = self._display_executor.submit(work)
-        self._lookups[slot] = (identity, future)
+        self.model.lookups.add(slot, identity, future)
         owner = weakref.ref(self)
 
         def finished(done):
@@ -760,10 +754,8 @@ class PreviewPane(Surface):
         future.add_done_callback(finished)
 
     def _on_looked_up(self, slot, identity: tuple, arrive: Callable, found) -> None:
-        held = self._lookups.get(slot)
-        if self._closed or held is None or held[0] != identity:
+        if self._closed or not self.model.lookups.arrive(slot, identity):
             return                      # replaced or dropped since
-        del self._lookups[slot]
         if identity[0] == self._generation:
             arrive(found)
 
@@ -791,7 +783,7 @@ class PreviewPane(Surface):
                 pixmap = QPixmap.fromImage(image)
                 if keep is not None:
                     pixmap = self.model.pixmaps.put(ident[:3], pixmap, *keep, digest)
-        self._stored = (ident, pixmap, digest, state, record)
+        self.model.lookups.stored = (ident, pixmap, digest, state, record)
         if state == 'current' and pixmap is not None and target.needs_context:
             self._context_modes[ident[:3]] = deck_context.DECK
             if self._adhoc is not None and self._adhoc[0] == ident[:3]:
@@ -867,7 +859,7 @@ class PreviewPane(Surface):
 
     def _checking(self) -> bool:
         """Whether a check of the slide on show is still out (or waits for the selection to rest)."""
-        return self._defer_checks or 'page' in self._lookups
+        return self._defer_checks or 'page' in self.model.lookups
 
     def _refresh(self) -> None:
         if self._closed:
@@ -1449,11 +1441,9 @@ class PreviewPane(Surface):
         self._generation += 1
         if self._active is not None:
             self._active.cancel.set()
-        for _identity, future in self._lookups.values():
-            future.cancel()
-        self._lookups.clear()
+        self.model.lookups.cancel_all()
         self.model.steps.invalidate()
-        self._stored = None
+        self.model.lookups.stored = None
         self._record = None
         if self._batch_cancel is None:
             self._batch_status = ''
@@ -1586,7 +1576,7 @@ class PreviewPane(Surface):
             self.app.log(f"*** Render failed: {job.error} ***")
         else:
             self._last_request = job.request
-            self._stored_asked = None
+            self.model.lookups.asked = None
             self._check_when_recorded(job.request)
             if self._target is not None and self._target.needs_context and not job.external:
                 pdf = job.request.preview_result.pdf if job.request is not None else job.pdf
@@ -1909,7 +1899,7 @@ class PreviewPane(Surface):
         self._adhoc = (key, pixmap, 'Rendered from the editor buffer, not the saved file')
         self._adhoc_text = revision.text
         self._adhoc_spec = spec
-        self._stored_asked = None
+        self.model.lookups.asked = None
         self._error = ''
         self._refresh()
         self.rendered.emit()
@@ -1937,7 +1927,7 @@ class PreviewPane(Surface):
         key = (target.key, view, language)
         self._remember(key, pixmap, png, revision, text)
         if matching:
-            self._stored_asked = None
+            self.model.lookups.asked = None
             self._error = ''
             self._refresh()
         self.rendered.emit()

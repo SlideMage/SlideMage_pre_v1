@@ -325,6 +325,52 @@ class StepState:
         return scan
 
 
+class Lookups:
+    """The render store's lookups that are out, and the answer for the slide on show. One pending lookup per slot
+    ('page', ('steps', key), 'pdf'): a newer one for the slot replaces it, and a selection change drops them all.
+    The lookups run on the pane's display executor; their futures are kept here to be cancelled. The identity of a
+    lookup has the pane's generation first, so an answer that arrives after an invalidation is not the pane's.
+    GUI thread only."""
+
+    def __init__(self) -> None:
+        self.slots: dict = {}                 # slot -> (identity with the generation first, Future)
+        self.stored: Optional[tuple] = None   # identity, pixmap, digest, chooser state, record
+        self.asked = None                     # what the page was last looked up for; the poll asks again
+
+    def __contains__(self, slot) -> bool:
+        return slot in self.slots
+
+    def begin(self, slot, identity: tuple) -> bool:
+        """False: a lookup for this slot and identity is out already. Else the slot's older lookup is cancelled and
+        the caller starts the new one (`add`)."""
+        held = self.slots.get(slot)
+        if held is not None and held[0] == identity:
+            return False
+        if held is not None:
+            held[1].cancel()
+        return True
+
+    def add(self, slot, identity: tuple, future) -> None:
+        self.slots[slot] = (identity, future)
+
+    def arrive(self, slot, identity: tuple) -> bool:
+        """An answer came for (slot, identity): True (and the lookup is done) unless it was replaced or dropped."""
+        held = self.slots.get(slot)
+        if held is None or held[0] != identity:
+            return False
+        del self.slots[slot]
+        return True
+
+    def cancel_all(self) -> None:
+        for _identity, future in self.slots.values():
+            future.cancel()
+        self.slots.clear()
+
+    def close(self) -> None:
+        self.slots.clear()
+        self.stored = None
+
+
 class PreviewModel:
     """The state of one Preview pane. The pane calls the `invalidate_*` method that says what changed."""
 
@@ -333,6 +379,7 @@ class PreviewModel:
         self.pixmaps = DisplayCache()
         self.ahead = ReadAhead()
         self.steps = StepState()
+        self.lookups = Lookups()
 
     def close(self) -> None:
         """The pane closes: let go of everything held. Python objects only (the C++ widget may be gone)."""

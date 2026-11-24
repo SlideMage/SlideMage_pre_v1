@@ -29,7 +29,7 @@ class Probe:
 
     @property
     def lookups(self):
-        return self.view._lookups
+        return self.view.model.lookups.slots
 
     @property
     def step_pages(self):

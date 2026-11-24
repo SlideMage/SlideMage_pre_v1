@@ -993,7 +993,7 @@ def test_the_poll_recheck_of_an_unchanged_slide_keeps_its_page_and_note(pane, qa
     def settled():
         view._image(target)
         deadline = time.monotonic() + 10
-        while 'page' in view._lookups and time.monotonic() < deadline:
+        while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
             qapp.processEvents()
         return view._image(target)[2]
 
@@ -1014,7 +1014,7 @@ def test_typing_keeps_the_last_page_marked_as_older(pane, qapp):
     view.buffer[0] = 'BODY typed'
     view._image(target)
     deadline = time.monotonic() + 10
-    while 'page' in view._lookups and time.monotonic() < deadline:
+    while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
         qapp.processEvents()
     shown, current, note = view._image(target)
     assert shown.cacheKey() == page.cacheKey() and not current and note == preview_view.SOURCE_CHANGED
