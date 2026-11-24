@@ -16,7 +16,7 @@ from html import escape
 from typing import Callable, Optional
 
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QWidget
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QWidget
 
 from ... import slide_versioning
 from ..kit.tokens import SPACE, Tokens

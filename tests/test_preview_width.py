@@ -14,7 +14,6 @@ def test_a_long_title_is_cut_off_with_an_ellipsis():
 
 
 def test_the_pane_asks_for_a_fixed_minimum_width(qapp):
-    from PySide6.QtWidgets import QWidget
     from slidemage.ui.kit.tokens import LIGHT
     page = preview_view.PageView(lambda: LIGHT)
     assert page.minimumWidth() == preview_view.PAGE_MIN_WIDTH
