@@ -172,6 +172,42 @@ def revision_usages(scanned, id_slug: str) -> list[DeckUsage]:
     return usages
 
 
+def revision_outcomes(proposal: slide_versioning.Proposal, current: Path, *,
+                      pin: str | None = None) -> list[tuple[Path, str]]:
+    """One outcome per captured call to `current`, in deck order, including repeated includes."""
+    slug = current.name.removesuffix(slide_language.CURRENT_SUFFIX)
+    rewritten = {}
+    outcomes = []
+    for deck, original in proposal.occurrences:
+        if original.id_slug != slug or (pin is not None and original.version != pin):
+            continue
+        call = original
+        source = call.source
+        if source in proposal.edits:
+            if source not in rewritten:
+                before, after = proposal.edits[source]
+                old_calls = deck_editor.calls_in_text(deck_language.masked(before))
+                new_calls = deck_editor.calls_in_text(deck_language.masked(after))
+                # Revision edits preserve call order, but changing one call can shift later offsets.
+                rewritten[source] = {old.call_start: new for old, new in zip(old_calls, new_calls)}
+            call = rewritten[source][original.source_start]
+        if call.id_slug != slug:
+            outcome = f"switches to new slide {call.id_slug}"
+        elif call.version is not None:
+            path = current.with_name(slide_language.frozen_name(slug, call.version))
+            before, after = proposal.edits.get(path, (None, None))
+            version = slide_versioning.version_label(call.version)
+            outcome = (f"keeps {version}: content replaced" if before != after
+                       else f"keeps {version} (unchanged)")
+        elif proposal.created is not None:
+            version = slide_versioning.version_text(proposal.edits[current][1])
+            outcome = f"keeps v{version} (unchanged)"
+        else:
+            outcome = "follows the edited current slide"
+        outcomes.append((deck, outcome))
+    return outcomes
+
+
 def usages_in(files, id_slug: str) -> list[DeckUsage]:
     usages = []
     for deck, calls, block, users in files:

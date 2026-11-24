@@ -41,7 +41,7 @@ from ...ai.tools.slidemage import slide_target
 from ...preview_target import PreviewTarget, for_call, for_path
 from ...slide_language import MULT, bare_id, current_path_for_bare_id, own_language
 from ..dialogs.new_slide_version import NewSlideVersionSheet
-from ..dialogs.slide_usage_dialog import DeckVersions, ask_deck_versions
+from ..dialogs.slide_usage_dialog import ask_deck_versions, ask_overwrite, revision_summary
 from .. import layout_settings
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
@@ -771,6 +771,7 @@ class CentreColumn(QFrame):
 
     def _confirm_revision(self, action, cap, paths, title, label):
         current = paths[0]
+        root = self.state.project.root
         slug = current.name.removesuffix(slide_language.CURRENT_SUFFIX)
         raw = cap.inputs[current]
         base = slide_versioning.parse_version(raw) or slide_versioning.DEFAULT_BASELINE
@@ -782,22 +783,24 @@ class CentreColumn(QFrame):
                 return None
         if action == "restore":
             selected = paths[1]
-            edits = slide_versioning.restore(cap, current, selected)
+            proposal = cap.with_edits(slide_versioning.restore(cap, current, selected))
+            summary = revision_summary(proposal, current, root)
             reply = QMessageBox.question(
                 self.app, "Make this the current version",
                 f"Replace the content of {current.name} with this version?\n\n"
                 "What is current now is archived first as a version of its own, "
-                "and the restored content gets a new, higher version number.")
+                "and the restored content gets a new, higher version number."
+                + (f"\n\n{summary}" if summary else ""))
             if reply != QMessageBox.StandardButton.Yes:
                 return None
             open_after = current
         elif action == "revert":
-            edits = slide_versioning.revert_edits(cap, current)
-            if not self._confirm_revert(current, raw, slug, base):
+            proposal = cap.with_edits(slide_versioning.revert_edits(cap, current))
+            if not self._confirm_revert(current, raw, slug, base, revision_summary(proposal, current, root)):
                 return None
         elif action == OVERWRITE:
-            edits = slide_versioning.overwrite_edits(cap, current)
-            if not self._confirm_overwrite(cap, slug, base):
+            proposal = cap.with_edits(slide_versioning.overwrite_edits(cap, current))
+            if not ask_overwrite(self.app, root, proposal, current):
                 return None
         elif action == NEW_SLIDE:
             proposal = self._confirm_branch(cap, current, slug, base)
@@ -806,19 +809,16 @@ class CentreColumn(QFrame):
             level = self._batch_level(paths, title, label)
             if level is None:
                 return None
-            edits = slide_versioning.batch_edits(cap, paths, level)
+            proposal = cap.with_edits(slide_versioning.batch_edits(cap, paths, level))
         else:
-            new, base = cap.update(current, action)
-            previous = base if cap.base_file(current) in cap.frozen else None
-            answer = (ask_deck_versions(self.app, slug, cap.usages, cap.translations, new, previous)
-                      if new != base else DeckVersions({}, None))
+            answer = ask_deck_versions(self.app, root, cap, current, action)
             if answer is None:
                 return None
-            edits = slide_versioning.patch_edits(cap, current, action, answer.choices)
+            proposal = cap.with_edits(slide_versioning.patch_edits(cap, current, action, answer.choices))
             open_after = answer.open_translation
-        return action, cap.with_edits(edits), open_after
+        return action, proposal, open_after
 
-    def _confirm_revert(self, current, raw, slug, base):
+    def _confirm_revert(self, current, raw, slug, base, summary):
         if file := self.source.file_for(current):
             if file.raw_text != raw or file.editor.text() != slide_source.editor_text(raw)[0]:
                 raise fileio.StaleFileError(f"The editor for {current.name} differs from disk.")
@@ -826,22 +826,12 @@ class CentreColumn(QFrame):
         box = QMessageBox(QMessageBox.Icon.Question, "Revert",
                           f"Revert {slug} to {name}? Your changes since then are discarded. "
                           "Undo (Ctrl+Z) brings them back.", parent=self)
+        if summary:
+            box.setInformativeText(summary)
         revert = box.addButton(f"Revert to {name}", QMessageBox.ButtonRole.AcceptRole)
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.exec()
         return box.clickedButton() is revert
-
-    def _confirm_overwrite(self, cap, slug, base):
-        pin = slide_versioning.format_hyphen(base)
-        pinned = dict.fromkeys(path.relative_to(self.state.project.root).as_posix()
-                               for path, call in cap.occurrences if call.id_slug == slug and call.version == pin)
-        details = ("These decks are pinned to this version and will receive the change.\n\n" + "\n".join(pinned)
-                   if pinned else "No decks are pinned to this version.")
-        reply = QMessageBox.question(
-            self.app, "Overwrite version",
-            f"Replace {slide_versioning.version_label(pin)} of {slug} with the current content?\n\n{details}",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
-        return reply == QMessageBox.StandardButton.Yes
 
     def _confirm_branch(self, cap, current, slug, base):
         if cap.created is None:
@@ -850,14 +840,19 @@ class CentreColumn(QFrame):
                 return None
         default = cap.created.id_slug.split("-", 2)[2]
         registry = self.state.project.slide_ids_csv
-        proposal = slide_branch.branch(cap, current, registry, default, ())
+        root = self.state.project.root
+
+        def propose(name, selected):
+            return slide_branch.branch(cap, current, registry, name, selected)
+
+        propose(default, ())  # validate before opening the sheet
         deck = self._shown_deck()
         sources = slide_branch.switch_sources(cap, slug)
-        sheet = NewSlideVersionSheet(self.app, slug, base, default, sources, deck.path if deck else None,
-                                     self.state.project.root)
+        sheet = NewSlideVersionSheet(self.app, slug, base, default, sources, deck.path if deck else None, root,
+                                     lambda name, selected: revision_summary(propose(name, selected), current, root))
         if not sheet.exec():
             return None
-        return slide_branch.branch(proposal, current, registry, sheet.slug, sheet.sources)
+        return propose(sheet.slug, sheet.sources)
 
     def _revision_done(self, action, proposal, paths, open_after):
         current = paths[0]

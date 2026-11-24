@@ -6,9 +6,11 @@ content are offered, unticked.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QLineEdit, QVBoxLayout
 
 from ... import slide_add, slide_versioning
@@ -20,7 +22,8 @@ class NewSlideVersionSheet(ModalSheet):
     """After acceptance, `sources` holds the selected physical file paths."""
 
     def __init__(self, parent, id_slug: str, version: slide_versioning.Version, slug: str,
-                 sources: dict[Path, tuple[int, list[Path]]], edited_deck: Optional[Path], root: Path) -> None:
+                 sources: dict[Path, tuple[int, list[Path]]], edited_deck: Optional[Path], root: Path,
+                 preview: Callable[[str, list[Path]], str]) -> None:
         super().__init__("Save as a new slide", parent, width=520)
         body = Surface()
         layout = QVBoxLayout(body)
@@ -60,6 +63,21 @@ class NewSlideVersionSheet(ModalSheet):
             note = caption(f"Pinned calls keep their versions. Unticked files keep {id_slug}.")
             note.setWordWrap(True)
             layout.addWidget(note)
+        summary = caption()
+        summary.setTextFormat(Qt.TextFormat.PlainText)
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+
+        def refresh():
+            name = self.name_edit.text().strip()
+            text = preview(name if slide_add.SLUG_RE.fullmatch(name) else slug, self._selected_sources())
+            summary.setText(text)
+            summary.setVisible(bool(text))
+
+        self.name_edit.textChanged.connect(refresh)
+        for check in self._boxes.values():
+            check.toggled.connect(refresh)
+        refresh()
         self.problem = caption()
         self.problem.hide()
         layout.addWidget(self.problem)
@@ -72,11 +90,14 @@ class NewSlideVersionSheet(ModalSheet):
         self.slug = ""
         self.sources: list[Path] = []
 
+    def _selected_sources(self) -> list[Path]:
+        return [path for path, box in self._boxes.items() if box.isChecked()]
+
     def _on_ok(self) -> None:
         slug = self.name_edit.text().strip()
         if not slide_add.SLUG_RE.match(slug):
             show_problem(self.problem, "Use letters and digits, joined by single hyphens, e.g. Demo-revised.")
             return
         self.slug = slug
-        self.sources = [path for path, box in self._boxes.items() if box.isChecked()]
+        self.sources = self._selected_sources()
         self.accept()
