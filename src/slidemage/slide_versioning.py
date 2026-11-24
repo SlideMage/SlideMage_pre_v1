@@ -403,6 +403,7 @@ class Proposal:
     created: CreatedSlide | None = None
     usages: list[DeckUsage] = field(default_factory=list)
     translations: list[Translation] = field(default_factory=list)
+    has_translation: bool = False
     changed: tuple[Path, ...] = ()     # live, changed slides resolved for the originating jobs
     codes: tuple[str, ...] = ()
     backups: dict[Path, Path] = field(default_factory=dict)
@@ -521,15 +522,18 @@ def capture(ctx: ProjectContext, action: str, paths, *, jobs=(), approved: Propo
             backups[current] = backup
 
     usages, translations = [], []
-    if choose_calls:
+    has_translation = False
+    if choose_calls or action in ("overwrite", "restore", "revert"):
         slug = paths[0].name.removesuffix(slide_language.CURRENT_SUFFIX)
+        has_translation = bool(slide_language.translated_languages(ctx, slug))
+    if choose_calls:
         usages = slide_usage.revision_usages(scanned, slug)
         files = [(deck, calls, None, []) for deck, calls in scanned]
         translations = slide_usage.find_translations(ctx, slug, inputs[paths[0]], files=files, codes=codes)
         for partner in translations:
             read(partner.path)
     cap = Proposal({}, inputs, occurrences, frozenset(frozen), usages=usages, translations=translations,
-                   changed=changed, backups=backups, codes=codes)
+                   has_translation=has_translation, changed=changed, backups=backups, codes=codes)
     if action == "new_slide" or (approved and approved.created):
         from .slide_branch import capture_identity
         return capture_identity(ctx, cap, paths[0], approved.created if approved else None)
