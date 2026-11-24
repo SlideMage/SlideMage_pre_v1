@@ -72,8 +72,7 @@ def relative(root: Path, path: Path) -> str:
 
 
 def read_disk_text(path: Path) -> str:
-    """The text of a file on disk with "\\n" line ends; ToolError for a folder, a missing, huge or
-    binary file."""
+    """Read exact UTF-8 text. Refuse folders, missing, oversized and binary files."""
     if path.is_dir():
         raise ToolError(f"{path.name} is a folder. find_files lists what is in it.")
     if not path.is_file():
@@ -84,7 +83,7 @@ def read_disk_text(path: Path) -> str:
     if b"\0" in data[:8192]:
         raise ToolError(f"{path.name} is not a text file.")
     try:
-        return data.decode("utf-8").replace("\r\n", "\n")
+        return data.decode("utf-8")
     except UnicodeDecodeError:
         raise ToolError(f"{path.name} is not UTF-8 text.") from None
 
@@ -94,12 +93,13 @@ def current_text(workspace: Workspace, path: Path) -> str:
     return current_revision(workspace, path)[0]
 
 
-def current_revision(workspace: Workspace, path: Path) -> tuple[str, str]:
+def current_revision(workspace: Workspace, path: Path, *, exact: bool = False) -> tuple[str, str]:
     """The text and the version checked; GUI buffers sync and snapshot on the GUI thread."""
     if workspace.is_open(path):
         text, dirty = workspace.buffer_snapshot(path)
         return text, "editor (unsaved)" if dirty else "file"
-    return read_disk_text(path), "file"
+    raw = read_disk_text(path)
+    return (raw if exact else raw.replace("\r\n", "\n")), "file"
 
 
 def _binary_file(path: Path, limit: int) -> Path:

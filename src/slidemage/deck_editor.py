@@ -28,10 +28,17 @@ from pathlib import Path
 from typing import Optional
 
 from .project import ProjectContext
-from .fileio import StaleFileError as StaleFileError, read_text_exact, write_text_exact
+from .fileio import Edits, StaleFileError as StaleFileError, write_texts
 from .deck_scan import DOCUMENT_BEGIN_LINE_RE, DOCUMENT_END_RE, Chapter, Deck, parse_chapters, SECTION_RE, find_decktags
 from .slide_language import FROZEN_RE, current_name, frozen_name
 from .tex_source import COMMENT_RE, INPUT_RE, is_commented
+
+
+@dataclass
+class DeckUndo:
+    """A reversible edit of existing project files. New library files stay on disk."""
+    label: str
+    edits: Edits
 
 
 # Macros that take a pinned version as a second brace argument.
@@ -431,19 +438,9 @@ def format_call(macro: str, id_slug: str, version: Optional[str] = None, conditi
 
 
 def apply(deck_path: Path, expected_text: str, mutate) -> str:
-    """Shared stale-check-then-write path for every mutating function
-    below: re-reads the file, verifies it still matches expected_text (the
-    GUI tab's own last-loaded copy) before touching anything, applies
-    `mutate(text) -> new_text`, writes the result, and returns it so the
-    caller can refresh its own cached copy."""
-    current = read_text_exact(deck_path)
-    if current != expected_text:
-        raise StaleFileError(
-            f"{deck_path.name} changed on disk since it was last loaded -- "
-            "reload the deck and retry."
-        )
-    new_text = mutate(current)
-    write_text_exact(deck_path, new_text, expected_text=expected_text)   # re-checked at the commit
+    """Commit a rewrite based on the caller's exact snapshot."""
+    new_text = mutate(expected_text)
+    write_texts({deck_path: (expected_text, new_text)})
     return new_text
 
 
@@ -550,16 +547,18 @@ def change_slide_call_variant(
     new_conditions: Optional[list] = None,
     new_steps: Optional[str] = None,
 ) -> str:
+    return apply(deck_path, expected_text, lambda text: replace_call_variant(
+        text, call, new_macro, new_version, new_conditions, new_steps))
+
+
+def replace_call_variant(text: str, call: SlideCall, new_macro: str, new_version: Optional[str] = None,
+                         new_conditions: Optional[list] = None, new_steps: Optional[str] = None) -> str:
     if not call.editable:
         raise ValueError(f"can't change this call -- {call.readonly_reason}")
     if new_macro == "slidestep":
         new_steps = normalize_steps(new_steps or DEFAULT_STEPS)
-    new_token = format_call(new_macro, call.id_slug, new_version, new_conditions, new_steps)
-
-    def mutate(text: str) -> str:
-        return text[: call.call_start] + new_token + text[call.call_end :]
-
-    return apply(deck_path, expected_text, mutate)
+    token = format_call(new_macro, call.id_slug, new_version, new_conditions, new_steps)
+    return text[:call.call_start] + token + text[call.call_end:]
 
 
 def retarget_slide_calls(deck_path: Path, expected_text: str, calls: list[SlideCall], new_id_slug: str) -> str:
@@ -991,15 +990,6 @@ def move_slide_past_section(deck_path: Path, expected_text: str, call: SlideCall
                 + first_body + text[second_start + len(second_body):])
 
     return apply(deck_path, expected_text, mutate)
-
-
-def restore_deck_text(deck_path: Path, expected_text: str, previous_text: str) -> str:
-    """Write back a whole-file snapshot captured before some earlier edit --
-    the slide list's Undo (its own undo stack) is the only caller. Goes through the same stale-check-then-write path
-    as every other mutator here, so undo refuses (rather than silently
-    clobbering) if the file changed on disk since the edit being undone --
-    e.g. a Refresh picked up an outside edit in between."""
-    return apply(deck_path, expected_text, lambda _text: previous_text)
 
 
 def insert_slide_call(

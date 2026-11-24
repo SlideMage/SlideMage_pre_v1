@@ -59,7 +59,7 @@ def test_only_the_decks_asked_for_load_the_new_slide_and_pinned_calls_stay(proje
     assert f"\\slide{{{new}}}" in talk and f"\\slidestep{{{new}}}[instructor]{{2}}" in talk
     assert f"\\slideversion{{{OLD}}}{{1-0-0}}" in talk                       # a pinned version stays the old slide's
     assert f"\\conditionalslide[after-course]{{{OLD}}}" in deck_text(project, "course")
-    assert result.decks == {"talk": 2} and result.previous_texts == {"talk": talk_before}
+    assert result.decks == {"talk": 2} and result.previous_texts["talk"].edits == {project.decks_dir / "talk.tex": (talk_before, talk)}
 
 
 def test_other_decks_can_switch_too(project):

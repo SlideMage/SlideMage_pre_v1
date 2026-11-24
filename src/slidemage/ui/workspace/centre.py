@@ -262,7 +262,7 @@ class CentreColumn(QFrame):
 
     # -- what the window asks ----------------------------------------------------------
 
-    def open_file(self, path: Path, on_saved: Optional[Callable[[str], None]] = None,
+    def open_file(self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None,
                   line: Optional[int] = None, *, keep_mode: bool = False, tab: bool = False,
                   occurrence: Optional[tuple] = None) -> None:
         """Show `path` in the Source view. A file that is no slide (a deck's source, SlideMage.bib, test-slides.tex)
@@ -272,7 +272,7 @@ class CentreColumn(QFrame):
         gets a tab of its own instead (selected when it has one), which does not change the focused slide; it opens in
         the Source view when `line` says where to go or the file is a frozen version, else in the mode of the tab it
         was asked from. `occurrence` is the deck row (SlideRow.key) it was opened from.
-        `on_saved(previous_text)` runs after each save of it; `line`
+        `on_saved((before, after))` runs after each save of it; `line`
         puts the cursor there. With the Preview alone on show (`keep_mode`) the file only becomes the centre's path:
         its editor is built when the Source view is shown (refresh()), unless `on_saved` or `line` need it now, as
         they live on the editor. The views are refreshed unless the focus click had already put them there."""
@@ -302,7 +302,7 @@ class CentreColumn(QFrame):
         if line is not None and self.source.current is not None:
             self.source.current.editor.go_to_line(line)
 
-    def _open_file_tab(self, path: Path, on_saved: Optional[Callable[[str], None]], line: Optional[int], *,
+    def _open_file_tab(self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]], line: Optional[int], *,
                        slide: bool = False, occurrence: Optional[tuple] = None) -> None:
         """Show the file tab of `path`, opening it (at the end of the strip) unless it has one. A slide's tab starts in
         the Source view when there is a line to go to or the file is a frozen version, else in the mode shown now."""

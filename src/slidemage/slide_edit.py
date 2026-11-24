@@ -349,7 +349,7 @@ def apply(plan: SlideEdit) -> SlideEditResult:
             fileio.write_texts(plan.texts)
             texts_written = True
         except Exception as exc:
-            if "Could not restore" in str(exc):
+            if isinstance(exc, fileio.PartialWriteError) and len(exc.restored) < len(exc.written):
                 raise SlideEditError(f"{plan.what} failed while writing the decks: {exc}", clean=False) from exc
             raise fail("writing the decks", exc) from exc
     for src, dest in plan.moves:

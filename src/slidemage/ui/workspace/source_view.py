@@ -260,7 +260,7 @@ class SourcePane(Surface):
             file._schedule_autosave()
         self._on_modified()
 
-    def _add_file(self, path: Path, on_saved: Optional[Callable[[str], None]] = None) -> SourceFile:
+    def _add_file(self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None) -> SourceFile:
         file = SourceFile(self.app, path, on_saved, on_open=self.app.open_slide_editor)
         file.modified_changed.connect(self._on_modified)
         file.conflict_changed.connect(self._on_modified)
@@ -281,7 +281,7 @@ class SourcePane(Surface):
         self._stack.addWidget(file)
         return file
 
-    def show_path(self, path: Optional[Path], on_saved: Optional[Callable[[str], None]] = None) -> None:
+    def show_path(self, path: Optional[Path], on_saved: Optional[Callable[[tuple[str, str]], None]] = None) -> None:
         """Show `path` (None: nothing). An `on_saved` given for a file that is open
         replaces the one it has."""
         if path is None:

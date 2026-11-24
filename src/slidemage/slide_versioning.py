@@ -8,18 +8,7 @@ made on purpose, with "Update Version" (update_version()). The version line
 then says what the content is: \\setSlideVersion{1-2-0} is version 1.2.0
 itself, \\setSlideVersion{1-2-0+} (footer "v1.2.0+") has changed since
 1.2.0. The first autosave after a version freezes it, if it is not frozen
-yet (prepare_autosave()), so a version's content is always kept. What
-follows describes the earlier Save-time workflow this grew from.
-
-Before this, freezing a slide's outgoing content as a numbered version was
-a manual step (R_Slidemaster's slide.archive() / slide.new()'s "before
-making a significant revision" convention -- see README.md's "Naming and
-versioning convention"). This module automates it: SlideMage's own
-Save button, for a slide's own current.tex, asks how significant the
-change is (major/minor/patch/overwrite) and does the freeze + version-bump
-bookkeeping itself. The frozen "-vX-Y-Z.tex" file is always a byte-exact
-copy of whatever was on disk immediately before the save (shutil.copy2,
-same as deck_duplicate.py) -- never rewritten, never re-encoded.
+yet (prepare_autosave()), so a version's content is always kept.
 
 The tracked version itself lives inside current.tex as a
 \\setSlideVersion{X-Y-Z} line (SlideMage_base.tex), the same
@@ -34,10 +23,11 @@ file's own comments).
 from __future__ import annotations
 
 import re
-import shutil
 from pathlib import Path
 from typing import Literal, Optional
 
+from .fileio import Edits, StaleFileError, read_text_exact
+from . import slide_source
 from .project import ProjectContext
 from .slide_language import FROZEN_RE, frozen_name
 from .tex_source import is_commented
@@ -156,46 +146,32 @@ def set_marker(text: str, version: Version, changed: bool = False) -> str:
     return "".join(lines)
 
 
-def freeze_slide(current_path: Path, id_slug: str, version: Version) -> Optional[Path]:
-    """Copy current_path's own on-disk bytes, verbatim, to
-    slides/<id_slug>-v<version>.tex, right before it gets overwritten by
-    a new save. Returns the frozen file's path, or None if either nothing
-    was on disk yet to freeze (a brand new slide's very first save) or a
-    file already exists there -- shouldn't happen in normal use (a given
-    (slide, version) pair is only ever frozen once, exactly when
-    current.tex is about to move past it), but silently clobbering real
-    history would be a far worse failure mode than just leaving it alone
-    and letting the caller decide how to report it.
-    """
-    if not current_path.exists():
-        return None
-    dest = current_path.parent / frozen_name(id_slug, format_hyphen(version))
-    if dest.exists():
-        return None
-    shutil.copy2(str(current_path), str(dest))
-    return dest
-
-
 def frozen_path(current_path: Path, id_slug: str, version: Version) -> Path:
     return current_path.parent / frozen_name(id_slug, format_hyphen(version))
 
 
-def prepare_autosave(current_path: Path, id_slug: str, disk_text: str, new_text: str) -> tuple[str, Optional[Version]]:
-    """What an autosave of a slide's current file writes (`new_text` with the
-    version line marked "+": changed since), and the version the file on disk
-    must be frozen as first, or None. That is the version on its line when it
-    has no "+" and is not frozen yet: a slide saved before continuous saving,
-    a restored one, or one never tracked (as 1.0.0)."""
+def _base_file(current_path: Path, id_slug: str, text: str) -> tuple[Path, str | None]:
+    base = parse_version(text) or DEFAULT_BASELINE
+    path = frozen_path(current_path, id_slug, base)
+    try:
+        return path, read_text_exact(path)
+    except FileNotFoundError:
+        return path, None
+
+
+def prepare_autosave(disk_text: str, new_text: str, frozen_text: str | None) -> tuple[str, bool]:
+    """Return the editor text to save and whether the captured original needs a first freeze."""
     marker = parse_marker(disk_text)
-    version = marker[0] if marker is not None else DEFAULT_BASELINE
-    changed = marker is not None and marker[1]
-    frozen = frozen_path(current_path, id_slug, version)
-    freeze_as = None if changed or frozen.exists() else version
-    if freeze_as is None and frozen.exists():
-        from . import slide_source
-        if not _changed_since(slide_source.read_slide_source(frozen)[0], new_text):
-            return set_marker(new_text, version), None      # back to the frozen content (a revert): no "+"
-    return set_marker(new_text, version, changed=True), freeze_as
+    version = marker[0] if marker else DEFAULT_BASELINE
+    freeze = frozen_text is None and (marker is None or not marker[1])
+    changed = frozen_text is None or _changed_since(frozen_text, new_text)
+    return set_marker(new_text, version, changed=changed), freeze
+
+
+def autosave_text(path: Path, id_slug: str, disk_text: str, new_text: str) -> str:
+    """The marked text a preview of the current editor buffer will render."""
+    _, frozen = _base_file(path, id_slug, disk_text)
+    return prepare_autosave(disk_text, new_text, frozen)[0]
 
 
 def without_plus(text: str) -> str:
@@ -224,25 +200,21 @@ def is_current_slide(path: Path) -> bool:
 
 def save_slide(ctx: ProjectContext, path: Path, new_text: str, eol: str, expected_text: str, *,
                backup: bool = True, mark: bool = True) -> tuple[str, Optional[Path], Optional[Path]]:
-    """Write `new_text` to `path` through slide_source.save_slide_source(), refusing a stale file
-    (`expected_text`, compared without the "+"). A slide's current file gets the "+" and, first,
-    the freeze prepare_autosave() asks for. Every in-app write of a slide's text goes this way;
-    update_version() and restore_version() set the version line themselves; `mark=False` (an undo,
-    a rollback: an earlier text put back exactly) writes `new_text` as it is. Returns (the text
-    written, the backup or None, the file frozen first or None). Raises StaleFileError."""
-    from . import slide_source
-
-    disk_text = slide_source.read_slide_source(path)[0] if path.exists() else expected_text
-    if without_plus(disk_text) != without_plus(expected_text):
-        slide_source.check_fresh(path, expected_text)     # raises StaleFileError, with its message
+    """Save from an exact disk snapshot. Return editor text, backup path and first freeze."""
+    new_text = new_text.replace("\r\n", "\n")
+    edits: Edits = {}
     frozen = None
     if mark and is_current_slide(path):
         from .slide_language import call_for_slide_path
-        id_slug = call_for_slide_path(path)[1]
-        new_text, freeze_as = prepare_autosave(path, id_slug, disk_text, new_text)
-        if freeze_as is not None:
-            frozen = freeze_slide(path, id_slug, freeze_as)
-    backup_path = slide_source.save_slide_source(ctx, path, new_text, eol, expected_text=disk_text, backup=backup)
+        base, base_text = _base_file(path, call_for_slide_path(path)[1], expected_text)
+        new_text, freeze = prepare_autosave(expected_text, new_text, base_text)
+        if freeze:
+            frozen = base
+            edits[base] = (None, expected_text)
+        elif base_text is not None:
+            edits[base] = (base_text, base_text)
+    edits[path] = (expected_text, new_text.replace("\n", eol))
+    backup_path = slide_source.commit_slide(ctx, path, edits, backup=backup)
     return new_text, backup_path, frozen
 
 
@@ -252,22 +224,22 @@ def mark_external_edit(ctx: ProjectContext, path: Path) -> bool:
     "+" on its version line now, so the footer and Update Version see it like an in-app edit. False when
     nothing was done (not a current slide, already marked, never frozen so nothing to compare with, or
     unchanged since its frozen version)."""
-    from . import slide_source
     from .slide_language import call_for_slide_path
 
     if not is_current_slide(path) or not path.is_file():
         return False
-    text, eol = slide_source.read_slide_source(path)
+    raw = read_text_exact(path)
+    text, eol = slide_source.editor_text(raw)
     marker = parse_marker(text)
     if marker is not None and marker[1]:
         return False
     version = marker[0] if marker is not None else DEFAULT_BASELINE
     id_slug = call_for_slide_path(path)[1]
-    frozen = frozen_path(path, id_slug, version)
-    if not frozen.exists() or not _changed_since(slide_source.read_slide_source(frozen)[0], text):
+    frozen, before = _base_file(path, id_slug, raw)
+    if before is None or not _changed_since(before, text):
         return False
-    slide_source.save_slide_source(ctx, path, set_marker(text, version, changed=True), eol,
-                                   expected_text=text, backup=False)
+    after = set_marker(text, version, changed=True).replace("\n", eol)
+    slide_source.commit_slide(ctx, path, {frozen: (before, before), path: (raw, after)}, backup=False)
     return True
 
 
@@ -275,7 +247,7 @@ def changed_slides(ctx: ProjectContext, deck, language: str) -> list[str]:
     """The id-slugs of the slides `deck` calls from their current file (not a pinned version) that
     carry a "+": changed since their last version, so what the deck compiles to is not a version
     any frozen file records. In the deck's order, each once."""
-    from . import deck_language, slide_language, slide_source
+    from . import deck_language, slide_language
 
     found: dict[str, None] = {}
     for slot in deck_language.deck_slots(ctx, deck, language):
@@ -295,7 +267,7 @@ def saved_versions(ctx: ProjectContext, deck, language: str) -> dict[str, str]:
     """{id-slug: its last version's frozen file name} for each slide `deck` calls with a "+" (changed_slides) whose
     frozen file is there: what a deck compile typesets instead of the slide's current file while Settings → General
     does not compile the changes (saved_version_lines). A slide whose frozen file is missing keeps its current file."""
-    from . import slide_language, slide_source
+    from . import slide_language
 
     found = {}
     for slug in changed_slides(ctx, deck, language):
@@ -338,67 +310,62 @@ def _changed_since(frozen_text: str, text: str) -> bool:
     return not (stripped is not None and remove_final_flag(text) is None and _content(stripped) == _content(text))
 
 
-def plan_update(current_path: Path, id_slug: str, text: str, level: BumpLevel) -> tuple[Version, Version]:
-    """(the version Update Version makes of `text`, the version it moves on
-    from). With no "+" and that version not frozen yet, it is frozen as it
-    is: both are the same. A text without "+" that differs from its frozen
-    version (an edit made outside the app: Claude Code in the terminal) has
-    changed too. Raises ValueError when there is nothing to make a version
-    of, or the new version is frozen already (a number is never reused)."""
-    from . import slide_source
+def _updated_version(id_slug: str, raw: str, base_text: str | None, level: BumpLevel) -> tuple[Version, Version]:
+    marker = parse_marker(raw)
+    base = marker[0] if marker else DEFAULT_BASELINE
+    if (marker and marker[1]) or (base_text is not None and _changed_since(base_text, raw)):
+        return bump(base, level), base
+    if base_text is None:
+        return base, base
+    raise ValueError(f"{id_slug} has not changed since v{format_dot(base)}.")
 
-    marker = parse_marker(text)
-    base = marker[0] if marker is not None else DEFAULT_BASELINE
-    base_path = frozen_path(current_path, id_slug, base)
-    changed = marker is not None and marker[1] or (
-        base_path.exists() and _changed_since(slide_source.read_slide_source(base_path)[0], text))
-    if changed:
-        new = bump(base, level)
-    elif not base_path.exists():
-        new = base
-    else:
-        raise ValueError(f"{id_slug} has not changed since v{format_dot(base)}.")
+
+def plan_update(current_path: Path, id_slug: str, text: str, level: BumpLevel) -> tuple[Version, Version]:
+    """Read-only version prediction for UI hints."""
+    _, base_text = _base_file(current_path, id_slug, text)
+    new, base = _updated_version(id_slug, text, base_text, level)
     if frozen_path(current_path, id_slug, new).exists():
         raise ValueError(f"v{format_dot(new)} of {id_slug} is frozen already, so the current content cannot be.")
     return new, base
 
 
-def update_version(ctx: ProjectContext, current_path: Path, id_slug: str, level: BumpLevel) -> tuple[Path, Version, Version]:
-    """"Update Version": the slide's current content becomes version
-    plan_update() says, written without "+" and frozen as that version.
-    Returns (the frozen file, the new version, the version moved on from:
-    what decks that keep the old content pin)."""
-    from . import slide_source
+def _marked_raw(raw: str, version: Version) -> str:
+    text, eol = slide_source.editor_text(raw)
+    marked = set_marker(text, version)
+    return raw if marked == text else marked.replace("\n", eol)
 
-    text, eol = slide_source.read_slide_source(current_path)
-    new, base = plan_update(current_path, id_slug, text, level)
-    new_text = set_marker(text, new)
-    if new_text != text:
-        slide_source.save_slide_source(ctx, current_path, new_text, eol, expected_text=text)
-    frozen = freeze_slide(current_path, id_slug, new)
-    if frozen is None:
-        raise ValueError(f"v{format_dot(new)} of {id_slug} could not be frozen.")
+
+def version_edits(current: Path, raw: str, frozen: Path, frozen_before: str | None, version: Version) -> Edits:
+    """Patch and Overwrite publish identical frozen and current content."""
+    after = _marked_raw(raw, version)
+    return {frozen: (frozen_before, after), current: (raw, after)}
+
+
+def update_version(ctx: ProjectContext, current_path: Path, id_slug: str, level: BumpLevel) -> tuple[Path, Version, Version]:
+    raw = read_text_exact(current_path)
+    base_path, base_text = _base_file(current_path, id_slug, raw)
+    new, base = _updated_version(id_slug, raw, base_text, level)
+    frozen = frozen_path(current_path, id_slug, new)
+    if frozen.exists():
+        raise ValueError(f"v{format_dot(new)} of {id_slug} is frozen already, so the current content cannot be.")
+    edits = version_edits(current_path, raw, frozen, None, new)
+    if base_text is not None:
+        edits[base_path] = (base_text, base_text)
+    try:
+        slide_source.commit_slide(ctx, current_path, edits, backup=raw != edits[current_path][1])
+    except OSError as exc:
+        raise ValueError(str(exc)) from exc  # the current Patch dialog reports ValueError
     return frozen, new, base
 
 
 def overwrite_version(ctx: ProjectContext, current_path: Path, id_slug: str) -> Version:
-    """Update version -> Overwrite (v8.59.0): the slide's current content replaces the frozen version it was changed
-    from (the version its "+" is on), which keeps its number; the current file is written without the "+". Decks
-    pinned to that version get the change too. Returns the version. Raises ValueError when nothing changed since."""
-    from . import slide_source
-
-    text, eol = slide_source.read_slide_source(current_path)
-    marker = parse_marker(text)
-    base = marker[0] if marker is not None else DEFAULT_BASELINE
-    base_path = frozen_path(current_path, id_slug, base)
-    changed = marker is not None and marker[1] or (
-        base_path.exists() and _changed_since(slide_source.read_slide_source(base_path)[0], text))
-    if not changed:
+    raw = read_text_exact(current_path)
+    frozen, before = _base_file(current_path, id_slug, raw)
+    new, base = _updated_version(id_slug, raw, before, "patch")
+    if new == base:
         raise ValueError(f"{id_slug} has not changed since v{format_dot(base)}.")
-    new_text = set_marker(text, base)
-    if new_text != text:
-        slide_source.save_slide_source(ctx, current_path, new_text, eol, expected_text=text)
-    shutil.copy2(str(current_path), str(base_path))
+    edits = version_edits(current_path, raw, frozen, before, base)
+    slide_source.commit_slide(ctx, current_path, edits, backup=raw != edits[current_path][1])
     return base
 
 
@@ -407,12 +374,12 @@ def revert_to_version(ctx: ProjectContext, current_path: Path, id_slug: str) -> 
     its own header and dropping the "+": the edits are elsewhere now (Update version → New slide, v8.58.0). No
     version number is used up, unlike restore_version(). Returns that version. Raises ValueError when the slide
     has no frozen version to go back to."""
-    from . import slide_source
 
-    cur_text, eol = slide_source.read_slide_source(current_path)
+    raw = read_text_exact(current_path)
+    cur_text, eol = slide_source.editor_text(raw)
     new_text, base = reverted_text(current_path, id_slug, cur_text)
     if new_text != cur_text:
-        slide_source.save_slide_source(ctx, current_path, new_text, eol, expected_text=cur_text)
+        slide_source.save_slide_source(ctx, current_path, new_text, eol, expected_text=raw)
     return base
 
 
@@ -420,19 +387,23 @@ def reverted_text(current_path: Path, id_slug: str, cur_text: str) -> tuple[str,
     """(`cur_text` given back the content of the version it was changed from, keeping its own header and
     without the "+", that version). Nothing is written: revert_to_version() writes it, the Source view puts it
     into the editor as one undoable edit. Raises ValueError when there is no frozen version to go back to."""
-    from . import slide_source
+    _, old_raw = _base_file(current_path, id_slug, cur_text)
+    base = parse_version(cur_text) or DEFAULT_BASELINE
+    if old_raw is None:
+        raise ValueError(f"{id_slug} has no frozen v{format_dot(base)} to go back to.")
+    return _restore_content(cur_text, slide_source.editor_text(old_raw)[0], base), base
+
+
+def _restore_content(current: str, old: str, version: Version) -> str:
+    """Use the selected version's body and keep the current slide's deck header."""
     from .deck_headers import HEADER_RE
 
-    marker = parse_marker(cur_text)
-    base = marker[0] if marker is not None else DEFAULT_BASELINE
-    base_path = frozen_path(current_path, id_slug, base)
-    if not base_path.exists():
-        raise ValueError(f"{id_slug} has no frozen v{format_dot(base)} to go back to.")
-    new_text = strip_marker(slide_source.read_slide_source(base_path)[0])
-    header = HEADER_RE.search(cur_text)
+    restored = strip_marker(old)
+    header = HEADER_RE.search(current)
     if header:
-        new_text = HEADER_RE.sub(lambda _m: header.group(0), new_text, count=1)             if HEADER_RE.search(new_text) else header.group(0) + new_text
-    return set_marker(new_text, base), base
+        restored = (HEADER_RE.sub(lambda _m: header.group(0), restored, count=1)
+                    if HEADER_RE.search(restored) else header.group(0) + restored)
+    return set_marker(restored, version)
 
 
 class RestoreError(ValueError):
@@ -457,45 +428,40 @@ def restore_version(ctx: ProjectContext, current_path: Path, id_slug: str, versi
     Returns (archived file or None, the new version). Raises RestoreError if
     the slide already has that content or the archive name is taken by
     different content."""
-    from . import slide_source
-    from .deck_headers import HEADER_RE
+    raw = read_text_exact(current_path)
+    old_raw = read_text_exact(version_path)
+    known = [tuple(map(int, m.group(1).split("-"))) for p in current_path.parent.glob(f"{id_slug}-v*.tex")
+             if (m := FROZEN_RE.search(p.name))]
+    marker = parse_marker(raw)
+    cur_version = marker[0] if marker else DEFAULT_BASELINE
+    highest = max([cur_version, *known])
+    archive_version = bump(highest, "patch") if marker and marker[1] else cur_version
+    archive = frozen_path(current_path, id_slug, archive_version)
+    try:
+        existing = read_text_exact(archive)
+    except FileNotFoundError:
+        existing = None
+    new = bump(max(highest, archive_version), "minor")
+    edits = restore_edits(current_path, raw, version_path, old_raw, archive, existing, archive_version, new)
+    try:
+        slide_source.commit_slide(ctx, current_path, edits)
+    except (OSError, StaleFileError) as exc:
+        raise RestoreError(str(exc)) from exc
+    return archive if existing is None else None, new
 
-    cur_text, eol = slide_source.read_slide_source(current_path)
-    old_text, _ = slide_source.read_slide_source(version_path)
+
+def restore_edits(current: Path, raw: str, selected: Path, old_raw: str, archive: Path,
+                  existing: str | None, archive_version: Version, new: Version) -> Edits:
+    cur_text, eol = slide_source.editor_text(raw)
+    old_text, _ = slide_source.editor_text(old_raw)
     if strip_marker(cur_text).strip() == strip_marker(old_text).strip():
-        raise RestoreError(f"{current_path.name} already has the content of {version_path.name}.")
-    marker = parse_marker(cur_text)
-    cur_version = marker[0] if marker is not None else DEFAULT_BASELINE
-    known = [cur_version]
-    for path in current_path.parent.glob(f"{id_slug}-v*.tex"):
-        m = FROZEN_RE.search(path.name)
-        if m:
-            known.append(tuple(int(part) for part in m.group(1).split("-")))
-    if marker is not None and marker[1]:
-        # Changed since its version: archived as a version of its own, the next patch above every known one.
-        cur_version = bump(max(known), "patch")
-        marked = set_marker(cur_text, cur_version)
-        slide_source.save_slide_source(ctx, current_path, marked, eol, expected_text=cur_text)
-        cur_text = marked
-        known.append(cur_version)
-    new_version = bump(max(known), "minor")
-
-    archive = current_path.parent / frozen_name(id_slug, format_hyphen(cur_version))
-    archived: Optional[Path] = None
-    if archive.exists():
-        frozen_text, _ = slide_source.read_slide_source(archive)
-        if strip_marker(frozen_text).strip() != strip_marker(cur_text).strip():
-            raise RestoreError(
-                f"{archive.name} already exists with different content, so the current "
-                f"version cannot be archived under that name.")
-    else:
-        archived = freeze_slide(current_path, id_slug, cur_version)
-
-    new_text = strip_marker(old_text)
-    header = HEADER_RE.search(cur_text)
-    if header:
-        new_text = HEADER_RE.sub(lambda _m: header.group(0), new_text, count=1) \
-            if HEADER_RE.search(new_text) else header.group(0) + new_text
-    new_text = set_marker(new_text, new_version)
-    slide_source.save_slide_source(ctx, current_path, new_text, eol, expected_text=cur_text)
-    return archived, new_version
+        raise RestoreError(f"{current.name} already has the content of {selected.name}.")
+    if existing is not None and strip_marker(slide_source.editor_text(existing)[0]).strip() != strip_marker(cur_text).strip():
+        raise RestoreError(f"{archive.name} already exists with different content, so the current "
+                           "version cannot be archived under that name.")
+    marker = parse_marker(raw)
+    archived = _marked_raw(raw, archive_version) if marker and marker[1] else raw
+    restored = _restore_content(cur_text, old_text, new).replace("\n", eol)
+    return {archive: (existing, archived if existing is None else existing),
+            selected: (old_raw, old_raw),
+            current: (raw, restored)}

@@ -1688,7 +1688,7 @@ class PreviewPane(Surface):
         render_text = text
         if text != saved_text and slide_versioning.is_current_slide(path):
             # Autosave adds the version marker; capture the same text now so its later write is a store hit.
-            render_text, _ = slide_versioning.prepare_autosave(path, target.id_slug, saved_text, text)
+            render_text = slide_versioning.autosave_text(path, target.id_slug, saved_text, text)
         job = self._job(target, revision_text=text, buffer_text=text,
                         note="Rendered from the editor buffer, not the saved file" if text != saved_text else "")
         job.request = self._renders.request(target, render_text, self.state.view, self.language, self.app.log,

@@ -25,7 +25,7 @@ class Branched:
     created: slide_add.CreatedSlide
     reverted_to: slide_versioning.Version             # the version the old slide is back at
     decks: dict[str, int] = field(default_factory=dict)   # deck name -> calls now loading the new slide
-    previous_texts: dict[str, str] = field(default_factory=dict)   # deck name -> its text before (for Undo)
+    previous_texts: dict[str, deck_editor.DeckUndo] = field(default_factory=dict)   # switched deck name -> shared Undo entry
 
 
 def following_calls(usage: slide_usage.DeckUsage) -> list:
@@ -63,13 +63,15 @@ def save_as_new_slide(ctx: ProjectContext, id_slug: str, slug: str, decks: Itera
         slide_add.remove_created(ctx, created)
         raise
     result = Branched(created, reverted)
+    undo = deck_editor.DeckUndo("Undo switched calls", {})
     wanted = set(decks)
     for usage in slide_usage.find_usage(ctx, id_slug):
         if usage.deck.name not in wanted:
             continue
         calls = following_calls(usage)
         if calls:
-            deck_editor.retarget_slide_calls(usage.deck.path, usage.deck.text, calls, created.id_slug)
+            after = deck_editor.retarget_slide_calls(usage.deck.path, usage.deck.text, calls, created.id_slug)
             result.decks[usage.deck.name] = len(calls)
-            result.previous_texts[usage.deck.name] = usage.deck.text
+            undo.edits[usage.deck.path] = (usage.deck.text, after)
+            result.previous_texts[usage.deck.name] = undo
     return result

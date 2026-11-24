@@ -35,7 +35,7 @@ import re
 from pathlib import Path
 from typing import Optional
 
-from .fileio import read_text_exact, write_text_exact
+from .fileio import read_text_exact, write_texts
 from . import deck_editor, deck_language, languages, slide_edit, slide_ids, slide_language
 from .project import ProjectContext
 
@@ -247,7 +247,7 @@ def _refresh_links(ctx: ProjectContext, missing: list[str]) -> int:
         new_text = slide_language.LANG_TRANSLATION_RE.sub(_lang_repl, new_text)
 
         if new_text != text:
-            write_text_exact(path, new_text)
+            write_texts({path: (text, new_text)})
             changed += 1
     return changed
 
@@ -288,7 +288,7 @@ def regenerate_translation_links(ctx: ProjectContext) -> tuple[int, list[str]]:
             else:
                 new_text = _star_text(text, bare_ids, group.original, [])
             if new_text != text:
-                write_text_exact(path, new_text)
+                write_texts({path: (text, new_text)})
                 changed += 1
     return changed, missing
 
@@ -310,7 +310,7 @@ def make_original(ctx: ProjectContext, id_slug: str) -> None:
         text = read_text_exact(path)
         new_text = _star_text(text, bare_ids, None if member == id_slug else id_slug, [])
         if new_text != text:
-            write_text_exact(path, new_text)
+            write_texts({path: (text, new_text)})
     regenerate_translation_links(ctx)
 
 

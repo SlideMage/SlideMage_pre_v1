@@ -144,3 +144,79 @@ def test_write_text_exact_writes_through_a_symlink(tmp_path):
         pytest.skip("no symlinks here")
     write_text_exact(link, "b")
     assert link.is_symlink() and target.read_bytes() == b"b"
+
+
+def test_missing_expected_file_is_stale(tmp_path):
+    from slidemage.fileio import StaleFileError, write_texts
+
+    path = tmp_path / "deleted"
+    with pytest.raises(StaleFileError):
+        write_texts({path: ("loaded", "edited")})
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("outside_edit", [False, True])
+def test_rollback_preserves_prerequisites_at_first_conflict(tmp_path, monkeypatch, outside_edit):
+    from slidemage.fileio import PartialWriteError, write_texts, writer_stamp
+
+    slide, deck, last, registry = (tmp_path / name for name in ("slide", "deck", "last", "registry"))
+    link = os.link
+
+    def publish(staged, target):
+        if target == registry:
+            assert staged.parent == target.parent and staged.read_bytes() == b"after"
+            registry.write_bytes(b"outside registry")
+            if outside_edit:
+                deck.write_bytes(b"outside edit")
+        link(staged, target)
+
+    monkeypatch.setattr(os, "link", publish)
+    stamp = writer_stamp()
+    with pytest.raises(PartialWriteError) as error:
+        write_texts({slide: (None, "new slide"), deck: (None, "calls slide"),
+                     last: (None, "later"), registry: (None, "after")}, expected_stamp=stamp)
+    assert error.value.written == (slide, deck, last)
+    assert error.value.restored == ((last,) if outside_edit else (last, deck, slide))
+    assert not last.exists() and registry.read_bytes() == b"outside registry"
+    if outside_edit:
+        assert slide.read_bytes() == b"new slide" and deck.read_bytes() == b"outside edit"
+        assert writer_stamp() != stamp
+    else:
+        assert not deck.exists() and not slide.exists()
+
+
+def test_competing_writers_only_commit_one_snapshot(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from slidemage.fileio import StaleFileError, write_texts, writer_stamp
+
+    deck = tmp_path / "deck"
+    deck.write_bytes(b"before")
+    publishing, competing, second_replaced = Event(), Event(), Event()
+    replace = os.replace
+
+    def publish(staged, path):
+        if staged.read_bytes() == b"one":
+            publishing.set()
+            assert competing.wait(5)
+            second_replaced.wait(0.2)  # without serialization both writers can enter os.replace
+        else:
+            second_replaced.set()
+        replace(staged, path)
+
+    def compete():
+        competing.set()
+        write_texts({deck: ("before", "two")})
+
+    stamp = writer_stamp()
+    monkeypatch.setattr(os, "replace", publish)
+    with ThreadPoolExecutor(2) as pool:
+        first = pool.submit(write_texts, {deck: ("before", "one")})
+        assert publishing.wait(5)
+        second = pool.submit(compete)
+        first.result()
+        with pytest.raises(StaleFileError):
+            second.result()
+    assert not second_replaced.is_set() and deck.read_bytes() == b"one"
+    with pytest.raises(StaleFileError):
+        write_texts({}, expected_stamp=stamp)

@@ -32,6 +32,7 @@ from typing import Optional
 
 from . import deck_editor, deck_language, languages, slide_language, slide_versioning
 from .deck_scan import Deck, deck_from_text, read_deck, scan_decks
+from .fileio import write_texts
 from .project import ProjectContext
 
 PINNED = deck_editor.PINNED_TO_PLAIN
@@ -197,7 +198,8 @@ def set_pin(deck_path: Path, expected_text: str, calls: list[deck_editor.SlideCa
         else:
             macro = PINNABLE.get(call.macro) or (call.macro if call.macro in PINNED else None)
         if macro is not None:
-            text = deck_editor.change_slide_call_variant(deck_path, text, call, macro, new_version=version)
+            text = deck_editor.replace_call_variant(text, call, macro, new_version=version)
+    write_texts({deck_path: (expected_text, text)})
     return text
 
 

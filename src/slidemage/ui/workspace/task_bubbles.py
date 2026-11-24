@@ -162,6 +162,14 @@ class _Focus:
     path: Path
     id_slug: str
     text: str                  # as the Source view has it, unsaved edits included
+    raw: str                   # exact last save
+
+    def saved_raw(self) -> str:
+        text, eol = slide_source.editor_text(self.raw)
+        if self.text == text:
+            return self.raw
+        # The buffer may be saved and closed while the task runs. Only accept that exact save.
+        return slide_versioning.autosave_text(self.path, self.id_slug, self.raw, self.text).replace("\n", eol)
 
 
 @dataclass(frozen=True)
@@ -184,7 +192,7 @@ class _Capture:
     sent: str                  # what the model works on: `text`, or a body
     request: str
     language: str              # a translation's: the language to translate into, else ""
-    eol: str                   # of the file: the line ends of a new slide
+    raw_text: str              # exact disk snapshot, or the captured buffer as autosave would write it
     deck_path: Path | None
     span: tuple[int, int] | None = None   # a selection's range in `text`: the task is on that part only
     instruction: str = ""      # of a rewrite: what it should do; of a translation: the language it goes into
@@ -195,7 +203,10 @@ def _id_slug(path: Path) -> str:
 
 
 def _focus_at(window, path: Path) -> _Focus:
-    return _Focus(path, _id_slug(path), window.centre.slide_text(path))
+    file = window.centre.source.file_for(path)
+    raw = file.raw_text if file is not None else slide_source.read_text_exact(path)
+    text = file.editor.text() if file is not None else slide_source.editor_text(raw)[0]
+    return _Focus(path, _id_slug(path), text, raw)
 
 
 def _focus(window) -> _Focus | None:
@@ -401,7 +412,8 @@ def _capture_selection(window, task: ai_tasks.Task, instruction: str) -> _Captur
         request = ai_tasks.proofread_selection_request(
             text, start, end, slide_language.own_language(id_slug, codes) or codes[0], translation_style.address(window.project))
     deck = window.state.deck
-    return _Capture(task, path, id_slug, text, "", text, request, "", slide_source.read_slide_source(path)[1],
+    raw = _focus_at(window, path).saved_raw()
+    return _Capture(task, path, id_slug, text, "", text, request, "", raw,
                     deck.path if deck is not None else None, (start, end), instruction)
 
 
@@ -417,6 +429,7 @@ def _capture(window, task: ai_tasks.Task, focus: _Focus | None, instruction: str
     if not (known.fixable(focus.path, focus.text) if task is ai_tasks.READABLE
             else any(bubble.task is task for bubble in _offers(window.project, focus, links))):
         return None
+    target = focus
     path, id_slug, text, header, sent, language = focus.path, focus.id_slug, focus.text, "", focus.text, ""
     codes = languages.project_languages(window.project).codes
     own = slide_language.own_language(id_slug, codes)
@@ -429,7 +442,8 @@ def _capture(window, task: ai_tasks.Task, focus: _Focus | None, instruction: str
     elif task is ai_tasks.UPDATE_TRANSLATION:
         path, source_path = (focus.path, link.path) if link.is_translation else (link.path, focus.path)
         id_slug = _id_slug(path)
-        text = focus.text if path == focus.path else window.centre.slide_text(path)
+        target = focus if path == focus.path else _focus_at(window, path)
+        text = target.text
         source = focus.text if source_path == focus.path else window.centre.slide_text(source_path)
         header, sent = slide_ids.split_header(text)
         request = ai_tasks.update_request(
@@ -448,8 +462,9 @@ def _capture(window, task: ai_tasks.Task, focus: _Focus | None, instruction: str
     else:
         request = ai_tasks.note_request(text)
     deck = window.state.deck
+    raw = target.saved_raw()
     return _Capture(task, path, id_slug, text, header, sent, request, language,
-                    slide_source.read_slide_source(path)[1], deck.path if deck is not None else None,
+                    raw, deck.path if deck is not None else None,
                     instruction=language if task is ai_tasks.TRANSLATE else "")
 
 
@@ -1208,22 +1223,24 @@ class TaskRunner(QObject):
         """Whether the slide still has the text the task was started on (and a translation still has no partner). The
         "+" an autosave put on the version line meanwhile is no change."""
         window = self._window
-        now = window.centre.slide_text(capture.path)
-        return slide_versioning.without_plus(now) == slide_versioning.without_plus(capture.text) and not (
-            capture.language and slide_language.links_for(window.project).find(capture.id_slug, capture.language))
+        file = window.centre.source.file_for(capture.path)
+        if file is not None:
+            fresh = slide_versioning.without_plus(file.editor.text()) == slide_versioning.without_plus(capture.text)
+        else:
+            fresh = slide_source.read_text_exact(capture.path) == capture.raw_text
+        return fresh and not (capture.language and slide_language.links_for(window.project).find(
+            capture.id_slug, capture.language))
 
     def _write(self, capture: _Capture, result: str) -> EditApplied | None:
         """Put `result` in place of the captured text (after the part of it that was not sent) and show it; None if
         the file has changed. What Undo puts back."""
         new = capture.header + result
         try:
-            via_buffer = write_text(self._workspace, capture.path, capture.text, new,
-                                    kind="translation" if capture.task is ai_tasks.UPDATE_TRANSLATION else "edit",
-                                    source=capture.task.name)
+            return write_text(self._workspace, capture.path, capture.text, new, expected_raw=capture.raw_text,
+                              kind="translation" if capture.task is ai_tasks.UPDATE_TRANSLATION else "edit",
+                              source=capture.task.name)
         except ToolError:
             return None
-        # a file on disk is shown again by the refresh of its write
-        return EditApplied("", capture.path, capture.text, new, via_buffer)
 
     def _translate(self, capture: _Capture, translated: str) -> tuple[slide_add.CreatedSlide, list[str]] | None:
         """Create the partner slide from `translated`, link it to the source and add it to the deck that was open;
@@ -1233,13 +1250,13 @@ class TaskRunner(QObject):
         if not self._fresh(capture):
             return None
         created = slide_add.create_translation(
-            window.project, capture.id_slug, slide_add.slug_of(window.project, capture.id_slug), capture.language, translated.replace("\n", capture.eol))
+            window.project, capture.id_slug, slide_add.slug_of(window.project, capture.id_slug), capture.language, translated.replace("\n", slide_source.editor_text(capture.raw_text)[1]))
         ai_review.mark(window.project, created.path, "translation", capture.task.name)
         self._workspace.review_changed()
         linked = slide_ids.with_translation_backreference(capture.text, capture.language, created.id_slug)
         warnings = []
         try:
-            write_text(self._workspace, capture.path, capture.text, linked,
+            write_text(self._workspace, capture.path, capture.text, linked, expected_raw=capture.raw_text,
                        kind="translation", source=capture.task.name)
         except ToolError as exc:
             warnings.append(f"not linked to {capture.id_slug} ({exc})")
@@ -1263,5 +1280,6 @@ class TaskRunner(QObject):
             self._workspace.review_changed()
         except (deck_editor.StaleFileError, ValueError, OSError):
             return False
-        window.after_deck_edit(deck.path, f"Added \\slide{{{id_slug}}} to {deck.name}", previous_text=deck.text)
+        summary = f"Added \\slide{{{id_slug}}} to {deck.name}"
+        window.after_deck_edit(deck.path, summary, deck_editor.DeckUndo("Undo", {deck.path: (deck.text, updated)}))
         return True

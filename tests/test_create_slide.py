@@ -298,11 +298,12 @@ def test_shared_tail_uses_the_existing_edit_write_and_undo_path(env, buffer):
     from slidemage.ai.tools.slidemage import apply_slide
 
     path = env.root / "slides/abc-EN-Hello-current.tex"
-    before = path.read_text()
+    raw = path.read_bytes().decode()
+    before = raw.replace("\r\n", "\n")
     after = before.replace("First point", "Edited point")
     if buffer:
         env.workspace.open(path, before)
-    text, images = apply_slide(env.box.ctx, path, before, after)
+    text, images = apply_slide(env.box.ctx, path, before, after, expected_raw=raw)
     assert "Not reviewed" in text and images == [PNG]
     written = after if buffer else after.replace("\\setSlideVersion{1-0-0}", "\\setSlideVersion{1-0-0+}")
     assert (env.workspace.buffer_text(path) if buffer else path.read_text()) == written

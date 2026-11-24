@@ -45,7 +45,7 @@ class CentreTab:
     kind: str                                       # DECK (a deck's working tab) or FILE
     path: Optional[Path] = None                     # None for a working tab, which follows its deck's focused slide
     mode: str = "preview"                           # the mode it was last shown in
-    on_saved: Optional[Callable[[str], None]] = None    # runs after each save of the file (a deck's after_deck_edit)
+    on_saved: Optional[Callable[[tuple[str, str]], None]] = None    # runs after each save of the file (a deck's after_deck_edit)
     slide: bool = False                             # a file tab of a slide's file (current or a frozen version)
     occurrence: Optional[tuple] = None              # the deck row (SlideRow.key) it was opened from, if any
     context: object = FOLLOW                        # the deck it belongs to: a deck's Path, or None; FOLLOW (the deck on show) only before the window binds it
@@ -174,7 +174,7 @@ class CentreTabs(QObject):
     def tab_for(self, path: Path) -> Optional[CentreTab]:
         return next((t for t in self._tabs if t.kind == FILE and t.path == path), None)
 
-    def add_file(self, path: Path, on_saved: Optional[Callable[[str], None]] = None, *, slide: bool = False,
+    def add_file(self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None, *, slide: bool = False,
                  occurrence: Optional[tuple] = None, mode: str = "source") -> CentreTab:
         """The file tab of `path`, opened at the end of the strip unless it has one; it is not shown yet. `slide`:
         the file is a slide's, so the tab has every mode; it starts in `mode`."""

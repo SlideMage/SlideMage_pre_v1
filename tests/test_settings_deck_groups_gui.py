@@ -42,6 +42,10 @@ class FakeApp(QWidget):
         self.centre = SimpleNamespace(unsaved=lambda _path: False)
         self.reload_decks()
 
+    def after_deck_edit(self, path, summary, entry):
+        self.undo.append((path.name, summary, entry.edits[path][0]))
+        self.reload_decks()
+
     def reload_decks(self):
         self.deck_groups = deck_groups.load(self.project)
         self.decks = deck_scan.scan_decks(self.project)

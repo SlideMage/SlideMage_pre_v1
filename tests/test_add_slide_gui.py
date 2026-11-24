@@ -161,7 +161,8 @@ def test_a_new_slide_takes_its_slug_from_the_title_and_goes_into_the_deck(make, 
     created = next(p for p in project.slides.glob("*-DE-Growth-of-R-D-current.tex"))
     assert "\\quoteframe{" in created.read_text() and f"\\slide{{{created.name[:-len('-current.tex')]}}}" in deck_text(project)
     assert window.opened == [created] and window.edits[0][1].startswith("Added \\slide{")
-    assert window.edits[0][2] == HEAD + "\\slide{xyz-EN-Other}\n\\slide{abc-EN-Demo}\n\\end{document}\n"
+    assert window.edits[0][2].edits[project.deck_path][1] == deck_text(project)
+    assert window.edits[0][2].edits[project.deck_path][0] == HEAD + "\\slide{xyz-EN-Other}\n\\slide{abc-EN-Demo}\n\\end{document}\n"
     assert sheet.result() == sheet.DialogCode.Accepted
 
 
@@ -513,5 +514,3 @@ def test_inserting_a_block_writes_its_heading_and_call_at_the_chosen_position(ma
     assert block.read_text(encoding="utf-8").endswith("\\slide{ccc-DE-Drei}\n")
     assert window.edits == [(project.deck_path, "Added \\slideblock{Literature} to course", original)]
     assert window.opened == [] and sheet.result() == sheet.DialogCode.Accepted
-    deck_editor.restore_deck_text(project.deck_path, expected, original)
-    assert deck_text(project) == original
