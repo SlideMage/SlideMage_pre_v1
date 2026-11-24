@@ -338,3 +338,8 @@ def test_lint_reports_forbidden_block_content(ctx, extra):
     assert [(i.code, i.line, i.path) for i in result.errors] == [("block-content", 4, block)]
     assert extra in result.errors[0].message
     assert not result.warnings
+
+
+def test_the_journal_and_no_doi_citation_commands_count_as_citations():
+    text = "\\parenciteplusjournal{a2020} \\textciteplusjournal[p.~2]{b2021} \\fullcitenodoi{c2022}\n"
+    assert latex_lint.cited_keys(text) == ["a2020", "b2021", "c2022"]

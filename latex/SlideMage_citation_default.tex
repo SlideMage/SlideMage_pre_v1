@@ -165,3 +165,28 @@
 	\newunit
 	\finentry}
 }
+
+% Three more citation commands (SlideMage v0.17.44, direct request), appended to the format above:
+%   \fullcitenodoi{key}        the full reference of \fullcite without its DOI or URL
+%   \parenciteplusjournal{key} (Kaiser, 2022, Journal of Financial Economics)
+%   \textciteplusjournal{key}  Kaiser (2022, Journal of Financial Economics)
+% The two with the journal print nothing after the year for an entry without a journaltitle (a book, say).
+\appto{\SMBibliographyStyle}{%
+\DeclareCiteCommand{\fullcitenodoi}
+	{}
+	{\usedriver
+		{\DeclareNameAlias{sortname}{default}\clearfield{doi}\clearfield{url}\clearfield{eprint}}
+		{\thefield{entrytype}}}
+	{\multicitedelim}
+	{}
+\DeclareCiteCommand{\parenciteplusjournal}[\mkbibparens]
+	{\usebibmacro{prenote}}
+	{\usebibmacro{citeindex}\printtext[bibhyperref]{\usebibmacro{cite}\iffieldundef{journaltitle}{}{\addcomma\space\printfield{journaltitle}}}}
+	{\multicitedelim}
+	{\usebibmacro{postnote}}
+\DeclareCiteCommand{\textciteplusjournal}
+	{\usebibmacro{prenote}}
+	{\usebibmacro{citeindex}\printtext[bibhyperref]{\printnames{labelname}\addspace\mkbibparens{\printfield{labelyear}\printfield{extradate}\iffieldundef{journaltitle}{}{\addcomma\space\printfield{journaltitle}}}}}
+	{\multicitedelim}
+	{\usebibmacro{postnote}}
+}

@@ -133,7 +133,8 @@ _NON_TYPESET_OWNERS = {
     "includegraphics", "input", "include", "slideblock", "InputIfFileExists", "graphicspath",
     *deck_editor.ALL_MACROS, "setSlideID", "setSlideVersion", "chapterlogo",
     "fullbleedframe", "label", "ref", "pageref", "eqref", "hyperlink", "hypertarget",
-    "href", "url", "nolinkurl", "begin", "end", "cite", "fullcite", "parencite", "textcite",
+    "href", "url", "nolinkurl", "begin", "end", "cite", "fullcite", "fullcitenodoi", "parencite", "parenciteplusjournal",
+    "textcite", "textciteplusjournal",
     "autocite", "footcite", "citeauthor", "citeyear", "citetitle", "smartcite",
     "supercite", "tikzillustration", "tikz", "node", "draw", "fill", "path", "coordinate",
     "foreach", "tikzset", "pgfmathsetmacro", "pgfplotsset", "addplot", "setlength",
@@ -500,7 +501,7 @@ def _lex(text: str) -> tuple[LintIssue, ...]:
 # --------------------------------------------------------------------------
 
 _CITE_RE = re.compile(
-    r"\\(?:fullcite|cite|parencite|textcite|autocite|footcite|footfullcite|citeauthor|"
+    r"\\(?:fullcitenodoi|parenciteplusjournal|textciteplusjournal|fullcite|cite|parencite|textcite|autocite|footcite|footfullcite|citeauthor|"
     r"citeyear|citetitle|smartcite|supercite|Cite|Parencite|Textcite)\*?"
     r"(?:\[[^\]]*\]){0,2}\{([^{}]*)\}")
 _IMAGE_RES = (
