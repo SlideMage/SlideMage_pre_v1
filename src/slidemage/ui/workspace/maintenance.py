@@ -21,6 +21,7 @@ provides `project`, `log`, `update_check_done`, `compiling` and `relaunch_with_p
 """
 from __future__ import annotations
 
+import logging
 import sys
 import tempfile
 import threading
@@ -28,7 +29,7 @@ from functools import partial
 from pathlib import Path
 from typing import Optional
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QObject, QTimer
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ... import alt_images, app_settings, bundled_copies, compat, housekeeping, open_path, project, project_access
@@ -74,6 +75,28 @@ COMPAT_CHECK_DELAY_MS = 1000
 ACCESS_CHECK_DELAY_MS = 500
 ACCESS_CHECK_INTERVAL_MS = 60_000
 _logged = diagnostics.logged("maintenance")     # a debug line when a check at startup has run
+_log = logging.getLogger(__name__)
+
+
+def _deliver(window, signal, work, what: str, *, failed=None) -> None:
+    """Run `work()` off the GUI thread and emit its result through `signal` there. Any exception reaches `done`:
+    it is logged and handed on as the result (or as `failed(exc)`), so the signal always comes."""
+    def done(result, error) -> None:
+        if error is not None:
+            _log.error("%s failed", what, exc_info=error)
+            result = failed(error) if failed is not None else error
+        signal.emit(result)
+
+    run_in_background(work, done, parent=window if isinstance(window, QObject) else None, logger=_log)
+
+
+def _fire(work, what: str, *args) -> None:
+    """Run `work(*args)` off the GUI thread, with no result: an error is logged."""
+    def done(_result, error) -> None:
+        if error is not None:
+            _log.error("%s failed", what, exc_info=error)
+
+    run_in_background(lambda: work(*args), done, logger=_log)
 
 
 def schedule_access_check(window) -> None:
@@ -90,17 +113,8 @@ def check_project_access(window) -> None:
         return  # opened read-only: nothing is written there anyway
     ctx = window.project
 
-    def work() -> None:
-        try:
-            found = project_access.problems(ctx)
-        except Exception as exc:  # noqa: BLE001 -- a broken probe must not stop the app
-            found = [(ctx.root, str(exc))]
-        try:
-            window.project_access_checked.emit(found)
-        except RuntimeError:
-            pass        # the window is gone
-
-    threading.Thread(target=work, daemon=True).start()
+    _deliver(window, window.project_access_checked, lambda: project_access.problems(ctx), "Project access check",
+             failed=lambda exc: [(ctx.root, str(exc))])     # a broken probe must not stop the app
 
 
 def on_access_checked(window, found) -> None:
@@ -281,8 +295,8 @@ def schedule_bundled_copies_check(window) -> None:
 
 @_logged
 def sweep_old_renders(window) -> None:
-    threading.Thread(target=slide_preview.sweep_renders, args=(window.project,), daemon=True).start()
-    threading.Thread(target=housekeeping.prune_render_stores, args=(window.project,), daemon=True).start()
+    _fire(slide_preview.sweep_renders, "Sweeping old renders", window.project)
+    _fire(housekeeping.prune_render_stores, "Pruning render stores", window.project)
 
 
 def bundled_parts(window) -> list:
@@ -397,21 +411,15 @@ def schedule_startup_update_check(window) -> None:
 
 @_logged
 def startup_update_check(window) -> None:
-    def work() -> None:
-        try:
-            result = updater.plan_update(
-                updater.fetch_releases(), version_mod.VERSION_NUMBER, need_asset=True)
-        except updater.UpdateError as exc:
-            result = exc
-        window.update_check_done.emit(result)
-
-    threading.Thread(target=work, daemon=True).start()
+    _deliver(window, window.update_check_done,
+             lambda: updater.plan_update(updater.fetch_releases(), version_mod.VERSION_NUMBER, need_asset=True),
+             "Startup update check")
 
 
 def on_startup_update_check_done(window, result) -> None:
     """Never a popup for a failed check or an up-to-date copy -- only
     the log, so an offline start stays quiet."""
-    if isinstance(result, updater.UpdateError):
+    if isinstance(result, Exception):
         window.log(f"Update check failed: {result}")
         return
     if result.latest is None:
@@ -736,14 +744,7 @@ def show_plugin_offer(window) -> None:
     if plugin_upgrade.offer_seen() and not plugin_upgrade.migrations_due(window.project):
         return
 
-    def work() -> None:
-        try:
-            result = plugin_catalogue.fetch()
-        except Exception as exc:        # offline, too new, broken: only logged
-            result = exc
-        window.plugin_offer_fetched.emit(result)
-
-    threading.Thread(target=work, daemon=True).start()
+    _deliver(window, window.plugin_offer_fetched, plugin_catalogue.fetch, "Plugin catalogue fetch")   # failures: only logged
 
 
 def on_plugin_offer_fetched(window, result) -> None:
@@ -817,10 +818,7 @@ def plugin_update_check(window) -> None:
     if mode == updater.UPDATE_MODE_OFF:
         return
 
-    def work() -> None:
-        window.plugin_updates_done.emit(plugin_update_work(mode))
-
-    threading.Thread(target=work, daemon=True).start()
+    _deliver(window, window.plugin_updates_done, lambda: plugin_update_work(mode), "Plugin update check")
 
 
 class PluginUpdates:
@@ -914,18 +912,14 @@ def install_plugin_update(window, plugin_id: str, release) -> None:
     name = getattr(window, "plugin_updates_pending", {}).get(plugin_id, (plugin_id,))[0]
     window.toast.show_message(f"Downloading {name} {release.version}…", timeout_ms=4000)
 
-    def work() -> None:
-        try:
-            manifest = install_downloaded(download_release(release), release)
-        except Exception as exc:        # reported, never raised in the thread
-            outcome = PluginUpdates({plugin_id: name}, [], [], [f"{name}: {exc}"])
-        else:
-            outcome = PluginUpdates({plugin_id: name}, [], [f"{manifest.name} {manifest.version}"], [])
-        window.plugin_updates_done.emit(outcome)
+    def work() -> PluginUpdates:
+        manifest = install_downloaded(download_release(release), release)
+        return PluginUpdates({plugin_id: name}, [], [f"{manifest.name} {manifest.version}"], [])
 
     window.plugin_updates_pending.pop(plugin_id, None)
     plugin_updates_changed(window)
-    threading.Thread(target=work, name="plugin-update", daemon=True).start()
+    _deliver(window, window.plugin_updates_done, work, "Plugin update install",
+             failed=lambda exc: PluginUpdates({plugin_id: name}, [], [], [f"{name}: {exc}"]))
 
 
 def schedule_theme_update_check(window) -> None:
@@ -940,14 +934,7 @@ def theme_update_check(window) -> None:
     if updater.get_update_mode() == updater.UPDATE_MODE_OFF:
         return
 
-    def work() -> None:
-        try:
-            result = theme_sources.check_updates()
-        except Exception as exc:        # quiet: only logged
-            result = exc
-        window.theme_updates_done.emit(result)
-
-    threading.Thread(target=work, daemon=True).start()
+    _deliver(window, window.theme_updates_done, theme_sources.check_updates, "Theme update check")      # failures: only logged
 
 
 def on_theme_updates_done(window, result) -> None:
@@ -1028,14 +1015,7 @@ def citation_update_check(window) -> None:
     if updater.get_update_mode() == updater.UPDATE_MODE_OFF:
         return
 
-    def work() -> None:
-        try:
-            result = citation_sources.check_updates()
-        except Exception as exc:        # quiet: only logged
-            result = exc
-        window.citation_updates_done.emit(result)
-
-    threading.Thread(target=work, daemon=True).start()
+    _deliver(window, window.citation_updates_done, citation_sources.check_updates, "Citation update check")      # failures: only logged
 
 
 def on_citation_updates_done(window, result) -> None:

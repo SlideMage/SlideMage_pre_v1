@@ -19,13 +19,13 @@ back to the GUI thread, which compares and acts as before. `start()` (the baseli
 """
 from __future__ import annotations
 
-import threading
 from collections.abc import Callable
 from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
 from ....ai import project_watch
+from ...background import run_in_background
 from ..source_file import SAME
 
 POLL_MS = 1000
@@ -90,17 +90,10 @@ class ExternalEditWatch(QObject):
         self._scanning = True
         generation, root = self._generation, self.root
 
-        def work() -> None:
-            try:
-                now = project_watch.scan(root)
-            except Exception:  # noqa: BLE001 -- the next tick tries again
-                now = None
-            try:
-                self._scanned.emit(generation, now)
-            except RuntimeError:
-                pass                # the watch is gone (window closed)
+        def done(now, _error) -> None:
+            self._scanned.emit(generation, now)     # an error: now is None, the next tick tries again
 
-        threading.Thread(target=work, name="edit-watch-scan", daemon=True).start()
+        run_in_background(lambda: project_watch.scan(root), done, parent=self)
 
     def _on_scanned(self, generation: int, now) -> None:
         self._scanning = False
