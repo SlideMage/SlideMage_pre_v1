@@ -330,7 +330,7 @@ def _notify_listener(listener: Callable, ctx, job, pdf: Path) -> None:
     try:
         listener(ctx, job, pdf)
     except Exception:  # noqa: BLE001 -- what a listener does with a compile never fails the compile
-        pass
+        _log.exception("A compile listener failed (%r); the compile itself is unaffected", listener)
 
 
 def lower_priority(proc: subprocess.Popen) -> None:

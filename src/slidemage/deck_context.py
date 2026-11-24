@@ -313,7 +313,24 @@ def _write_inputs(ctx: ProjectContext, the_plan, output, pdf: Path) -> None:
     # with the folder matches.
     inputs = [name for name in inputs if output.build_dir.name not in Path(name).parts
               and not Path(name).name.startswith(f"_slidemage_{jobname}-pages_")]
-    pdf.with_suffix(".inputs.json").write_text(json.dumps(inputs), encoding="utf-8")
+    inputs_path(pdf).write_text(json.dumps(inputs), encoding="utf-8")
+
+
+def inputs_path(pdf: Path) -> Path:
+    """The file beside a compiled PDF that lists the files the compile read."""
+    return pdf.with_suffix(".inputs.json")
+
+
+def read_inputs(pdf: Path) -> Optional[list[str]]:
+    """The files the compile of `pdf` read (what the writer above recorded), or None when the file is missing,
+    unreadable or not a JSON list of names."""
+    try:
+        names = json.loads(inputs_path(pdf).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
+        return None
+    return names
 
 
 def aux_titles_for(ctx: ProjectContext, deck: Deck, view: str, language: Optional[str] = None) -> dict[str, str]:

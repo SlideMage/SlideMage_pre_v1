@@ -10,7 +10,7 @@ import argparse
 from pathlib import Path
 import time
 import json
-from . import project
+from . import deck_context, project
 from .preview_metrics import PreviewMetrics
 
 
@@ -62,10 +62,7 @@ def main():
                         reuse_build=not args.no_cache, log=print)
                 if args.profile:
                     print(json.dumps(metrics.to_dict()), flush=True)
-                try:
-                    paths.update(Path(p) for p in json.loads(pdf.with_suffix('.inputs.json').read_text()))
-                except (OSError, ValueError):
-                    pass
+                paths.update(Path(p) for p in deck_context.read_inputs(pdf) or ())
                 print(f'{time.perf_counter()-start:.3f}s: {pdf}', flush=True)
                 if args.open:
                     slide_preview.open_pdf(pdf)

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from contextlib import ExitStack
-import json
 import logging
 from pathlib import Path
 import threading
@@ -367,11 +366,8 @@ class RenderService:
                     return artifact
                 pages = []
                 if evidence is not None:
-                    try:
-                        dependencies = (prebuilt.dependencies if prebuilt is not None
-                                        else json.loads(pdf.with_suffix('.inputs.json').read_text()))
-                    except (OSError, ValueError):
-                        dependencies = ()
+                    dependencies = (prebuilt.dependencies if prebuilt is not None
+                                    else deck_context.read_inputs(pdf) or ())
                     source = unit.source_path.resolve()
                     manifest = renderer.resolver.build_manifest([path for path in dependencies if Path(path).resolve() != source])
                     manifest.entries.append([render_key.KIND_PROJECT, source.relative_to(target.context.root).as_posix(),

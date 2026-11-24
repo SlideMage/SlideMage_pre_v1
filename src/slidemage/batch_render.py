@@ -4,7 +4,6 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-import json
 import shutil
 import tempfile
 import threading
@@ -69,7 +68,10 @@ def build(service, batch: list, cancel=None, log=None) -> dict:
     try:
         texts = preview_raster_client.read_document(pdf, 'pdf', 1, ALL_PAGES)['texts']
         runs = slide_snapshot.batch_runs(texts, [spec.target.bare_id for _key, spec in batch])
-        inputs = [Path(name) for name in json.loads(pdf.with_suffix('.inputs.json').read_text())]
+        recorded = deck_context.read_inputs(pdf)
+        if recorded is None:
+            raise RuntimeError('Render failed: the compile did not record the files it read')
+        inputs = [Path(name) for name in recorded]
         captured = {spec.target.source_path: spec.revision.text + (spec.unit.preamble_text or "")
                     for _key, spec in batch}
         for (key, spec), pages in zip(batch, runs):
