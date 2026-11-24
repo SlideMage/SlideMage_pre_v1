@@ -46,7 +46,8 @@ from ..dialogs.slide_usage_dialog import DeckVersions, apply_deck_versions, ask_
 from .. import layout_settings
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
-from ..kit.widgets import ResetSplitterHandle
+from ..kit.widgets import ResetSplitterHandle, Surface
+from .version_bar import VersionState
 from .centre_tabs import DECK, FILE, FOLLOW, CentreTab, CentreTabs, TabStrip
 from .details_view import DetailsPane
 from .preview_view import PreviewPane
@@ -211,7 +212,7 @@ class CentreColumn(QFrame):
         self._pages.addWidget(self.details)
         # A row of its own under the views for the background renders' dial and status (background_previews):
         # floating over the views it covered the Preview's slide id and the editor's last lines.
-        self.status_row = QWidget()
+        self.status_row = Surface()
         row = QHBoxLayout(self.status_row)
         row.setContentsMargins(SPACE.xl, 0, SPACE.xl, SPACE.md)
         row.setSpacing(SPACE.md)
@@ -235,6 +236,12 @@ class CentreColumn(QFrame):
         self.source.restore_requested.connect(self.restore_version)
         self.source.version_requested.connect(self.update_version)
         self.source.version_level_requested.connect(self.update_version_as)
+        # The Preview's version buttons (Split and Preview views) do what the Source view's button and caret menu do.
+        self.source.version_state.connect(self.preview.set_version_state)
+        self.preview.version_new_slide_requested.connect(self.save_as_new_slide)
+        self.preview.version_level_requested.connect(self.update_version_as)
+        self.preview.version_overwrite_requested.connect(self.overwrite_version)
+        self.preview.version_revert_requested.connect(lambda _slug: self.source.revert_version())
         self.source.file_requested.connect(self._show_file)
         self.preview.partner_requested.connect(self._open_partner)
         self.tab_strip.activate_requested.connect(self.tabs.activate)
@@ -718,6 +725,28 @@ class CentreColumn(QFrame):
                             f"{file.path.name} has edits that could not be saved"
                             + (" (it changed on disk)." if file.conflicted else ".") + " Resolve that first.")
         return False
+
+    def _disk_version_state(self, target):
+        """The Preview's version buttons for a slide whose file is not open in the Source view: from the file on disk."""
+        if target is None or target.version or target.hidden:
+            return None
+        path = self.state.project.slides_dir / slide_language.current_name(target.id_slug)
+        if not path.is_file():
+            return None
+        open_file = self.source.file_for(path)
+        if open_file is not None:
+            return None                  # the Source view's own state arrives with its toolbar
+        text = slide_source.read_slide_source(path)[0]
+        marker = slide_versioning.parse_marker(text)
+        base = marker[0] if marker is not None else slide_versioning.DEFAULT_BASELINE
+        try:
+            new, _base = slide_versioning.plan_update(path, target.id_slug, text, "patch")
+            changes, why = new != base, ""
+        except ValueError as exc:
+            changes, why = False, str(exc)
+        if not changes and not why:
+            why = f"No changes since v{slide_versioning.format_dot(base)}."
+        return VersionState(target.id_slug, slide_versioning.format_dot(base), changes, why)
 
     def update_version(self, id_slug: str) -> None:
         """The Source view's Update Version: ask how significant the change is, unless the slide is
@@ -1479,6 +1508,7 @@ class CentreColumn(QFrame):
         if mode == "split" and not was_split:
             self._apply_split()   # the remembered share on entering; not again while the handle is dragged
         message = self._empty_message()
+        self.source.set_version_here(mode == "source")     # elsewhere the Preview carries the version buttons
         if mode in ("source", "split"):
             self.source.set_message(message)
             self.source.show_path(self._path, self.tabs.active.on_saved)
@@ -1488,6 +1518,8 @@ class CentreColumn(QFrame):
             preview_build.set_focus(self.app.project, focus)
         if mode in ("preview", "split"):
             self.preview.show_slide(target, row, title, message, language)
+        if mode == "preview":
+            self.preview.set_version_state(self._disk_version_state(target))   # no editor is open for it here
         if mode == "details":
             tab_slide = self.tabs.active.slide
             row = self._shown_row()
