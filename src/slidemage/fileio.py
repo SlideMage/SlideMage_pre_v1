@@ -45,9 +45,11 @@ _write_stamp = 0
 
 
 def writer_stamp() -> int:
-    """The generation of the last guarded publication, including writes later rolled back."""
-    with _write_lock:
-        return _write_stamp
+    """The generation of the last guarded publication, including writes later rolled back. Read without the write
+    lock: a write holds it while it touches the disk (seconds on a network or Dropbox drive), and a caller on the GUI
+    thread must not wait for that. A plain int read is atomic; write_texts(expected_stamp=...) compares again under
+    the lock, so a stamp read just before a publication is refused there, not trusted."""
+    return _write_stamp
 
 
 class PartialWriteError(OSError):

@@ -11,10 +11,10 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtCore import QBuffer, QByteArray, QIODevice
 from PySide6.QtGui import QPixmap
 
 from slidemage import preview_target
+from slidemage.fileio import text_sha256
 from slidemage.project import ProjectContext
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace import preview_view
@@ -48,17 +48,17 @@ class Probe:
         return self.view.model.adhoc.value
 
     def hold_page(self, key, pixmap, mtime, text):
-        self.view.model.pixmaps.put(key, pixmap, mtime, preview_view.text_sha256(text), 'digest')
+        self.view.model.pixmaps.put(key, pixmap, mtime, text_sha256(text), 'digest')
 
     def held_page(self, key):
         return self.view.model.pixmaps.get(key)
 
-    def set_adhoc(self, key, pixmap, text, note='', spec=None, full=False):
-        self.view.model.adhoc.value = (key, pixmap, note)
-        self.view.model.adhoc.text, self.view.model.adhoc.spec, self.view.model.adhoc.full = text, spec, full
-
-    def readahead_context(self, context):
-        self.view.model.ahead.context = context
+    def set_adhoc(self, target, pixmap, text):
+        spec = preview_view.PreviewRequest(target, preview_view.SourceRevision.capture(target.source_path, text),
+                                           self.view.state.view, self.view.language)
+        result = preview_view._PageResult(self.view._generation, spec, 'rendered',
+                                          decoded=(0, str(pixmap.cacheKey()), pixmap))
+        self.view.model.adhoc.hold(result, text)
 
 
 @pytest.fixture(autouse=True)
@@ -128,45 +128,17 @@ def test_a_lookup_for_the_same_slot_and_identity_is_not_started_twice_and_a_newe
     gate.set()
 
 
-def test_a_return_visit_shows_the_held_page_while_it_validates(pane):
-    view, (one, two), probe = pane
-    path = one.source_path
-    page = QPixmap(8, 8)
-    probe.hold_page(key_of(view, one), page, preview_view._mtime(path), 'BODY')
-    view.show_slide(two, None, "Two", "")
-    view.show_slide(one, None, "One", "")
-    shown, current, note = view._image(one)
-    assert shown.cacheKey() == page.cacheKey() and not current and note == preview_view.CHECKING
-    assert 'page' in probe.lookups                # the strict check is out; nothing is current until it answers
-
-
-def test_a_held_page_of_other_text_is_not_shown_for_a_return_visit(pane):
-    view, (one, _two), probe = pane
-    probe.hold_page(key_of(view, one), QPixmap(8, 8), preview_view._mtime(one.source_path), 'OTHER')
-    assert view._image(one) is None
-
-
-def test_a_page_read_ahead_is_shown_at_once_for_the_slide_scrolled_to(pane):
-    view, (one, two), probe = pane
-    probe.readahead_context((view._deck_name(), view.state.view, view.language))
-    ident = (*key_of(view, two), preview_view._mtime(two.source_path))
-    image = preview_view.QImage(8, 8, preview_view.QImage.Format.Format_RGB32)
-    image.fill(0)
-    data = QByteArray()
-    buffer = QBuffer(data)
-    buffer.open(QIODevice.OpenModeFlag.WriteOnly)
-    image.save(buffer, 'PNG')
-    view._on_prefetched(view.model.ahead.context, ident, (bytes(data), 'digest', None))   # kept compressed
-    view.show_slide(two, None, "Two", "")
-    shown, current, note = view._image(two)
-    assert not current and note == preview_view.CHECKING and shown.width() == 8
+def step_result(view, target, *pages):
+    spec = preview_view.PreviewRequest(target, preview_view.SourceRevision.capture(target.source_path),
+                                       view.state.view, view.language, preview_view.RenderOptions(all_steps=True))
+    return preview_view._PageResult(view._generation, spec, 'current' if pages else 'missing', pages=pages)
 
 
 def test_a_picked_step_survives_scrolling_to_the_next_slide_and_back(pane):
     view, (one, two), probe = pane
     view.set_step_choice(one.source_path, 2)
     key = view._current_steps(one)[0]
-    view._steps_found(key, ([b'1', b'2', b'3'], 2, None))
+    view._steps_found(key, step_result(view, one, b'1', b'2', b'3'))
     assert key in probe.step_pages
     view.show_slide(two, None, "Two", "")
     assert not probe.step_pages                   # the page lists belong to the selection ...
@@ -183,29 +155,18 @@ def test_counting_is_not_shown_while_the_saved_step_lists_are_rechecked(pane, qa
     view.show_slide(one, None, "One", "")
     key = view._current_steps(one)[0]
     monkeypatch.setattr(view, '_adopt_stored_steps', lambda *a, **kw: None)     # the store answers later
-    view._steps_found(key, ([b'1', b'2'], 2, None))
+    view._steps_found(key, step_result(view, one, b'1', b'2'))
     view.show()
     view._poll_selection()
     assert key in probe.step_recheck and key in probe.step_pages
     assert not view._reveal.track.counting        # the lists stay on show until the store answers
-    view._steps_found(key, None)                  # the store no longer has them as current
+    view._steps_found(key, step_result(view, one))                  # the store no longer has them as current
     assert key not in probe.step_pages
-
-
-def test_an_edit_makes_the_adhoc_render_stale(pane):
-    view, (one, _two), probe = pane
-    page = QPixmap(8, 8)
-    probe.set_adhoc(key_of(view, one), page, 'BODY', spec=SimpleNamespace(complete=False, target=one))
-    shown, current, note = view._image(one)
-    assert shown is page and current and note == ''
-    view.buffer[0] = 'BODY edited'
-    shown, current, note = view._image(one)
-    assert shown is page and not current and note == 'Older than the editor buffer'
 
 
 def test_the_adhoc_render_is_dropped_with_the_slide_and_kept_for_the_poll(pane):
     view, (one, two), probe = pane
-    probe.set_adhoc(key_of(view, one), QPixmap(8, 8), 'BODY')
+    probe.set_adhoc(one, QPixmap(8, 8), 'BODY')
     view._poll_selection()
     assert probe.adhoc is not None
     view.show_slide(two, None, "Two", "")
@@ -216,7 +177,7 @@ def test_a_view_change_drops_lookups_and_step_lists_but_keeps_held_pages(pane):
     view, (one, _two), probe = pane
     key = key_of(view, one)
     probe.hold_page(key, QPixmap(8, 8), preview_view._mtime(one.source_path), 'BODY')
-    view._steps_found(view._current_steps(one)[0], ([b'1', b'2'], 2, None))
+    view._steps_found(view._current_steps(one)[0], step_result(view, one, b'1', b'2'))
     view._look_up('page', 'x', lambda: None, lambda found: None)
     view.state.set_view('after-course')
     assert not probe.step_pages

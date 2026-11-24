@@ -9,8 +9,9 @@ the contract, versioned by API_VERSION (a plugin's manifest names the version it
 Conventions of all calls:
 
 - Threads. Every call is made on the UI thread, and every callback the plugin hands over (run, enabled, when,
-  build, done) is called on the UI thread, except soon (see add_render_priority) and the work of
-  run_in_background, and ChatSurfaceContext.build_tools (which may be called by an MCP worker).
+  build, done) is called on the UI thread, except soon (see add_render_priority), the check of
+  add_slide_reference_check and the work of run_in_background, and ChatSurfaceContext.build_tools (which may be
+  called by an MCP worker).
 - When. The add_* calls are for activate() only; after it returns, they raise RuntimeError. activate() runs at
   start, so nothing in it may use the network or take long.
 - Decks. A Deck is a snapshot of one deck as SlideMage last read it. Changing the file does not change the
@@ -94,6 +95,11 @@ class StaleFileError(Exception):
     """The deck file changed on disk since the Deck was read: reload the deck and retry. Nothing was written."""
 
 
+class ReferenceCheckUnavailable(Exception):
+    """The plugin cannot tell right now whether it references the slides (a bank folder is offline, say).
+    Its message is shown to the user; SlideMage then refuses the action, as for a found reference."""
+
+
 class EditRefusedError(ValueError):
     """SlideMage refused the edit because the deck has unsaved changes. Show the message to the user."""
 
@@ -143,7 +149,7 @@ class Settings(Protocol):
     """A plugin's own small key-value store (JSON values), kept on this computer between starts."""
 
     def get(self, key: str, default: Any = None) -> Any:
-        """The stored value for key, or default."""
+        """The stored value for key, or default. Reads memory only, so a worker thread may call it."""
         ...
 
     def set(self, key: str, value: Any) -> None:
@@ -685,6 +691,15 @@ class Host(Protocol):
         decks for which it is false. soon is asked for every deck whenever the render queue is ordered, on a worker
         thread, so it must be thread-safe, quick and not use the network; it reads what is already cached. An
         exception counts as False."""
+        ...
+
+    def add_slide_reference_check(self, check: Callable[[frozenset[str]], list[str]]) -> None:
+        """Let SlideMage ask, before it retires slide IDs (replacing an exact copy by its original), whether this
+        plugin's data still refers to any of them. check(ids) gets bare slide IDs and returns one short, readable
+        line per reference found ("Exam bank 'Finance 1', question 12 uses abc"); [] when there is none. It raises
+        ReferenceCheckUnavailable when it cannot tell. It runs on a worker thread: it must be thread-safe and not
+        use widgets; it may read files, not the network, and Settings.get is safe to call there. Any other
+        exception counts as 'cannot tell'."""
         ...
 
     def add_entry_point(self, name: str, fn: Callable[[list[str]], int]) -> None:
