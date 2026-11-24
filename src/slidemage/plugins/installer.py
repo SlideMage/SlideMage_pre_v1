@@ -19,7 +19,6 @@ keeps its original import and resource paths. Failed publication restores the pr
 from __future__ import annotations
 
 import logging
-import os
 import re
 import shutil
 import stat
@@ -33,6 +32,7 @@ from http.client import HTTPException
 from pathlib import Path, PurePosixPath
 
 from .. import fileio, tls_trust
+from ..fileio import replace_with_retry, swap_into_place     # swap_into_place lived here: re-exported
 from ..plugin_api import SUPPORTED_API_VERSIONS
 from ..version import VERSION_NUMBER
 from .loader import plugins_dir
@@ -214,25 +214,6 @@ def _old_target(plugin_id: str) -> Path:
     return plugins_dir() / ".old" / f"{plugin_id}-{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}"
 
 
-def swap_into_place(staging: Path, final: Path, old_dir: Path) -> None:
-    """Publish a checked folder, restoring the old one if publication fails. `old_dir` is a unique backup path;
-    the caller owns staging/backup cleanup and translates OSError into its own user-facing message."""
-    old = None
-    try:
-        if final.exists():
-            old = old_dir
-            old.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(final, old)
-        os.replace(staging, final)
-    except OSError:
-        if old is not None and old.exists() and not final.exists():
-            try:
-                os.replace(old, final)
-            except OSError:
-                log.exception("Could not restore %s", final)
-        raise
-
-
 def install(archive: Path, *, expected_sha256: str | None = None, app_version: str = VERSION_NUMBER) -> Manifest:
     """Check and install a new plugin, or stage an update for the next start. Raises InstallError."""
     archive = Path(archive)
@@ -292,19 +273,12 @@ def remove(plugin_id: str) -> None:
         raise InstallError(f"The plugin {plugin_id!r} is not installed.")
     staging = plugins_dir() / ".staging" / uuid.uuid4().hex
     target = _pending(plugin_id)
-    old = None
     try:
         staging.mkdir(parents=True)
         (staging / ".remove").touch()
         target.parent.mkdir(parents=True, exist_ok=True)
-        if target.exists():
-            old = _old_target(plugin_id)
-            old.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(target, old)
-        os.replace(staging, target)
+        swap_into_place(staging, target, _old_target(plugin_id))
     except OSError as e:
-        if old is not None and old.exists() and not target.exists():
-            os.replace(old, target)
         raise InstallError(f"The plugin could not be removed: {e}") from None
     finally:
         shutil.rmtree(staging, ignore_errors=True)
@@ -328,20 +302,20 @@ def apply_pending() -> bool:
                 manifest = _check_plugin(staged, VERSION_NUMBER)
                 if manifest.id != staged.name:
                     raise InstallError("The pending plugin id does not match its folder.")
-            if final.exists():
-                old = _old_target(staged.name)
-                old.parent.mkdir(parents=True, exist_ok=True)
-                os.replace(final, old)
             if removing:
+                if final.exists():
+                    old = _old_target(staged.name)
+                    old.parent.mkdir(parents=True, exist_ok=True)
+                    replace_with_retry(final, old)
                 shutil.rmtree(staged)
             else:
-                os.replace(staged, final)
+                swap_into_place(staged, final, _old_target(staged.name))
         except Exception:
             ok = False
             log.exception("Could not apply pending plugin change %s", staged.name)
             if old is not None and old.exists() and not final.exists():
                 try:
-                    os.replace(old, final)
+                    replace_with_retry(old, final)
                 except OSError:
                     log.exception("Could not restore %s", final)
     try:

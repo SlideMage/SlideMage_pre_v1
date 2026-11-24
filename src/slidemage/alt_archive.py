@@ -42,8 +42,8 @@ from datetime import date
 from typing import Iterable
 
 from . import alt_blocks, alt_images
-from .alt_images import ImageEntry, NewerStoreError, read_store_strict
-from .fileio import write_json
+from .alt_images import ImageEntry, NewerStoreError, UnreadableStoreError
+from .fileio import JsonStore
 from .project import ProjectContext
 
 ARCHIVE_VERSION = 1
@@ -64,24 +64,35 @@ def archive_path(ctx: ProjectContext):
     return ctx.media_dir / "archive" / FILE_NAME
 
 
-def _read(ctx: ProjectContext) -> dict:
-    """The archive; strict, because every update writes back what it read: a file that cannot be parsed raises
-    UnreadableStoreError (a NewerStoreError) instead of reading as empty and being replaced."""
-    raw = read_store_strict(archive_path(ctx))
-    version = raw.get("version", 0)
-    if isinstance(version, int) and version > ARCHIVE_VERSION:
-        raise NewerStoreError
+def _store(ctx: ProjectContext) -> JsonStore:
+    return JsonStore(archive_path(ctx), version=ARCHIVE_VERSION, lock=_archive_lock, newer=NewerStoreError,
+                     unreadable=UnreadableStoreError, sort_keys=False)
+
+
+def _normalise(raw: dict) -> dict:
     return {kind: {key: [s for s in snaps if isinstance(s, dict)] for key, snaps in (raw.get(kind) or {}).items()
                    if isinstance(snaps, list)} for kind in ("images", "slides")}
 
 
-def _write(ctx: ProjectContext, data: dict) -> None:
-    path = archive_path(ctx)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    payload = {"version": ARCHIVE_VERSION}
-    for kind in ("images", "slides"):
-        payload[kind] = {key: data[kind][key] for key in sorted(data[kind]) if data[kind][key]}
-    write_json(path, payload, sort_keys=False)
+def _read(ctx: ProjectContext) -> dict:
+    """The archive; strict, because every update writes back what it read: a file that cannot be parsed raises
+    UnreadableStoreError (a NewerStoreError) instead of reading as empty and being replaced."""
+    return _normalise(_store(ctx).read_strict())
+
+
+def _update(ctx: ProjectContext, change) -> bool:
+    """Let `change(data)` change the archive's {"images": ..., "slides": ...} and write it unless it returns False. It
+    runs under the archive lock on a fresh read, again if another process wrote meanwhile, so it must start from
+    scratch. Whether the file was written."""
+    def apply(raw: dict):
+        data = _normalise(raw)
+        if change(data) is False:
+            return False
+        raw.clear()
+        raw["version"] = ARCHIVE_VERSION
+        for kind in ("images", "slides"):
+            raw[kind] = {key: data[kind][key] for key in sorted(data[kind]) if data[kind][key]}
+    return _store(ctx).update(apply)
 
 
 def load(ctx: ProjectContext) -> dict:
@@ -163,9 +174,13 @@ def archive_slides(ctx: ProjectContext, slides: Iterable[tuple[str, str]], reaso
     batch = {bare_id for bare_id, _name in slides}
 
     def mutate(entries: dict[str, ImageEntry]) -> bool:
-        with _archive_lock:
-            data = _read(ctx)
-            touched: set[str] = set()
+        touched: set[str] = set()
+        gone: list[str] = []
+
+        def archive(data: dict):
+            touched.clear()
+            gone.clear()
+            result.slides.clear(), result.images.clear(), result.dropped.clear()
             changed = False
             for bare_id, name in slides:
                 uses = {image: alt_images.use_to_dict(entry.used_on[bare_id]) for image, entry in entries.items()
@@ -178,20 +193,21 @@ def archive_slides(ctx: ProjectContext, slides: Iterable[tuple[str, str]], reaso
                                                               "summary": summary, "uses": authored})
                     result.slides.append(bare_id)
             # An image whose every use was by these slides, and which no slide in slides/ references either.
-            gone = [image for image in sorted(touched) if set(entries[image].used_on) <= batch and image not in live]
+            gone.extend(image for image in sorted(touched) if set(entries[image].used_on) <= batch and image not in live)
             for image in gone:
                 if _worth_keeping(entries[image]):
                     changed |= _add(data["images"], image, _image_snapshot(entries[image], reason, today))
                     result.images.append(image)
                 else:
                     result.dropped.append(image)
-            if changed:
-                _write(ctx, data)   # before the store changes: an interruption leaves a duplicate, never a loss
-            for entry in entries.values():
-                for bare_id in batch:
-                    entry.used_on.pop(bare_id, None)
-            for image in gone:
-                del entries[image]
+            return changed
+
+        _update(ctx, archive)   # before the store changes: an interruption leaves a duplicate, never a loss
+        for entry in entries.values():
+            for bare_id in batch:
+                entry.used_on.pop(bare_id, None)
+        for image in gone:
+            del entries[image]
         return bool(touched)
 
     alt_images.update_store(ctx, mutate)
@@ -220,13 +236,13 @@ def archive_images(ctx: ProjectContext, images: Iterable[str], reason: str = REA
         present = [image for image in wanted if image in entries]
         if not present:
             return False
-        with _archive_lock:
-            data = _read(ctx)
+        def archive(data: dict) -> None:
+            archived.clear()
             for image in present:
                 if _worth_keeping(entries[image]):
                     _add(data["images"], image, _image_snapshot(entries[image], reason, today))
                     archived.append(image)
-            _write(ctx, data)
+        _update(ctx, archive)
         for image in present:
             del entries[image]
         return True
@@ -289,10 +305,8 @@ def _keep_current(ctx: ProjectContext, entry: ImageEntry, reason: str) -> None:
     text. Called inside the live store's lock, like the archiving above."""
     if not _worth_keeping(entry):
         return
-    with _archive_lock:
-        data = _read(ctx)
-        if _add(data["images"], entry.image, _image_snapshot(entry, reason, date.today().isoformat())):
-            _write(ctx, data)
+    _update(ctx, lambda data: _add(data["images"], entry.image,
+                                   _image_snapshot(entry, reason, date.today().isoformat())))
 
 
 def restore_image(ctx: ProjectContext, image: str, index: int = -1, *, overwrite: bool = False) -> str:
@@ -434,11 +448,14 @@ def restore_slide(ctx: ProjectContext, bare_id: str, index: int = -1) -> Restore
 
 
 def _purge(ctx: ProjectContext, kind: str, key: str, index: int | None) -> int:
-    with _archive_lock:
-        data = _read(ctx)
+    removed = 0
+
+    def purge(data: dict):
+        nonlocal removed
+        removed = 0
         snapshots = data[kind].get(key, [])
         if not snapshots:
-            return 0
+            return False
         if index is None:
             removed = len(snapshots)
             data[kind][key] = []
@@ -446,9 +463,10 @@ def _purge(ctx: ProjectContext, kind: str, key: str, index: int | None) -> int:
             del snapshots[index]
             removed = 1
         else:
-            return 0
-        _write(ctx, data)
-        return removed
+            return False
+
+    _update(ctx, purge)
+    return removed
 
 
 def purge_image(ctx: ProjectContext, image: str, index: int | None = None) -> int:

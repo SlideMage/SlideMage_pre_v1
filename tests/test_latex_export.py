@@ -15,7 +15,7 @@ import pytest
 from PIL import Image
 
 from conftest import EXAMPLE
-from slidemage import compiler, deck_scan, latex_export, unused_content
+from slidemage import compiler, deck_scan, fileio, latex_export, unused_content
 from slidemage.project import ProjectContext, _ignore_template_build_output
 
 HEAD = """\\documentclass[aspectratio=169]{{beamer}}
@@ -216,7 +216,7 @@ def test_a_rename_windows_denies_for_a_moment_is_tried_again_and_one_it_keeps_de
     first = export(project)
     (first.folder / "keep.txt").write_text("old", encoding="utf-8")
     real, denied = os.replace, []
-    monkeypatch.setattr(latex_export.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(fileio.time, "sleep", lambda _s: None)
 
     def busy(source, target):                           # a scanner holds the new folder for two tries
         if Path(source).name.startswith(".acme-latex-") and len(denied) < 2:
@@ -224,7 +224,7 @@ def test_a_rename_windows_denies_for_a_moment_is_tried_again_and_one_it_keeps_de
             raise PermissionError("in use")
         real(source, target)
 
-    monkeypatch.setattr(latex_export.os, "replace", busy)
+    monkeypatch.setattr(os, "replace", busy)
     export(project)
     assert len(denied) == 2 and not (first.folder / "keep.txt").exists()
     assert [p.name for p in first.folder.parent.iterdir()] == ["acme-latex"]
@@ -235,7 +235,7 @@ def test_a_rename_windows_denies_for_a_moment_is_tried_again_and_one_it_keeps_de
             raise PermissionError("in use")
         real(source, target)
 
-    monkeypatch.setattr(latex_export.os, "replace", never)
+    monkeypatch.setattr(os, "replace", never)
     with pytest.raises(PermissionError):
         export(project)
     assert (first.folder / "keep.txt").read_text(encoding="utf-8") == "old"

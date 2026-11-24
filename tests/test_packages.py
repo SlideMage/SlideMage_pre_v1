@@ -1,12 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The shared store must preserve the previous package when publishing a checked update fails."""
+import os
 from pathlib import Path
 import zipfile
 
 import pytest
 
-from slidemage import citations, packages, themes
+from slidemage import citations, fileio, packages, themes
 from slidemage.plugins import installer
 
 
@@ -14,7 +15,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 
 
 def fail_replace(monkeypatch, call):
-    replace = installer.os.replace
+    replace = os.replace
     calls = []
 
     def replace_or_fail(source, target):
@@ -23,7 +24,7 @@ def fail_replace(monkeypatch, call):
             raise OSError("swap failed")
         return replace(source, target)
 
-    monkeypatch.setattr(installer.os, "replace", replace_or_fail)
+    monkeypatch.setattr(os, "replace", replace_or_fail)
     return calls
 
 
@@ -36,7 +37,7 @@ def test_swap_restores_the_old_folder_when_the_second_replace_fails(tmp_path, mo
     calls = fail_replace(monkeypatch, 2)
 
     with pytest.raises(OSError, match="swap failed"):
-        installer.swap_into_place(staging, final, old)
+        fileio.swap_into_place(staging, final, old)
 
     assert calls == [(final, old), (staging, final), (old, final)]
     assert (final / "original").read_bytes() == b"old"

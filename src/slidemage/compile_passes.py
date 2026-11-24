@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import project
-from .fileio import read_json, write_json
+from .fileio import JsonStore, StaleFileError
 
 
 # latexmk's own line at the start of every pass
@@ -44,12 +44,8 @@ def _store_path(ctx: project.ProjectContext) -> Path:
     return ctx.settings_dir / "compile_passes.json"
 
 
-def _load(ctx: project.ProjectContext) -> dict:
-    return read_json(_store_path(ctx))
-
-
-def _write(ctx: project.ProjectContext, data: dict) -> None:
-    write_json(_store_path(ctx), data)      # replaced, never truncated in place (fileio)
+def _store(ctx: project.ProjectContext) -> JsonStore:
+    return JsonStore(_store_path(ctx), lock=_lock)
 
 
 # Job kinds that need the same passes (v5.20.0, direct instruction: "when a
@@ -79,7 +75,7 @@ def predict(ctx: project.ProjectContext, job) -> tuple[Optional[int], bool]:
     known=False; else (None, False)."""
     kind = job_kind(job)
     with _lock:
-        counts = _load(ctx).get(job.deck.name, {})
+        counts = _store(ctx).read().get(job.deck.name, {})
     if not isinstance(counts, dict):
         return None, False
 
@@ -101,8 +97,8 @@ def predict(ctx: project.ProjectContext, job) -> tuple[Optional[int], bool]:
 
 def expected(ctx: project.ProjectContext, job) -> Optional[int]:
     """The passes this job's deck needed last time, or None if unknown."""
-    with _lock:
-        value = _load(ctx).get(job.deck.name, {}).get(job_kind(job))
+    counts = _store(ctx).read().get(job.deck.name, {})
+    value = counts.get(job_kind(job)) if isinstance(counts, dict) else None
     return value if isinstance(value, int) and value > 0 else None
 
 
@@ -110,32 +106,33 @@ def remember(ctx: project.ProjectContext, job, passes: int) -> None:
     """Record a finished job's pass count (written only when it changed)."""
     if passes <= 0:
         return
-    with _lock:
-        data = _load(ctx)
-        deck = data.setdefault(job.deck.name, {})
+    kind = job_kind(job)
+
+    def change(data: dict):
+        deck = data.get(job.deck.name)
         if not isinstance(deck, dict):
             deck = data[job.deck.name] = {}
-        kind = job_kind(job)
         if deck.get(kind) == passes:
-            return
+            return False
         deck[kind] = passes
-        try:
-            _write(ctx, data)
-        except OSError:
-            pass                    # a prediction only: never fail a compile over it
+
+    try:
+        _store(ctx).update(change, strict=False)
+    except (OSError, StaleFileError):
+        pass                    # a prediction only: never fail a compile over it
 
 
 def copy_counts(ctx: project.ProjectContext, source_name: str, new_name: str) -> None:
     """A duplicated deck starts with the remembered counts of its original
     (v5.21.0, direct instruction): the copy has the same content, so it needs
     the same passes. Nothing happens if the original was never compiled."""
-    with _lock:
-        data = _load(ctx)
+    def change(data: dict):
         counts = data.get(source_name)
         if not isinstance(counts, dict) or not counts:
-            return
+            return False
         data[new_name] = dict(counts)
-        try:
-            _write(ctx, data)
-        except OSError:
-            pass
+
+    try:
+        _store(ctx).update(change, strict=False)
+    except (OSError, StaleFileError):
+        pass

@@ -39,12 +39,13 @@ def check_writable(ctx: ProjectContext) -> None:
 
 
 def _update(ctx: ProjectContext, mutate) -> None:
-    with build_lock(ctx.ai_review_path.with_suffix(".lock")):
-        data = fileio.read_json(ctx.ai_review_path)
+    def change(data: dict):
         before = data.copy()
         mutate(data)
-        if data != before:
-            fileio.write_json(ctx.ai_review_path, data)
+        return data != before
+    # Tolerant (a damaged file is replaced), as before: the plan checks writability first (check_writable).
+    fileio.JsonStore(ctx.ai_review_path, lock=lambda: build_lock(ctx.ai_review_path.with_suffix(".lock"))
+                     ).update(change, strict=False)
 
 
 def mark(ctx: ProjectContext, path: Path | str, kind: str, source: str, *,
