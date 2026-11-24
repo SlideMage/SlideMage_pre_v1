@@ -543,6 +543,31 @@ def update_slide_notes(ctx: ProjectContext, mutate) -> bool:
     return _update(ctx, mutate, load_slide_notes, _save_slide_notes)
 
 
+def update_both(ctx: ProjectContext, mutate_entries, mutate_notes) -> bool:
+    """update_store() and update_slide_notes() in one step: the store is read once under one lock, both
+    mutations (`mutate_entries(entries) -> bool`, `mutate_notes(notes) -> bool`) are applied, and the file is
+    written once when either changed -- a slide rename that moves a slide's uses and its summary, so a failure
+    can never leave one moved and the other not."""
+    with _store_lock:
+        raw = _read_raw_for_save(ctx)
+        entries = _entries_from_raw(raw)
+        notes = {slide_id: SlideNotes(summary=(d.get("summary") or "")) for slide_id, d in (raw.get("slides") or {}).items()}
+        entries_changed = bool(mutate_entries(entries))
+        notes_changed = bool(mutate_notes(notes))
+        if not (entries_changed or notes_changed):
+            return False
+        _store_path(ctx).parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "version": FORMAT_VERSION,
+            "images": {image: _entry_to_dict(entries[image]) for image in sorted(entries)},
+            "slides": {slide_id: {"summary": n.summary} for slide_id, n in sorted(notes.items()) if n.summary},
+        }
+        write_json(_store_path(ctx), payload, sort_keys=False)
+        if entries_changed:
+            _write_compile_csv(ctx, entries)
+        return True
+
+
 def _update(ctx: ProjectContext, mutate, load, save) -> bool:
     with _store_lock:
         data = load(ctx)

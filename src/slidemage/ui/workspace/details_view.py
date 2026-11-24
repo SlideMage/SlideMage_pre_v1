@@ -243,6 +243,20 @@ class DetailsPane(Surface):
             return False
         return True
 
+    def _unsaved_among(self, title: str, paths) -> bool:
+        """Whether the Source view holds unsaved edits of one of the files a rename or delete changes (its own
+        file or a deck whose calls are rewritten): the buffer would go stale. Warns when it does."""
+        if any(self._is_dirty(path) for path in paths):
+            QMessageBox.warning(self, title, SAVE_FIRST)
+            return True
+        return False
+
+    def _show_warnings(self, title: str, warnings: list[str]) -> None:
+        for warning in warnings:
+            self.app.log(warning)
+        if warnings:
+            QMessageBox.warning(self, title, "\n\n".join(warnings))
+
     def _rename(self) -> None:
         old = self._id_slug
         _, _, current_slug = slide_rename.parse_id_slug(old, languages.project_languages(self.app.project).codes)
@@ -260,6 +274,13 @@ class DetailsPane(Surface):
         except ValueError as exc:
             QMessageBox.critical(self, "Rename slide", str(exc))
             return
+        try:
+            touched = slide_rename.paths_changed_by_id_slug_rename(self.app.project, old, new)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Rename slide failed", str(exc))
+            return
+        if self._unsaved_among("Rename slide", touched):
+            return
         n_refs = slide_rename.count_references(self.app.project, old)
         confirm = QMessageBox.question(
             self, "Rename slide",
@@ -267,12 +288,14 @@ class DetailsPane(Surface):
             f"and rewrite {n_refs} deck reference(s) to match. Continue?")
         if confirm != QMessageBox.StandardButton.Yes:
             return
+        warnings: list[str] = []
         try:
-            new = slide_rename.rename_slide_slug(self.app.project, old, slug)
-        except (FileNotFoundError, FileExistsError, ValueError) as exc:
+            new = slide_rename.rename_slide_slug(self.app.project, old, slug, warnings)
+        except (OSError, ValueError) as exc:          # SlideEditError: everything was put back, or says what is left
             QMessageBox.critical(self, "Rename slide failed", str(exc))
             return
         self.app.log(f"Renamed slide {old} -> {new} ({n_refs} deck reference(s) updated)")
+        self._show_warnings("Rename slide", warnings)
         self.renamed.emit(old, new)                  # a tab of the slide follows it (D11)
         self.app.refresh_open_deck_editors()
 
@@ -282,6 +305,13 @@ class DetailsPane(Surface):
     def _delete(self) -> None:
         id_slug = self._id_slug
         if not self._guard("Delete slide"):
+            return
+        try:
+            touched = slide_rename.paths_changed_by_delete(self.app.project, id_slug)
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Delete slide failed", str(exc))
+            return
+        if self._unsaved_among("Delete slide", touched):
             return
         decks = slide_rename.deck_names_referencing(self.app.project, id_slug)
         n_refs = slide_rename.count_references(self.app.project, id_slug)
@@ -297,11 +327,13 @@ class DetailsPane(Surface):
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No, QMessageBox.StandardButton.No)
         if confirm != QMessageBox.StandardButton.Yes:
             return
+        warnings: list[str] = []
         try:
-            result = slide_rename.delete_slide_id(self.app.project, id_slug)
-        except (OSError, ValueError) as exc:      # ValueError: a store that cannot be read (nothing was deleted)
+            result = slide_rename.delete_slide_id(self.app.project, id_slug, warnings=warnings)
+        except (OSError, ValueError) as exc:      # SlideEditError, or a store that cannot be read: all put back
             QMessageBox.critical(self, "Delete slide failed", str(exc))
             return
+        self._show_warnings("Delete slide", warnings)
         self.app.log(f"Deleted slide {id_slug} ({result['files_removed']} file(s), "
                      f"{result['deck_references_removed']} deck reference(s) removed)")
         self.state.set_focused_slide(None)

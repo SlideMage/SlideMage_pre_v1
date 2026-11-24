@@ -543,7 +543,7 @@ def test_set_language_asks_and_goes_through_slide_rename(content, monkeypatch):
     panel = shown(panels, "language")
     calls = []
     monkeypatch.setattr(slide_rename, "count_references", lambda _ctx, id_slug: 2)
-    monkeypatch.setattr(slide_rename, "set_slide_language", lambda _ctx, old, lang: calls.append((old, lang)) or "cit-DE-Cited")
+    monkeypatch.setattr(slide_rename, "set_slide_language", lambda _ctx, old, lang, _warnings=None: calls.append((old, lang)) or "cit-DE-Cited")
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
     panel._set_language("cit-EN-Cited", "EN")              # already English: nothing to do
     panel._set_language("cit-EN-Cited", "DE")

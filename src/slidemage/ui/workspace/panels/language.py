@@ -175,6 +175,15 @@ class Language(SidePanel):
     def _set_language(self, old: str, language: str) -> None:
         if slide_language.own_language(old, self._codes()) == language or not self._saved("Set language"):
             return
+        try:
+            touched = slide_rename.paths_changed_by_id_slug_rename(
+                self.app.project, old, slide_rename.compute_new_id_slug(old, language, self._codes()))
+        except (OSError, ValueError) as exc:
+            QMessageBox.critical(self, "Set language failed", str(exc))
+            return
+        if any(self.actions.is_dirty(path) for path in touched):
+            QMessageBox.warning(self, "Set language", SAVE_FIRST)
+            return
         n_refs = slide_rename.count_references(self.app.project, old)
         confirm = QMessageBox.question(
             self, "Set language",
@@ -182,11 +191,16 @@ class Language(SidePanel):
             f"{language}, and rewrite {n_refs} deck reference(s) to match. Continue?")
         if confirm != QMessageBox.StandardButton.Yes:
             return
+        warnings: list[str] = []
         try:
-            new = slide_rename.set_slide_language(self.app.project, old, language)
-        except (FileNotFoundError, FileExistsError, ValueError) as exc:
+            new = slide_rename.set_slide_language(self.app.project, old, language, warnings)
+        except (OSError, ValueError) as exc:          # SlideEditError: everything was put back, or says what is left
             QMessageBox.critical(self, "Set language failed", str(exc))
             return
+        for warning in warnings:
+            self.app.log(warning)
+        if warnings:
+            QMessageBox.warning(self, "Set language", "\n\n".join(warnings))
         self.app.log(f"Set language of {old} -> {new} ({n_refs} deck reference(s) updated)")
         self.actions.slide_renamed(old, new)         # a tab of the slide follows it (D11)
         self.app.refresh_open_deck_editors()

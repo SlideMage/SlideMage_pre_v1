@@ -31,15 +31,13 @@ add_deck_headers.py's own add-only caution.
 """
 from __future__ import annotations
 
-import contextlib
 import re
 from pathlib import Path
 from typing import Optional
 
 from .fileio import read_text_exact, write_text_exact
-from . import ai_review, alt_archive, alt_images, deck_editor, deck_headers, deck_language, languages, library_data, slide_ids, slide_language
+from . import deck_editor, deck_language, languages, slide_edit, slide_ids, slide_language
 from .project import ProjectContext
-from .processes import delete_file, move_file
 
 
 def compute_new_id_slug(id_slug: str, language: str, codes: tuple[str, ...]) -> str:
@@ -71,66 +69,42 @@ def count_references(ctx: ProjectContext, id_slug: str) -> int:
     return sum(_references(read_text_exact(deck_path), id_slug) for deck_path in deck_language.call_files(ctx))
 
 
-def _rewrite_references_in_file(deck_path: Path, id_slug: str, new_id_slug: str) -> int:
-    text = read_text_exact(deck_path)
-    new_text, n = deck_editor.rewrite_call_references(text, {id_slug: new_id_slug})
-    if n:
-        write_text_exact(deck_path, new_text)
-    return n
-
-
-def _apply_id_slug_rename(ctx: ProjectContext, id_slug: str, new_id_slug: str) -> str:
-    """Shared machinery behind both set_slide_language() and
-    rename_slide_slug() below: move slides/<id_slug>-current.tex (and every
-    frozen -vX-Y-Z.tex sibling) to <new_id_slug>'s own filenames, rewrite
-    every \\slide-family reference across every deck, and regenerate both
-    derived-text kinds (deck-inclusion headers, translation
-    cross-references). Only the part of the id-slug after the bare id
-    actually differs between the two callers (language segment vs.
-    descriptive slug) -- the bare id itself, and its slide_ids.csv
-    registration, are untouched either way (that's rename_slide_id()'s own,
-    separate job). Returns new_id_slug unchanged, for a symmetric call
-    signature with both callers."""
+def _apply_id_slug_rename(ctx: ProjectContext, id_slug: str, new_id_slug: str,
+                          warnings: Optional[list[str]] = None) -> str:
+    """Shared machinery behind set_slide_language(), tag_untagged() and rename_slide_slug(): move
+    slides/<id_slug>-current.tex (and every frozen -vX-Y-Z.tex sibling) to <new_id_slug>'s own filenames and rewrite
+    every slide-family call across every deck, all or nothing (slide_edit), then regenerate both
+    derived-text kinds (deck-inclusion headers, translation cross-references). The bare id and its slide_ids.csv
+    registration are untouched (rename_slide_id()'s job). Returns new_id_slug. `warnings` collects what could not
+    be rebuilt afterwards (the change itself was done)."""
     if new_id_slug == id_slug:
         return id_slug
-
-    current_src = ctx.slides_dir / slide_language.current_name(id_slug)
-    if not current_src.exists():
-        raise FileNotFoundError(f"{current_src} does not exist")
-    current_dest = ctx.slides_dir / slide_language.current_name(new_id_slug)
-    if current_dest.exists():
-        raise FileExistsError(f"{current_dest} already exists")
-
-    renames: list[tuple[Path, Path]] = [(current_src, current_dest)]
-    version_prefix_len = len(id_slug)
-    for version_src in ctx.slides_dir.glob(f"{id_slug}-v*.tex"):
-        suffix = version_src.name[version_prefix_len:]  # "-vX-Y-Z.tex"
-        version_dest = ctx.slides_dir / f"{new_id_slug}{suffix}"
-        if version_dest.exists():
-            raise FileExistsError(f"{version_dest} already exists")
-        renames.append((version_src, version_dest))
-
-    for src, dest in renames:
-        move_file(src, dest, ctx.root)
-        ai_review.rename(ctx, src, dest)
-
-    deck_paths = deck_language.call_files(ctx)
-    for deck_path in deck_paths:
-        _rewrite_references_in_file(deck_path, id_slug, new_id_slug)
-
-    deck_headers.regenerate_headers(ctx)
-    regenerate_translation_links(ctx)
+    result = slide_edit.apply(slide_edit.plan_id_slug_rename(ctx, id_slug, new_id_slug))
+    if warnings is not None:
+        warnings.extend(result.warnings)
     return new_id_slug
 
 
-def set_slide_language(ctx: ProjectContext, id_slug: str, language: str) -> str:
+def paths_changed_by_id_slug_rename(ctx: ProjectContext, id_slug: str, new_id_slug: str) -> list[Path]:
+    """The files a rename to `new_id_slug` moves or rewrites: the UI refuses while a tab holds unsaved edits of one."""
+    return slide_edit.plan_id_slug_rename(ctx, id_slug, new_id_slug).paths()
+
+
+def paths_changed_by_delete(ctx: ProjectContext, id_slug: str) -> list[Path]:
+    """The files delete_slide_id() moves or rewrites."""
+    return slide_edit.plan_delete(ctx, id_slug).paths()
+
+
+def set_slide_language(ctx: ProjectContext, id_slug: str, language: str,
+                       warnings: Optional[list[str]] = None) -> str:
     """Renames slides/<id_slug>-current.tex (and every frozen
     -vX-Y-Z.tex sibling) to carry `language`'s segment, rewrites every
     reference across every deck, and regenerates both derived-text kinds
     (deck-inclusion headers, translation cross-references). Returns the
     new id-slug (unchanged from id_slug if it already carried this exact
     language segment)."""
-    return _apply_id_slug_rename(ctx, id_slug, compute_new_id_slug(id_slug, language, languages.project_languages(ctx).codes))
+    return _apply_id_slug_rename(ctx, id_slug, compute_new_id_slug(id_slug, language, languages.project_languages(ctx).codes),
+                                 warnings)
 
 
 def untagged_slugs_matching(ctx: ProjectContext, code: str) -> list[str]:
@@ -149,14 +123,19 @@ def untagged_slugs_matching(ctx: ProjectContext, code: str) -> list[str]:
     return sorted(found)
 
 
-def tag_untagged(ctx: ProjectContext, id_slug: str, language: str) -> str:
-    """Give the untagged slide `id_slug` the language segment `language` ("EN"): "x7k-IT-Governance" becomes
-    "x7k-EN-IT-Governance". The rename is set_slide_language's: files, deck calls, headers, translation links.
-    Returns the new id-slug."""
+def tagged_id_slug(id_slug: str, language: str) -> str:
+    """"x7k-IT-Governance" + "EN" -> "x7k-EN-IT-Governance"."""
     if not re.fullmatch(r"[A-Z]{2}|mult", language):
         raise ValueError(f"language must be a code like 'EN' or 'mult', got {language!r}")
     bare_id, _, slug = id_slug.partition("-")
-    return _apply_id_slug_rename(ctx, id_slug, f"{bare_id}-{language}-{slug}")
+    return f"{bare_id}-{language}-{slug}"
+
+
+def tag_untagged(ctx: ProjectContext, id_slug: str, language: str, warnings: Optional[list[str]] = None) -> str:
+    """Give the untagged slide `id_slug` the language segment `language` ("EN"): "x7k-IT-Governance" becomes
+    "x7k-EN-IT-Governance". The rename is set_slide_language's: files, deck calls, headers, translation links.
+    Returns the new id-slug."""
+    return _apply_id_slug_rename(ctx, id_slug, tagged_id_slug(id_slug, language), warnings)
 
 
 _SLUG_RE = re.compile(r"[0-9A-Za-z]+(?:-[0-9A-Za-z]+)*")
@@ -189,7 +168,7 @@ def compute_new_slug(id_slug: str, new_slug: str, codes: tuple[str, ...]) -> str
     return f"{bare_id}-{language}-{new_slug}" if language else f"{bare_id}-{new_slug}"
 
 
-def rename_slide_slug(ctx: ProjectContext, id_slug: str, new_slug: str) -> str:
+def rename_slide_slug(ctx: ProjectContext, id_slug: str, new_slug: str, warnings: Optional[list[str]] = None) -> str:
     """Give a slide a new descriptive slug, keeping its bare id (and
     language segment, if any) unchanged -- for the "Rename slide" button
     (2026-09-23, direct instruction), which only ever changes the
@@ -198,7 +177,8 @@ def rename_slide_slug(ctx: ProjectContext, id_slug: str, new_slug: str) -> str:
     job). Same move + reference-rewrite + header-regen machinery as both
     of those. Returns the new id-slug (unchanged from id_slug if it
     already had this exact slug)."""
-    return _apply_id_slug_rename(ctx, id_slug, compute_new_slug(id_slug, new_slug, languages.project_languages(ctx).codes))
+    return _apply_id_slug_rename(ctx, id_slug, compute_new_slug(id_slug, new_slug, languages.project_languages(ctx).codes),
+                                 warnings)
 
 
 def _resolve_reference(ctx: ProjectContext, bare_ref: str) -> Optional[str]:
@@ -334,7 +314,8 @@ def make_original(ctx: ProjectContext, id_slug: str) -> None:
     regenerate_translation_links(ctx)
 
 
-def rename_slide_id(ctx: ProjectContext, old_id: str, new_id: str, reserved: bool = False) -> dict[str, str]:
+def rename_slide_id(ctx: ProjectContext, old_id: str, new_id: str, reserved: bool = False,
+                    warnings: Optional[list[str]] = None) -> dict[str, str]:
     """Give a slide a new 3-character id (2026-09-21, direct instruction:
     "838"/"538" are all-digit ids, which slide_ids.illegal_id_reason() now
     rules out for good). Everything that carries the bare id follows:
@@ -356,84 +337,15 @@ def rename_slide_id(ctx: ProjectContext, old_id: str, new_id: str, reserved: boo
     demo slides (slide_ids.reserved_id_reason()). The collision check
     ignores case, like slide_ids.mint_slide_id().
 
+    All or nothing (slide_edit): a failure puts everything back and raises SlideEditError (an OSError). A failure of
+    the review marks, the deck headers or the translation links keeps the rename and is added to `warnings`.
+
     Returns {old id-slug: new id-slug} for every renamed slide.
     """
-    check = slide_ids.reserved_id_reason if reserved else slide_ids.regular_id_reason
-    reason = check(new_id)
-    if reason:
-        raise ValueError(f"{new_id!r} is not a legal slide id: {reason}")
-    first_ok = new_id[:1] in (slide_ids.RESERVED_FIRST_DIGITS if reserved else slide_ids.ID_ALPHABET)
-    if len(new_id) != slide_ids.ID_LENGTH or not first_ok or not all(c in slide_ids.ID_ALPHABET for c in new_id[1:]):
-        raise ValueError(f"{new_id!r} must be {slide_ids.ID_LENGTH} characters from {slide_ids.ID_ALPHABET!r}")
-    taken = slide_ids.existing_ids_from_csv(ctx) | slide_ids.existing_ids_from_disk(ctx)
-    if new_id.lower() in {i.lower() for i in taken}:
-        raise FileExistsError(f"slide id {new_id!r} is already in use")
-    old_files = sorted(ctx.slides_dir.glob(f"{old_id}-*.tex"))
-    if not old_files:
-        raise FileNotFoundError(f"no slides/{old_id}-*.tex")
-    library_data.check_writable(ctx)      # before anything moves: a damaged library.json stops the rename here
-
-    mapping: dict[str, str] = {}
-    for src in old_files:
-        dest = ctx.slides_dir / (new_id + src.name[len(old_id):])
-        if dest.exists():
-            raise FileExistsError(f"{dest} already exists")
-        move_file(src, dest, ctx.root)
-        ai_review.rename(ctx, src, dest)
-        if src.name.endswith(slide_language.CURRENT_SUFFIX):
-            old_slug = src.name[: -len(slide_language.CURRENT_SUFFIX)]
-            mapping[old_slug] = new_id + old_slug[len(old_id):]
-
-    if mapping:
-        for deck_path in deck_language.call_files(ctx):
-            text = read_text_exact(deck_path)
-            new_text, changed = deck_editor.rewrite_call_references(text, mapping)
-            if changed:
-                write_text_exact(deck_path, new_text)
-
-    link = re.compile(r"(\\hyperlink\{)" + re.escape(old_id) + r"(\})")
-    for path in ctx.slides_dir.glob("*.tex"):
-        text = read_text_exact(path)
-        new_text = link.sub(r"\g<1>" + new_id + r"\g<2>", text)
-        if new_text != text:
-            write_text_exact(path, new_text)
-
-    def _move_uses(entries) -> bool:
-        changed = False
-        for entry in entries.values():
-            if old_id in entry.used_on:
-                entry.used_on[new_id] = entry.used_on.pop(old_id)
-                changed = True
-        return changed
-
-    with contextlib.suppress(alt_images.NewerStoreError):   # a newer SlideMage's store is left as it is
-        alt_images.update_store(ctx, _move_uses)
-
-    def _move_notes(notes) -> bool:
-        if old_id in notes:
-            notes[new_id] = notes.pop(old_id)
-            return True
-        return False
-
-    with contextlib.suppress(alt_images.NewerStoreError):   # a newer SlideMage's store is left as it is
-        alt_images.update_slide_notes(ctx, _move_notes)
-
-    def rename_library(library):
-        for members in (library.pool, library.not_reusable):
-            if old_id in members:
-                members.remove(old_id)
-                members.add(new_id)
-        if old_id in library.topics:
-            library.topics[new_id] = library.topics.pop(old_id)
-        library.different_on_purpose = {
-            (frozenset(new_id if i == old_id else i for i in ids), fingerprint)
-            for ids, fingerprint in library.different_on_purpose}
-    library_data.update(ctx, rename_library)
-
-    slide_ids.append_slide_id(ctx, new_id)
-    deck_headers.regenerate_headers(ctx)
-    regenerate_translation_links(ctx)
-    return mapping
+    result = slide_edit.apply(slide_edit.plan_id_rename(ctx, old_id, new_id, reserved))
+    if warnings is not None:
+        warnings.extend(result.warnings)
+    return result.mapping
 
 
 def deck_names_referencing(ctx: ProjectContext, id_slug: str) -> list[str]:
@@ -447,20 +359,8 @@ def deck_names_referencing(ctx: ProjectContext, id_slug: str) -> list[str]:
             if _references(read_text_exact(deck_path), id_slug)]
 
 
-def _remove_references_in_file(deck_path: Path, id_slug: str) -> int:
-    # Whole calls with every argument their macro takes (\slideversion's {version}, \slidestep's
-    # [versions]{steps}), the \SMReview wrapper SlideMage writes around them, and the line with its own \r\n when
-    # the call is alone on it -- in every form the deck parser reads (deck_editor.remove_call_references), so no
-    # deck is left loading a file that is gone (2026-09-27: the macro's whole argument list; 2026-11-24: the
-    # wrapper and spaces before a brace, which a regex of this module's own had missed).
-    text = read_text_exact(deck_path)
-    new_text, n = deck_editor.remove_call_references(text, id_slug)
-    if n:
-        write_text_exact(deck_path, new_text)
-    return n
-
-
-def delete_slide_id(ctx: ProjectContext, id_slug: str, remove_deck_references: bool = True) -> dict[str, int]:
+def delete_slide_id(ctx: ProjectContext, id_slug: str, remove_deck_references: bool = True,
+                    warnings: Optional[list[str]] = None) -> dict[str, int]:
     """Permanently deletes slides/<id_slug>-current.tex and every frozen
     -vX-Y-Z.tex sibling from disk (git rm when tracked, else a plain
     unlink) -- for the "Delete slide" button (2026-09-23, direct
@@ -486,30 +386,7 @@ def delete_slide_id(ctx: ProjectContext, id_slug: str, remove_deck_references: b
     this function itself deletes unconditionally, no confirmation of its
     own. Returns {"files_removed": n, "deck_references_removed": n} for
     the caller's own confirmation/log message."""
-    current = ctx.slides_dir / slide_language.current_name(id_slug)
-    if not current.exists():
-        raise FileNotFoundError(f"{current} does not exist")
-    library_data.check_writable(ctx)      # before anything is deleted: a damaged library.json stops the delete here
-
-    files = sorted(ctx.slides_dir.glob(f"{id_slug}-*.tex"))
-    for path in files:
-        delete_file(path, ctx.root)
-    ai_review.mark_reviewed(ctx, files)
-
-    deck_refs_removed = 0
-    if remove_deck_references:
-        deck_paths = deck_language.call_files(ctx)
-        for deck_path in deck_paths:
-            deck_refs_removed += _remove_references_in_file(deck_path, id_slug)
-
-    bare_id = id_slug.split("-", 1)[0]
-
-    # The slide's own alt-text data (takeaway overrides, reviewed stamps, summary) and any description its images no
-    # longer have a use for move to the alt-text archive instead of being dropped.
-    with contextlib.suppress(alt_images.NewerStoreError):   # a newer SlideMage's store is left as it is
-        alt_archive.archive_slides(ctx, [(bare_id, id_slug)], alt_archive.REASON_SLIDE_DELETED)
-
-    deck_headers.regenerate_headers(ctx)
-    regenerate_translation_links(ctx)
-    library_data.update(ctx, lambda _data: None)
-    return {"files_removed": len(files), "deck_references_removed": deck_refs_removed}
+    result = slide_edit.apply(slide_edit.plan_delete(ctx, id_slug, remove_deck_references))
+    if warnings is not None:
+        warnings.extend(result.warnings)
+    return {"files_removed": result.files, "deck_references_removed": result.references}
