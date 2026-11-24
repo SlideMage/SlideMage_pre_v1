@@ -1040,12 +1040,13 @@ _COLOR_COMMAND_RE = re.compile(
 )
 _HREF_RE = re.compile(r"\\href\s*\{")
 _URL_RE = re.compile(r"\\url\s*\{")
-_CITE_RE = re.compile(r"\\(fullcite|textcite|citep|citet|cite)\s*\{([^}]*)\}")
+_CITE_RE = re.compile(r"\\(fullcitenodoi|fullcite|parenciteplusjournal|textciteplusjournal|textcite|citep|citet|cite)\s*\{([^}]*)\}")
 
 # Which biblatex command maps to which rendering. \citet is textual
 # ("Smith (2020) shows..."), \citep parenthetical ("(Smith, 2020)").
-_CITE_STYLES = {"fullcite": "full", "textcite": "text", "citet": "text",
-                "citep": "paren", "cite": "paren"}
+_CITE_STYLES = {"fullcite": "full", "fullcitenodoi": "full", "textcite": "text", "citet": "text",
+                "citep": "paren", "cite": "paren", "parenciteplusjournal": "paren_journal",
+                "textciteplusjournal": "text_journal"}
 
 def _render_citation(match: re.Match, bib: dict) -> str:
     style = _CITE_STYLES.get(match.group(1), "full")

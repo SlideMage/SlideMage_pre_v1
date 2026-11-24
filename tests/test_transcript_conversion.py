@@ -144,3 +144,11 @@ def test_table_of_contents_lists_the_deck_chapters(tmp_path, monkeypatch):
     monkeypatch.setattr(transcript.alt_images, "load_slide_notes", lambda _ctx: {})
     result = transcript.generate(ctx, deck, "during-course")
     assert result.slides[0].body == "2. Second (slide 3)\n3. Third `x` (slide 4)"
+
+
+def test_the_journal_citation_styles_add_the_journal_after_the_year():
+    from slidemage import bibliography
+    entries = {"k22": bibliography.BibEntry("k22", "article", {
+        "author": "Kaiser, Tim", "year": "2022", "title": "T", "journaltitle": "Journal of Financial Economics"})}
+    assert bibliography.format_citation("k22", entries, "paren_journal") == "(Kaiser, 2022, Journal of Financial Economics)"
+    assert bibliography.format_citation("k22", entries, "text_journal") == "Kaiser (2022, Journal of Financial Economics)"

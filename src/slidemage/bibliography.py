@@ -347,6 +347,8 @@ def format_citation(key: str, entries: dict[str, BibEntry], style: str) -> str:
       full   -> \\fullcite  : Author (Year), "Title", Container.
       text   -> \\textcite  : Author (Year)
       paren  -> \\cite etc. : (Author, Year)
+      text_journal / paren_journal -> \\textciteplusjournal / \\parenciteplusjournal: Author (Year, Journal) /
+                                      (Author, Year, Journal)
     """
     entry = entries.get(key)
     if entry is None:
@@ -355,6 +357,13 @@ def format_citation(key: str, entries: dict[str, BibEntry], style: str) -> str:
     authors = _authors(entry)
     year = entry.year
 
+    journal = (entry.fields.get("journaltitle") or entry.fields.get("journal") or "").strip()
+    if style == "text_journal" and authors and year:
+        return f"{authors} ({year}" + (f", {journal}" if journal else "") + ")"
+    if style == "paren_journal" and authors and year:
+        return f"({authors}, {year}" + (f", {journal}" if journal else "") + ")"
+    if style in ("text_journal", "paren_journal"):
+        style = style.split("_")[0]
     if style == "text":
         return f"{authors} ({year})" if authors and year else (authors or key)
     if style == "paren":

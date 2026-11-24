@@ -54,3 +54,8 @@ def test_the_default_bibliography_file_has_the_spdx_header_and_the_stock_house_f
     for entrytype in ("book", "article", "online", "report"):
         assert cs("DeclareBibliographyDriver{" + entrytype + "}") in text
 
+
+def test_the_default_format_adds_the_no_doi_and_journal_citation_commands():
+    text = (Path(__file__).resolve().parents[1] / "latex" / "SlideMage_citation_default.tex").read_text(encoding="utf-8")
+    for name in ("fullcitenodoi", "parenciteplusjournal", "textciteplusjournal"):
+        assert "\\DeclareCiteCommand{\\" + name + "}" in text
