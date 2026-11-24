@@ -7,4 +7,5 @@ of the border's lines (SlideMage_base.tex: \SMSideImageFrameTop, \SMSideImageFra
 (beamerthemeSlideMage.sty: \ifSMSideFootnoteFromBottom, \SMSideFootnoteBottom), not hung from the title bar. Themes
 without a page border are unchanged.
 
-NEW: In themes with a page border, a slide with a side picture shows the picture right up to the border lines, and its vertical footnote stays inside the lower line.
+NEW: Side-picture slides fit the page border.
+- In themes with a page border, a slide with a side picture shows the picture right up to the border lines, and its vertical footnote stays inside the lower line.
