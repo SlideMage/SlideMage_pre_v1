@@ -16,9 +16,6 @@ from typing import Literal
 from . import (alt_images, bundled_copies, deck_context, deck_editor, deck_language, deck_scan,
                languages, project, slide_language, slide_usage)
 from .fileio import StaleFileError, write_texts
-from .plugin_api import ReferenceCheckUnavailable
-from .plugins import session
-from .plugins.host import plugin_slide_references
 from .project import ProjectContext
 from .tex_source import VERBATIM_ENV_RE, VERB_RE, blanked_verbatim, comment_start
 
@@ -128,6 +125,10 @@ def _refuse_lost_links(ctx: ProjectContext, kept: str, other: str) -> None:
         if use is not None and (kept_use is None or any(
                 text != kept_use.takeaways.get(code) for code, text in use.takeaways.items())):
             raise ValueError(f"{other} has alt-text for {entry.image} that {kept} lacks.")
+    from .plugin_api import ReferenceCheckUnavailable
+    from .plugins import session
+    from .plugins.host import plugin_slide_references    # lazy: plugins.host pulls in much of the app
+
     loaded = session.loaded()
     try:
         lines = plugin_slide_references(loaded, frozenset({other}))
