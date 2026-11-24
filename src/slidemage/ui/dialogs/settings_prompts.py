@@ -78,7 +78,11 @@ class PromptPage(Page):
         if not prompt:
             self.editor.show_state(True, "The prompt text is required.")
             return False
-        draft_prompts.set_custom_prompt(self.app.project, self.kind, prompt, self.default)
+        try:
+            draft_prompts.set_custom_prompt(self.app.project, self.kind, prompt, self.default)
+        except (OSError, ValueError) as exc:       # a damaged draft_prompts.json is not overwritten
+            self.editor.show_state(True, str(exc))
+            return False
         self.app.log(f"Saved {self.what}")
         self._saved = prompt
         self.editor.show_state(False)

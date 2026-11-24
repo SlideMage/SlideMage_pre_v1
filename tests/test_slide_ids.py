@@ -3,7 +3,7 @@
 import pytest
 from conftest import EXAMPLE_PROJECT
 
-from slidemage import alt_images, cli, deck_headers, processes, project as project_module
+from slidemage import alt_images, cli, deck_editor, deck_headers, processes, project as project_module
 from slidemage import slide_ids, slide_language, slide_rename
 
 
@@ -121,6 +121,62 @@ def test_line_removal_takes_whole_calls_and_crlf():
         "\\conditionalslide[after-course]{gone-EN-B}\n"
         "\\slide{gone-EN-B-longer}\r\n"
     )
-    new, n = slide_rename._line_removal_pattern("gone-EN-B").subn("", deck)
+    new, n = deck_editor.remove_call_references(deck, "gone-EN-B")
     assert n == 3
     assert new == "\\slide{keep-EN-A}\r\n\\slide{gone-EN-B-longer}\r\n"
+
+
+# Every form of a call the deck parser reads: SlideMage's own review wrapper, spaces before a brace, a trailing
+# comment, a call sharing its line. A delete or rename that missed one left a deck loading a file that is gone.
+FORMS = (
+    "\\SMReview{\\slide{gone-EN-B}}\r\n"
+    "\\SMReview[check the chart]{\\slide{gone-EN-B}}\n"
+    "\\slide {gone-EN-B}\n"
+    "\\conditionalslide [instructor] {gone-EN-B}\n"
+    "  \\slide{gone-EN-B} % note\n"
+    "\\slidestep {gone-EN-B} [instructor] {1}\n"
+)
+
+
+def test_removal_takes_every_form_the_parser_reads():
+    deck = "\\slide{keep-EN-A}\n" + FORMS + "\\only<2>{\\slide{gone-EN-B}} kept\n% \\slide{gone-EN-B}\n"
+    new, n = deck_editor.remove_call_references(deck, "gone-EN-B")
+    assert n == 7
+    # Commented-out calls load nothing and stay; a call sharing its line goes, the rest of the line stays.
+    assert new == "\\slide{keep-EN-A}\n\\only<2>{} kept\n% \\slide{gone-EN-B}\n"
+    assert all(call.id_slug != "gone-EN-B" or deck_editor.is_commented_out(new, call)
+               for call in deck_editor.calls_in_text(new))
+
+
+def test_rewrite_takes_every_form_the_parser_reads():
+    deck = FORMS + "\\slideversion {gone-EN-B} {1-0-0}\n\\slide{gone-EN-B-longer}\n% \\slide{gone-EN-B}\n"
+    new, n = deck_editor.rewrite_call_references(deck, {"gone-EN-B": "new-EN-C"})
+    assert n == 8                                   # the commented-out call too: uncommenting it must still work
+    assert "gone-EN-B}" not in new and "\\slide{gone-EN-B-longer}" in new
+    assert new.count("new-EN-C") == 8
+    assert "\\SMReview[check the chart]{\\slide{new-EN-C}}" in new
+    assert "\\slideversion {new-EN-C} {1-0-0}" in new
+
+
+def test_delete_removes_a_review_wrapped_call(ctx, project, monkeypatch):
+    decks = project / "decks"
+    decks.mkdir()
+    deck = decks / "d.tex"
+    deck.write_text("\\slide{keep-EN-A}\r\n\\SMReview[check]{\\slide{gne-EN-B}}\r\n\\slide {gne-EN-B}\r\n",
+                    encoding="utf-8", newline="")
+    (project / "slides" / "gne-EN-B-current.tex").write_text("x", encoding="utf-8")
+    monkeypatch.setattr(processes, "is_git_repo", lambda _root: False)
+    monkeypatch.setattr(slide_rename, "regenerate_translation_links", lambda _ctx: None)
+    monkeypatch.setattr(deck_headers, "regenerate_headers", lambda _ctx: None)
+    assert slide_rename.deck_names_referencing(ctx, "gne-EN-B") == ["d"]
+    assert slide_rename.count_references(ctx, "gne-EN-B") == 2
+    result = slide_rename.delete_slide_id(ctx, "gne-EN-B")
+    assert result["deck_references_removed"] == 2
+    assert deck.read_bytes() == b"\\slide{keep-EN-A}\r\n"
+
+
+def test_rename_rewrites_a_call_with_a_space(ctx, rename_project):
+    deck = rename_project / "decks" / "d.tex"
+    deck.write_text("\\SMReview{\\slide {2du-EN-Old}}\n", encoding="utf-8", newline="")
+    slide_rename.rename_slide_id(ctx, "2du", "zzh")
+    assert deck.read_text(encoding="utf-8") == "\\SMReview{\\slide {zzh-EN-Old}}\n"

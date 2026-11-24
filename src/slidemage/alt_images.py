@@ -70,7 +70,7 @@ from datetime import date
 from pathlib import Path
 
 from . import alt_blocks
-from .fileio import read_json, write_json
+from .fileio import UnreadableFileError, read_json, read_json_strict, write_json
 from .project import ProjectContext
 from .tex_source import COMMENT_RE
 
@@ -88,6 +88,26 @@ class NewerStoreError(Exception):
 
     def __init__(self) -> None:
         super().__init__(NEWER_STORE_MESSAGE)
+
+
+class UnreadableStoreError(NewerStoreError, ValueError):
+    """The store file exists but is not valid JSON (a merge conflict, an interrupted sync). Like a newer store it
+    may not be written: a save would replace every entry it could not read with only the part being saved. A
+    NewerStoreError, so every caller that leaves a newer store alone leaves this one alone too, and a ValueError
+    like the JSON error it replaces."""
+
+    def __init__(self, error: UnreadableFileError) -> None:
+        Exception.__init__(self, f"The image descriptions were not saved: {error}")
+        self.path = error.path
+
+
+def read_store_strict(path: Path) -> dict:
+    """The JSON object in a store file that an update will write back; {} if the file does not exist.
+    UnreadableStoreError when it cannot be parsed (shared with alt_archive)."""
+    try:
+        return read_json_strict(path)
+    except UnreadableFileError as exc:
+        raise UnreadableStoreError(exc) from None
 
 
 def _store_path(ctx: ProjectContext) -> Path:
@@ -434,9 +454,7 @@ def _entries_from_raw(raw: dict) -> dict[str, ImageEntry]:
 
 def load_store(ctx: ProjectContext) -> dict[str, ImageEntry]:
     """Read the store, keyed by root-relative image path. {} if absent."""
-    if not _store_path(ctx).is_file():
-        return {}
-    return _entries_from_raw(json.loads(_store_path(ctx).read_text(encoding="utf-8")))
+    return _entries_from_raw(read_store_strict(_store_path(ctx)))
 
 
 @dataclass
@@ -459,8 +477,9 @@ def _read_raw(ctx: ProjectContext) -> dict:
 
 
 def _read_raw_for_save(ctx: ProjectContext) -> dict:
-    """The store as it is on disk, for a save to build on. Raises NewerStoreError if a newer SlideMage wrote it."""
-    raw = _read_raw(ctx)
+    """The store as it is on disk, for a save to build on. Raises NewerStoreError if a newer SlideMage wrote it,
+    UnreadableStoreError if it cannot be parsed."""
+    raw = read_store_strict(_store_path(ctx))
     version = raw.get("version", 0)
     if isinstance(version, int) and version > FORMAT_VERSION:
         raise NewerStoreError
@@ -468,7 +487,8 @@ def _read_raw_for_save(ctx: ProjectContext) -> dict:
 
 
 def check_writable(ctx: ProjectContext) -> None:
-    """Raise NewerStoreError if saving the store would be refused: for callers that ask before they start work."""
+    """Raise NewerStoreError (or UnreadableStoreError) if saving the store would be refused: for callers that ask
+    before they start work."""
     _read_raw_for_save(ctx)
 
 
@@ -637,7 +657,10 @@ def convert_store(ctx: ProjectContext) -> bool:
     path = _store_path(ctx)
     if not path.is_file():
         return False
-    raw = _read_raw(ctx)
+    try:
+        raw = read_store_strict(path)
+    except (OSError, UnreadableStoreError):     # a damaged store is left for the person to repair
+        return False
     version = raw.get("version", 0)
     if not isinstance(version, int) or version >= FORMAT_VERSION:
         return False

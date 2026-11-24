@@ -23,7 +23,7 @@ the engine to try the next alternative at the same position.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
@@ -237,6 +237,60 @@ def parse_slide_calls(deck: Deck) -> list[SlideCall]:
             outer_end=wrapper[1] if wrapper else None,
         ))
     return calls
+
+
+@dataclass
+class _Text:
+    """What parse_slide_calls() reads of a Deck, for a file that is not one (a fragment, a topic block)."""
+    text: str
+    chapters: list = field(default_factory=list)
+
+
+def calls_in_text(text: str) -> list[SlideCall]:
+    """parse_slide_calls() for any text that holds \\slide-family calls; the calls carry no chapter."""
+    return parse_slide_calls(_Text(text))   # type: ignore[arg-type]
+
+
+def _id_argument(text: str, call: SlideCall) -> tuple[int, int]:
+    """The span of the id-slug inside `call`'s braces. It is the call's first brace group for every macro
+    (\\conditionalslide's [conditions] come before it and hold no brace)."""
+    open_brace = text.index("{", call.call_start, call.call_end) + 1
+    return open_brace, text.index("}", open_brace, call.call_end)
+
+
+def rewrite_call_references(text: str, mapping: dict[str, str]) -> tuple[str, int]:
+    """`text` with every \\slide-family call of an id-slug in `mapping` pointed at its new id-slug, in whatever
+    form the deck parser reads (spaces before a brace, an \\SMReview wrapper, a call sharing its line), and the
+    number of calls changed. Commented-out calls change too: uncommenting one later must still find the slide."""
+    edits = []
+    for call in calls_in_text(text):
+        new = mapping.get(call.id_slug)
+        if new is not None and new != call.id_slug:
+            start, end = _id_argument(text, call)
+            edits.append((start, end, new))
+    for start, end, new in reversed(edits):
+        text = text[:start] + new + text[end:]
+    return text, len(edits)
+
+
+def remove_call_references(text: str, id_slug: str) -> tuple[str, int]:
+    """`text` without its \\slide-family calls of `id_slug`, and how many were removed. A call alone on its line
+    (with its \\SMReview wrapper and a trailing comment, if any) takes the whole line with it; a call that shares
+    its line with other content is removed with its wrapper and the rest of the line is kept. Commented-out calls
+    stay: they load nothing."""
+    edits = []
+    for call in calls_in_text(text):
+        if call.id_slug != id_slug or is_commented(text, call.call_start):
+            continue
+        if call.editable:
+            edits.append((call.line_start, call.line_end))
+        elif call.review:
+            edits.append((call.outer_start, call.outer_end))
+        else:
+            edits.append((call.call_start, call.call_end))
+    for start, end in reversed(edits):
+        text = text[:start] + text[end:]
+    return text, len(edits)
 
 
 def is_commented_out(deck_text: str, call: SlideCall) -> bool:
