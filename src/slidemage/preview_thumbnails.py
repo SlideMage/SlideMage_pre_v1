@@ -6,8 +6,11 @@ from __future__ import annotations
 import time
 from dataclasses import replace
 
-from . import deck_language, preview_target, render_evidence, render_lookup, timing
+from . import deck_context, deck_language, preview_target, render_evidence, render_lookup, timing
 from .preview_requests import PreviewRequest, SourceRevision
+
+
+VIEW_NAMES = {'instructor': 'Instructor', 'during-course': 'During course', 'after-course': 'After course'}
 
 
 def for_outline(ctx, deck, outline, view, language, *, resolver, read_source=None, paths=None,
@@ -24,12 +27,13 @@ def for_outline(ctx, deck, outline, view, language, *, resolver, read_source=Non
         path = ctx.slides_dir / row.call.source_filename
         if paths is not None and path.resolve() not in paths:
             return row
-        state, thumbnail = 'missing', None
+        state, thumbnail, needs = 'missing', None, ()
         try:
             if resolver is None:
                 return replace(row, thumbnail=None, thumbnail_verified=False, stale_preview=False)
             target = preview_target.for_call(ctx, deck, row.call, row.position, frame_number=row.frame_number, hidden=row.hidden,
                                              resolution=resolution)
+            needs = target.needs_context
             source = path.resolve()
             if source not in revisions:
                 began = time.perf_counter()
@@ -56,6 +60,9 @@ def for_outline(ctx, deck, outline, view, language, *, resolver, read_source=Non
             'hidden': f'Hidden in {view}; no thumbnail for this view.',
             'missing': 'No matching thumbnail yet. Render this slide in the selected view.',
         }[state]
+        if state == 'missing' and needs:
+            note = (f'No thumbnail: this slide shows {deck_context.describe(needs)} of the deck, so it can only be rendered '
+                    f'inside the deck. Compile the deck once ({VIEW_NAMES.get(view, view)}) and it appears.')
         return replace(row, thumbnail=thumbnail, thumbnail_verified=state == 'current' and thumbnail is not None,
                        stale_preview=state == 'previous', thumbnail_note=note)
 

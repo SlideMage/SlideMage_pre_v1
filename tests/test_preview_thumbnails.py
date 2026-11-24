@@ -42,3 +42,21 @@ def test_slide_list_shows_a_just_saved_slides_thumbnail_from_the_store(make_list
         assert shown.thumbnail.name == 'thumb.webp'
     finally:
         store.close()
+
+
+def test_a_slide_that_needs_its_deck_says_why_it_has_no_thumbnail(make_list, tmp_path):  # noqa: F811 -- fixture
+    (tmp_path / 'slides').mkdir()
+    (tmp_path / 'slides/abc-EN-Agenda-current.tex').write_text(
+        r'\begin{standardframe}{Agenda}\tableofcontents\end{standardframe}', encoding='utf-8')
+    listing, window, _ = make_list(r'\slide{abc-EN-Agenda}' + '\n')
+    ctx = window.project
+    store = render_store.RenderStore(ctx, tmp_path / '.build/store')
+    try:
+        resolver = render_key.Resolver(ctx, dep_hash.HashCache(store.db, store.lock), store, engine_fp=lambda: 'engine')
+        window.background = SimpleNamespace(renderer=SimpleNamespace(resolver=resolver))
+        listing._refresh_preview_rows()
+        shown = listing.tree.data_of(item_of(listing, 'abc'))
+        assert shown.thumbnail is None
+        assert 'table of contents or agenda' in shown.thumbnail_note and 'Compile the deck once' in shown.thumbnail_note
+    finally:
+        store.close()

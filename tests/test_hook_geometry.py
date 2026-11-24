@@ -87,6 +87,7 @@ NOT_READ_BACK = {
     "SMPageBorderInsetTop": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
     "SMPageBorderInsetLeft": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
     "SMPageBorderInsetRight": "drawn only with \\SMPageBorder on, which the stress template leaves off; measured by tests/test_research_hooks.py",
+    "SMFooterTextRaise": "moves the footer line up from where the box centres it; 0 changes nothing (tools/framework_regression.py), the research theme's value is checked in the theme's own test deck",
     "SMTitleframeLogoHeight": "the logos of \\titleframe's logos key, which the stress deck does not use; measured by tests/test_research_hooks.py",
 }
 

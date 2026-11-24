@@ -104,6 +104,14 @@ class IdleGate:
     def force(self, seconds: float = 3600.0) -> None:
         self.forced_until = self._clock() + seconds
 
+    def unforce(self) -> None:
+        """End "Render now": the idle rules apply again (a running render is not stopped by this)."""
+        self.forced_until = 0.0
+
+    def forced_for(self) -> float:
+        """Seconds "Render now" still lasts (0: not in effect)."""
+        return max(0.0, self.forced_until - self._clock())
+
     def reason(self) -> Optional[str]:
         """Why background rendering may not start now, or None when it may."""
         if not self.enabled():

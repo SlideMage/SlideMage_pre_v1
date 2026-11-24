@@ -246,6 +246,11 @@ def test_the_chip_opens_the_status_window_which_pauses_renders_now_and_leaves_de
     assert dialog.pause.text() == "Resume"
     dialog.render_now.click()
     assert not controller.renderer.gate.paused
+    assert controller.renderer.gate.forced() and dialog.render_now.text() == 'End Render now'
+    assert 'Render now is on' in dialog.note.text()
+    dialog.render_now.click()                                               # undo it
+    assert not controller.renderer.gate.forced() and dialog.render_now.text() == 'Render now'
+    assert 'Render now is on' not in dialog.note.text()
     item = dialog.tree.topLevelItem(0)
     assert item.text(0) == name and item.checkState(0) == Qt.CheckState.Checked
     item.setCheckState(0, Qt.CheckState.Unchecked)                          # leave the deck out

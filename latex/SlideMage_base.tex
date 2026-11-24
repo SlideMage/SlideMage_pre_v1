@@ -2367,7 +2367,7 @@
 \newcommand{\SM@footertextdrop}{%
 	\setbox\z@\hbox{\SMFooterIDSize\SMFooterIDStrut}\setlength{\SM@footerlinedepth}{\dp\z@}%
 	\setbox\z@\hbox{0123456789}%
-	\setlength{\SMFooterTextDrop}{\dimexpr(\SMFooterBoxHeight-\ht\z@+\dp\z@)/2-\SM@footlinedepth-\SM@footerlinedepth-0.4ex\relax}}
+	\setlength{\SMFooterTextDrop}{\dimexpr(\SMFooterBoxHeight-\ht\z@+\dp\z@)/2-\SM@footlinedepth-\SM@footerlinedepth-0.4ex+\SMFooterTextRaise\relax}}
 \makeatother
 %
 % \SMFooterRightShift (v10.7.0: derived; it was a number of the layout profile, 4.6pt for Fira Sans,
@@ -2610,6 +2610,7 @@
 	\else
 		\insertframenumber
 	\fi}
+\newlength{\SMFooterRightEdgeUsed}
 \setbeamertemplate{frame footer}{%
 	\SMFooterTextFont% the catalog's font switch for the whole line (empty by default)
 	\csname SM@footertextdrop\endcsname%
@@ -2626,7 +2627,8 @@
 		\ifSMFooterShowID(slide id: \slideID\ifSMOmittedSlide\SMOmittedSlideMarker\fi\ifSMSlideVersionSet\ | v\slideVersion\SMSlideLanguageFooterTag\fi\ifSMFooterShowDeck\ | \SMDeckVersionText\fi)%
 		\else\ifSMFooterShowDeck(\SMDeckVersionText)\fi\fi}\hspace*{2em}\SMFrameNumberLink%
 	\hspace*{-4em}%
-	\setlength{\SMFooterRightShift}{\dimexpr\paperwidth-\SMFrametitleRightPadding-\hsize+\rightskip+\SMFootlineHRightOffset-4em\relax}%
+	\ifx\SMFooterRightEdge\empty\setlength{\SMFooterRightEdgeUsed}{\SMFrametitleRightPadding}\else\setlength{\SMFooterRightEdgeUsed}{\SMFooterRightEdge}\fi
+	\setlength{\SMFooterRightShift}{\dimexpr\paperwidth-\SMFooterRightEdgeUsed-\hsize+\rightskip+\SMFootlineHRightOffset-4em\relax}%
 	\hspace*{-\SMFooterRightShift}%
 	\vspace*{0.4ex}%
 }

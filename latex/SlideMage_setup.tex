@@ -622,6 +622,9 @@
                                                 % section: sectionframe; none: [standout] and \quoteframe, which cover the page)
 \newcommand{\SMFootlineSidePadding}{3ex}        % padding at the left end of the footline, where the footer text begins (a macro: its ex is the footline font's). The right end of the line is
                                                 % pinned to the logo's padding edge by \SMFooterRightShift, so this padding has no effect there
+\newlength{\SMFooterTextRaise}
+\setlength{\SMFooterTextRaise}{0pt}             % raises the whole footer line (text, slide id, number) from where it is centred in the footer box; negative: lowers it
+\newcommand{\SMFooterRightEdge}{}               % the slide number's right edge, as a distance from the page's right edge (a length, e.g. 10.6pt, to line it up with a page border); empty: at \SMFrametitleRightPadding, where the logo's edge is
 \newlength{\SMFootnoteFooterGap}
 % The clear space between the descenders of the last footnote line and the top edge of the
 % footer box. (Until v10.8.0 this was \SMFootlineVOffset, a number of the Fira profile in the

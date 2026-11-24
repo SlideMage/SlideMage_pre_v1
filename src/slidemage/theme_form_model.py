@@ -497,7 +497,7 @@ LAYOUT_SECTIONS: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("Footer and footnotes", "Footnote text must stay smaller than the footer text. A footer box color of none draws "
      "no box.",
      ("SMFooterBoxHeight", "SMFooterTextSize", "SMFooterIDSize", "SMFooterTextFont", "SMFootlineSidePadding",
-      "SMFootnoteFooterGap", "SMFootnoteSize", "SMFootnoteSep")),
+      "SMFooterRightEdge", "SMFooterTextRaise", "SMFootnoteFooterGap", "SMFootnoteSize", "SMFootnoteSep")),
     ("Page border", "A line around the slide; its bottom edge lies on the footer box's top edge, so the footer sits "
      "under it.",
      ("SMPageBorder", "SMPageBorderWidth", "SMPageBorderColor", "SMPageBorderInsetTop", "SMPageBorderInsetLeft",
