@@ -235,11 +235,7 @@ def test_rescan_deletes_objects_the_index_does_not_know(ctx, resolver, store):
     assert not folder.exists() and store.count() == 0
 
 
-def test_the_store_creates_nothing_in_the_project_and_removes_old_caches(ctx, tmp_path, monkeypatch):
-    cache = tmp_path / "preview-cache"
-    monkeypatch.setattr(render_store.project, "preview_cache_dir", lambda root: cache)
-    write(cache / "render-results" / "old.pdf", "%PDF")
-    page = write(cache / "page-images" / "keep.json", "pages")
+def test_the_store_creates_nothing_in_the_project_and_removes_old_caches(ctx, tmp_path):
     old = ctx.root / ".previews" / "render-store" / "objects" / "ab" / "cd"
     old.mkdir(parents=True)
     (old / "slide.pdf").write_bytes(b"%PDF")
@@ -260,7 +256,6 @@ def test_the_store_creates_nothing_in_the_project_and_removes_old_caches(ctx, tm
     assert not list(ctx.root.rglob("render-store*"))
     again = render_store.RenderStore(ctx, local)
     again.close()
-    assert not (cache / "render-results").exists() and page.read_text() == "pages"
 
 
 def test_eviction_order_and_protection(ctx, resolver, store):

@@ -137,10 +137,80 @@ def project_id(root: Path) -> str:
     return hashlib.sha256(os.path.normcase(os.path.normpath(str(Path(root).resolve()))).encode()).hexdigest()[:16]
 
 
+PAGE_IMAGES = "page-images"
+PREVIEWS = "previews"
+RENDER_STORE = "render-store"
+_MIGRATION_MARKER = ".cache-root-migrated"
+_migrated: set[str] = set()
+
+
+def project_cache_dir(root: Path) -> Path:
+    """This computer's one cache folder for the project at `root`: `cache_dir()/projects/<project id>/`, with the
+    page images, the previews (TikZ, PDF render cache, maintenance lock) and the render store as subfolders.
+    Outside the project, so a synced project folder never carries them. The first call per project and process
+    moves the three folders of earlier versions here (see migrate_cache_root)."""
+    base = cache_dir() / "projects" / project_id(root)
+    key = str(base)
+    if key not in _migrated:
+        _migrated.add(key)
+        migrate_cache_root(root)
+    return base
+
+
 def preview_cache_dir(root: Path) -> Path:
-    """This computer's rebuildable PDF page-image cache for the project at `root`:
-    outside the project, so a synced project folder never carries them."""
-    return cache_dir() / "preview-cache" / project_id(root)
+    """The project's PDF page-image cache."""
+    return project_cache_dir(root) / PAGE_IMAGES
+
+
+def render_store_cache_dir(root: Path) -> Path:
+    return project_cache_dir(root) / RENDER_STORE
+
+
+def legacy_cache_roots(root: Path) -> list[Path]:
+    """The folders earlier versions used for the project at `root` (render results, previews, render store)."""
+    pid = project_id(root)
+    return [cache_dir() / "preview-cache" / pid, cache_dir() / "previews" / pid, cache_dir() / "render-store" / pid]
+
+
+def migrate_cache_root(root: Path) -> None:
+    """Move the earlier three cache folders of the project into project_cache_dir(root), once, without rendering
+    again. A target that already exists, or a move that fails (a locked file, another SlideMage running), leaves
+    the old folder where it is and is logged: nothing is deleted but the long-unused `render-results`, and the
+    project always opens. A marker file in the new root makes every later start one existence check."""
+    from .fileio import replace_with_retry
+    log = logging.getLogger(__name__)
+    base = cache_dir() / "projects" / project_id(root)
+    if (base / _MIGRATION_MARKER).exists():
+        return
+    old_pages, old_previews, old_store = legacy_cache_roots(root)
+    pending = [(old_pages / PAGE_IMAGES, base / PAGE_IMAGES), (old_previews, base / PREVIEWS),
+               (old_store, base / RENDER_STORE)]
+    clean = True
+    for source, target in pending:
+        if not os.path.lexists(source):
+            continue
+        if os.path.lexists(target):
+            log.info("Cache folder %s left in place: %s already exists", source, target)
+            clean = False
+            continue
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            replace_with_retry(source, target, attempts=3, delay=0.1)
+        except OSError as error:
+            log.warning("Cache folder %s not moved to %s: %s", source, target, error)
+            clean = False
+    if os.path.lexists(old_pages):
+        shutil.rmtree(old_pages / "render-results", ignore_errors=True)     # an even older layout, never read now
+        try:
+            old_pages.rmdir()
+        except OSError:
+            pass                                    # something else still lives there: leave it
+    if clean:
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            (base / _MIGRATION_MARKER).write_text("1", encoding="utf-8")
+        except OSError as error:
+            log.warning("Cache migration marker not written in %s: %s", base, error)
 
 
 def cache_dir() -> Path:
@@ -557,7 +627,7 @@ PDF_RENDER_CACHE = "pdf_render_cache"
 
 def previews_cache_dir(root: Path) -> Path:
     """This computer's TikZ pictures and rendered PDF pages for the project at `root`."""
-    return cache_dir() / "previews" / project_id(root)
+    return project_cache_dir(root) / PREVIEWS
 
 
 @dataclass(frozen=True)

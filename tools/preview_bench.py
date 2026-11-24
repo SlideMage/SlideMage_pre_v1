@@ -403,8 +403,7 @@ def run(args):
             bench.service.close()
         if not args.in_place and not args.keep:
             shutil.rmtree(root.parent, ignore_errors=True)
-            shutil.rmtree(project.preview_cache_dir(root), ignore_errors=True)
-            shutil.rmtree(project.cache_dir() / 'render-store' / render_store.project_id(root), ignore_errors=True)
+            shutil.rmtree(project.project_cache_dir(root), ignore_errors=True)
     return 0
 
 

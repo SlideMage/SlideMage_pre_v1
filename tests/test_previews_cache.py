@@ -21,7 +21,7 @@ def make_old_copy(root: Path) -> Path:
 
 def test_places_are_in_the_cache_folder_under_the_project_id(tmp_path):
     ctx = ProjectContext.at(tmp_path / "Proj")
-    base = project.cache_dir() / "previews" / project.project_id(ctx.root)
+    base = project.cache_dir() / "projects" / project.project_id(ctx.root) / "previews"
     assert ctx.previews_dir == base
     assert ctx.tikz_previews_dir == base / "tikz_illustration_previews"
     assert ctx.pdf_render_cache_dir == base / "pdf_render_cache"

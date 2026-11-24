@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The store of background renders (docs/plans/idle-background-rendering.md, section 4).
 
-Everything lives on this computer, in the user's cache folder (`project.cache_dir()/render-store/<project id>/`),
+Everything lives on this computer, in the user's cache folder (`project.project_cache_dir()/render-store/`),
 never in the project: projects live in cloud-synced folders and the renders can be gigabytes. The project id is a
 hash of the project's folder, so two projects (or two copies of one) never share a store.
 
@@ -75,10 +75,9 @@ class RenderStore:
     def __init__(self, ctx: project.ProjectContext, local_dir: Optional[Path] = None,
                  clock: Callable[[], float] = time.time) -> None:
         self.ctx = ctx
-        self.root = Path(local_dir) if local_dir is not None else project.cache_dir() / "render-store" / project_id(ctx.root)
+        self.root = Path(local_dir) if local_dir is not None else project.render_store_cache_dir(ctx.root)
         self.work_dir = self.root / "work"
         self.forget_project_copy(ctx)
-        shutil.rmtree(project.preview_cache_dir(ctx.root) / "render-results", ignore_errors=True)
         self._clock = clock
         self._touched: dict[str, float] = {}
         self.lock = threading.RLock()

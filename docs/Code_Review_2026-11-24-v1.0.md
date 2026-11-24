@@ -16,7 +16,8 @@ themselves; the rest come from reading the code.
 **Status (2026-11-24):** A1 and A2 fixed (SlideMage/SlideMage#288). A3, A5, A6 and A8 fixed on branch
 `fix/review-a3-a5-a8-a6`, together with the two unused imports C4 mentions. A4 and A7 have design notes waiting for
 decisions: `docs/plans/rename-delete-transactions.md` (D1-D3) and `docs/plans/update-install-safety.md` (U1, U2).
-Open: A4, A7 (after the decisions), A9, B, C, D.
+B6 fixed (one cache root per project, `project.project_cache_dir`).
+Open: A4, A7 (after the decisions), A9, B (except B6), C, D.
 
 ## Summary: what to do before 1.0
 
@@ -234,7 +235,10 @@ Besides `deck_editor.SLIDE_CALL_RE` and `parse_slide_calls()`, there are the thr
 mapping is defined twice: `slide_usage.PINNED` (`slide_usage.py:37`) and `deck_language.PARTNER_MACROS`
 (`deck_language.py:28`). Keep one macro table in `deck_editor` and import it everywhere.
 
-### B6. Three cache folders per project
+### B6. Three cache folders per project (fixed 2026-11-24)
+
+Now `cache_dir()/projects/<id>/` with `page-images/`, `previews/` and `render-store/`; the old folders are moved there
+once (`project.migrate_cache_root`), and `RenderStore` no longer deletes `render-results` on every start.
 
 Each project has `cache_dir()/preview-cache/<id>/` (page images), `cache_dir()/previews/<id>/` (TikZ, PDF render
 cache, `preview-maintenance.lock`) and `cache_dir()/render-store/<id>/`. `RenderStore.__init__` still deletes the old

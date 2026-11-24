@@ -828,7 +828,7 @@ shows them all on.
 - `transcripts/` — generated accessible transcripts (Markdown + HTML), one per
   deck and student version. Gitignored: it is derived from the deck, the
   slide files and `media/alt-text.json`, and is regenerated on demand.
-- `slide_previews/` (in this computer's SlideMage cache folder, `previews/<project id>/`, not in the project) — two PNGs per slide per institution template
+- `slide_previews/` (in this computer's SlideMage cache folder, `projects/<project id>/previews/`, not in the project) — two PNGs per slide per institution template
   (`<bare id>-<TemplateName>-<width>-<height>.png`, e.g.
   `22s-MyUniversity-1920-1080.png` and `22s-MyUniversity-304-171.png` — bare id
   first, to sort/glob-match by slide before institution), refreshed as
@@ -840,7 +840,7 @@ shows them all on.
 - `.previews/render-results/` — verified per-view/group preview artifacts, dependency
   evidence, small thumbnails and display history. The pane, list and deck refresh
   share these results.
-- `.previews/page-images/` — bounded cache of additional PDF page ranges and
+- `projects/<project id>/page-images/` (cache folder, beside `previews/` and `render-store/`; earlier versions kept the three in `preview-cache/`, `previews/` and `render-store/`, moved once on first use) — bounded cache of additional PDF page ranges and
   resolutions used by comparisons and inspection tools.
 - `slide_ids.csv` — registry of all slide IDs in use, so new IDs never collide.
 - `.scripts/R_Slidemaster/inst/templates/slide-template.tex` — the starter
