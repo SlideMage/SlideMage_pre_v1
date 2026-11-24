@@ -861,8 +861,7 @@ class CentreColumn(QFrame):
 
     def update_versions(self, changed: list[str], title: str, label: str) -> bool:
         """Make a version of each slide of `changed` at one bump level asked here. Batch versioning keeps deck calls
-        as they are, including pinned versions. False when nothing was done: a slide's edits cannot be saved, or
-        the user cancelled."""
+        as they are, including pinned versions. True only when every update succeeded."""
         blocked = [slug for slug in changed
                    if self.is_blocked(self.state.project.slides_dir / slide_language.current_name(slug))]
         if blocked:
@@ -902,6 +901,7 @@ class CentreColumn(QFrame):
         if failed:
             QMessageBox.warning(self.app, "Update version",
                                 f"{done} slide(s) updated; not these:\n" + "\n".join(failed))
+            return False
         return True
 
     def freeze_version(self, id_slug: str, level: slide_versioning.BumpLevel) -> None:
