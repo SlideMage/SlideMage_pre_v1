@@ -497,6 +497,28 @@ def _slide_source(frame: str) -> str:
     return slide_ids.build_new_slide_header() + "\r\n".join([r"\setSlideVersion{1-0-0}", frame, ""])
 
 
+# -- slide references ------------------------------------------------------------------------------------------
+
+def plugin_slide_references(loaded: list, ids: frozenset[str]) -> list[str]:
+    """What the loaded plugins say still refers to these slide IDs, one line each, led by the plugin's name. A
+    check that cannot tell, or raises, refuses with ReferenceCheckUnavailable naming the plugin."""
+    lines = []
+    for p in loaded:
+        if p.state != "loaded":
+            continue
+        name = p.manifest.name if p.manifest else p.id
+        for check in p.contributions.slide_reference_checks:
+            try:
+                lines.extend(f"{name}: {line}" for line in check(ids))
+            except plugin_api.ReferenceCheckUnavailable as e:
+                raise plugin_api.ReferenceCheckUnavailable(f"{name} cannot tell whether it uses these slides: {e}") from e
+            except Exception as e:
+                logging.getLogger(f"slidemage.plugins.{p.id}").exception("slide reference check raised")
+                raise plugin_api.ReferenceCheckUnavailable(
+                    f"{name} cannot tell whether it uses these slides ({type(e).__name__}: {e})") from e
+    return lines
+
+
 # -- render priority -------------------------------------------------------------------------------------------
 
 def plugin_render_priority(loaded: list, ctx: ProjectContext | None = None) -> Callable[[CoreDeck], bool]:

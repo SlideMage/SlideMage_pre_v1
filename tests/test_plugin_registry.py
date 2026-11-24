@@ -35,10 +35,14 @@ def test_rules():
         r.add_settings_tab("S", lambda: None)
         r.add_deck_settings_tab("D", lambda d: None)
         r.add_render_priority(lambda d: True)
+        r.add_slide_reference_check(lambda ids: [])
     c = r.contributions
-    assert (len(c.commands), len(c.sidebar_boxes), len(c.settings_tabs), len(c.render_priorities)) == (1, 1, 1, 1)
+    assert (len(c.commands), len(c.sidebar_boxes), len(c.settings_tabs), len(c.render_priorities),
+            len(c.slide_reference_checks)) == (1, 1, 1, 1, 1)
     with pytest.raises(RuntimeError):
         r.add_render_priority(lambda d: True)
+    with pytest.raises(RuntimeError):
+        r.add_slide_reference_check(lambda ids: [])
 
 
 def test_services_not_in_base():

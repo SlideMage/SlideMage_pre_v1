@@ -481,6 +481,8 @@ and may register:
   `"compact"` works for now.
 - `add_render_priority(soon)`: renders a deck earlier in the background while
   `soon(deck)` is true.
+- `add_slide_reference_check(check)`: tells SlideMage which of the plugin's data still uses a slide ID before
+  SlideMage retires it (see the plugin guide).
 
 The `add_*` calls work only inside `activate()`. The other services are
 `cache_dir()`, `legacy_cache_dir()`, `settings()`, `run_in_background(work, done)`,
