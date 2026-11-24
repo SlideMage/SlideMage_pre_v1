@@ -408,7 +408,6 @@ def revert_to_version(ctx: ProjectContext, current_path: Path, id_slug: str) -> 
     version number is used up, unlike restore_version(). Returns that version. Raises ValueError when the slide
     has no frozen version to go back to."""
     from . import slide_source
-    from .deck_headers import HEADER_RE
 
     cur_text, eol = slide_source.read_slide_source(current_path)
     new_text, base = reverted_text(current_path, id_slug, cur_text)

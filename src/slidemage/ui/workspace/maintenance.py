@@ -33,7 +33,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 
 from ... import alt_images, app_settings, bundled_copies, compat, housekeeping, open_path, project, project_access
 from ... import slide_preview, slide_rename, timing, updater
-from ... import citation_sources, diagnostics, slide_templates, theme_sources, view_themes
+from ... import citation_sources, diagnostics, theme_sources, view_themes
 from ... import version as version_mod
 from ...progress import Progress
 from ...plugins import catalogue as plugin_catalogue

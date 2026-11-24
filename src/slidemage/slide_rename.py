@@ -371,6 +371,7 @@ def rename_slide_id(ctx: ProjectContext, old_id: str, new_id: str, reserved: boo
     old_files = sorted(ctx.slides_dir.glob(f"{old_id}-*.tex"))
     if not old_files:
         raise FileNotFoundError(f"no slides/{old_id}-*.tex")
+    library_data.check_writable(ctx)      # before anything moves: a damaged library.json stops the rename here
 
     mapping: dict[str, str] = {}
     for src in old_files:
@@ -488,6 +489,7 @@ def delete_slide_id(ctx: ProjectContext, id_slug: str, remove_deck_references: b
     current = ctx.slides_dir / slide_language.current_name(id_slug)
     if not current.exists():
         raise FileNotFoundError(f"{current} does not exist")
+    library_data.check_writable(ctx)      # before anything is deleted: a damaged library.json stops the delete here
 
     files = sorted(ctx.slides_dir.glob(f"{id_slug}-*.tex"))
     for path in files:

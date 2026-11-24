@@ -23,6 +23,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from ... import ai_review, alt_images, slide_source, slide_versioning
+from ...fileio import atomic_write
 from ...project import ProjectContext
 from ...slide_protection import protected_problem, slide_kind
 from ..agent_types import EDIT_ASK, EditApplied, EditProposed, EditRejected
@@ -167,8 +168,7 @@ def write_file(ctx: ToolContext, args: dict) -> str:
         raise ToolError("The user rejected this file. Do not repeat it; ask what they would prefer.")
     if path.exists():       # the user took their time; the file may have appeared meanwhile
         raise ToolError(f"{relative(ctx.root, path)} was created while the user was deciding; it was not overwritten.")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content, encoding="utf-8", newline="\n")
+    atomic_write(path, content)             # complete or not at all; creates the folders
     alt_images.flag_edited_sources(ctx.project, path, "")
     ai_review.inserted_slides(ctx.project, path, "", content, "chat agent: write_file")
     ctx.workspace.review_changed()

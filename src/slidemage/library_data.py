@@ -9,7 +9,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 
 from . import deck_language, deck_scan, slide_language, slide_usage
-from .fileio import StaleFileError, atomic_write, read_text_exact
+from .fileio import StaleFileError, UnreadableFileError, atomic_write, read_text_exact
 from .filelock import build_lock
 from .project import ProjectContext
 from .slide_similarity import is_structural, user_slides
@@ -52,17 +52,55 @@ def _normalise(ctx: ProjectContext, data: LibraryData, *, prune=True) -> Library
                        {ids[i] for i in data.not_reusable if i in ids}, topics, dismissals)
 
 
-def _read(paths) -> LibraryData:
-    data = LibraryData()
-    for text in paths.values():
-        raw = json.loads(text) if text is not None else {}
-        data.pool.update(raw.get("pool", []))
-        data.not_reusable.update(raw.get("not_reusable", []))
-        for slide_id, topics in raw.get("topics", {}).items():
-            data.topics.setdefault(slide_id, set()).update(topics)
-        for entry in raw.get("different_on_purpose", []):
-            data.different_on_purpose.add((frozenset(entry["ids"]), entry["fingerprint"]))
-    return data
+def _parse(path, text: str | None) -> dict:
+    """One file's JSON object ({} for a missing file). UnreadableFileError when it is not valid JSON or no object."""
+    if text is None:
+        return {}
+    try:
+        raw = json.loads(text)
+    except ValueError as exc:
+        raise UnreadableFileError(path, f"not valid JSON: {exc}") from None
+    if not isinstance(raw, dict):
+        raise UnreadableFileError(path, "not a JSON object")
+    return raw
+
+
+def _ids(values) -> list[str]:
+    return [value for value in values if isinstance(value, str)] if isinstance(values, list) else []
+
+
+def _add(data: LibraryData, raw: dict) -> None:
+    """Union one file's sets into `data`; entries of the wrong shape are left out."""
+    data.pool.update(_ids(raw.get("pool")))
+    data.not_reusable.update(_ids(raw.get("not_reusable")))
+    topics = raw.get("topics")
+    for slide_id, values in (topics.items() if isinstance(topics, dict) else ()):
+        if isinstance(slide_id, str):
+            data.topics.setdefault(slide_id, set()).update(_ids(values))
+    dismissals = raw.get("different_on_purpose")
+    for entry in (dismissals if isinstance(dismissals, list) else ()):
+        if isinstance(entry, dict) and isinstance(entry.get("fingerprint"), str) and _ids(entry.get("ids")):
+            data.different_on_purpose.add((frozenset(_ids(entry["ids"])), entry["fingerprint"]))
+
+
+def _read(paths, *, strict: bool = False) -> tuple[LibraryData, set]:
+    """The union of the main file and its conflict copies, and the copies that were read (only those may be retired).
+    A conflict copy that cannot be read is left out with a warning and stays on disk. The main file: `strict` (an
+    update, which writes it back) raises UnreadableFileError; otherwise it is left out with a warning, so the Library
+    page, Add slide and unused-content detection still work."""
+    data, merged = LibraryData(), set()
+    for index, (path, text) in enumerate(paths.items()):
+        try:
+            raw = _parse(path, text)
+        except UnreadableFileError as exc:
+            if index == 0 and strict:
+                raise
+            log.warning("Library data left out: %s", exc)
+            continue
+        _add(data, raw)
+        if index:
+            merged.add(path)
+    return data, merged
 
 
 def _snapshots(ctx):
@@ -77,15 +115,24 @@ def _snapshots(ctx):
 
 def read(ctx: ProjectContext) -> LibraryData:
     """Missing files are empty; Nextcloud conflict copies contribute their sets by union."""
-    return _normalise(ctx, _read(_snapshots(ctx)))
+    return _normalise(ctx, _read(_snapshots(ctx))[0])
+
+
+def check_writable(ctx: ProjectContext) -> None:
+    """Raise UnreadableFileError if update() would refuse library.json: for an edit that has to ask before it
+    changes anything else (a slide rename or delete)."""
+    path = ctx.settings_dir / "library.json"
+    _parse(path, _snapshots(ctx)[path])
 
 
 def update(ctx: ProjectContext, change) -> LibraryData:
-    """Re-read, apply change(data), and persist under the shared cross-process lock."""
+    """Re-read, apply change(data), and persist under the shared cross-process lock. UnreadableFileError, with
+    nothing written, when library.json is not valid JSON: writing it would drop everything it holds."""
     with build_lock(ctx.settings_dir / "library.lock"):
         for attempt in range(3):
             snapshots = _snapshots(ctx)
-            data = _normalise(ctx, _read(snapshots), prune=False)  # Rename still needs old IDs.
+            data, merged = _read(snapshots, strict=True)
+            data = _normalise(ctx, data, prune=False)  # Rename still needs old IDs.
             change(data)
             data = _normalise(ctx, data)
             try:
@@ -95,6 +142,8 @@ def update(ctx: ProjectContext, change) -> LibraryData:
                     raise
                 continue
             for path, before in list(snapshots.items())[1:]:
+                if path not in merged:
+                    continue                # a copy that could not be read is the person's to repair
                 try:
                     if before is not None and read_text_exact(path) == before:
                         path.unlink()
