@@ -56,7 +56,7 @@ def pane(qapp, tmp_path, monkeypatch):
     from PySide6.QtCore import QCoreApplication, QEvent
     view._dispose()
     view.model.pixmaps.clear()
-    view._adhoc = None
+    view.model.adhoc.value = None
     view._page.pixmap = None
     from shiboken6 import isValid
     if isValid(view):
@@ -615,7 +615,7 @@ def test_composite_preview_does_not_publish_an_obsolete_image(pane, tmp_path, mo
         else:
             path.unlink()
     view.finish_render(request)
-    assert view._adhoc is None and not view.model.pixmaps
+    assert view.model.adhoc.value is None and not view.model.pixmaps
 
 
 @pytest.mark.parametrize('debounce', [False, True])
@@ -750,13 +750,13 @@ def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_p
         path.write_text('new saved revision')
     elif change == 'buffer':
         view.buffer[0] = 'new unsaved revision'
-        view._adhoc = (key, old_pixmap, 'Rendered from the editor buffer, not the saved file')
-        view._adhoc_text = view.buffer[0]
+        view.model.adhoc.value = (key, old_pixmap, 'Rendered from the editor buffer, not the saved file')
+        view.model.adhoc.text = view.buffer[0]
     elif change == 'generation':
         view._invalidate()
         # A newer pane render owns the page, even with unchanged source.
-        view._adhoc = (key, old_pixmap, 'Newer render')
-        view._adhoc_text = view.buffer[0]
+        view.model.adhoc.value = (key, old_pixmap, 'Newer render')
+        view.model.adhoc.text = view.buffer[0]
     release.set()
     for _ in range(500):
         qapp.processEvents()
@@ -775,7 +775,7 @@ def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_p
     elif change != 'other-view':
         assert view._page.pixmap is None or view._page.pixmap.toImage() == old_image
     if change == 'buffer':
-        assert view._adhoc_text == 'new unsaved revision'
+        assert view.model.adhoc.text == 'new unsaved revision'
     workspace.close()
 
 

@@ -371,6 +371,49 @@ class Lookups:
         self.stored = None
 
 
+class AdhocBuffer:
+    """The latest render of the editor's buffer (or of a slide that needs its deck): a temporary page, shown until
+    the store can answer for the text. `value` is (target.key + view + language, QPixmap, note), `text` what was
+    rendered, `spec` its request (None: a whole-slide render of the buffer shown with no store check), `full`
+    whether it is a whole slide the step bar may use. GUI thread only."""
+
+    def __init__(self) -> None:
+        self.value: Optional[tuple[tuple, QPixmap, str]] = None
+        self.spec = None
+        self.text: Optional[str] = None
+        self.full = False
+
+    def holds(self, key: tuple) -> bool:
+        return self.value is not None and self.value[0] == key
+
+    def forget(self, *, full: bool = False) -> None:
+        """Another slide (or the store has the page now): no temporary page. `full` also clears the whole-slide
+        mark; the text stays, as it only matters while a page is held."""
+        self.value = self.spec = None
+        if full:
+            self.full = False
+
+    def hold_saved(self, key: tuple, pixmap: QPixmap, text: Optional[str]) -> None:
+        """The saved render of the slide on show, kept as temporary until the store can answer."""
+        self.value = (key, pixmap, '')
+        self.text = text
+        self.spec = None
+        self.full = False
+
+    def hold_render(self, key: tuple, pixmap: QPixmap, note: str, text: Optional[str], full: bool, spec) -> None:
+        """A render of the pane that is not a saved whole slide (the buffer's, or one that needs its deck)."""
+        self.value = (key, pixmap, note)
+        self.text = text
+        self.full = full
+        self.spec = spec
+
+    def hold_batch(self, key: tuple, pixmap: QPixmap, note: str, text: str, spec) -> None:
+        """A buffer render published by a batch of all views."""
+        self.value = (key, pixmap, note)
+        self.text = text
+        self.spec = spec
+
+
 class PreviewModel:
     """The state of one Preview pane. The pane calls the `invalidate_*` method that says what changed."""
 
@@ -380,8 +423,23 @@ class PreviewModel:
         self.ahead = ReadAhead()
         self.steps = StepState()
         self.lookups = Lookups()
+        self.adhoc = AdhocBuffer()
+
+    def invalidate_selection(self) -> None:
+        """The slide on show was edited, or its view or language changed, or it is rendered again: lookups out are
+        dropped (their answers are not the pane's any more), as are the step lists and the chooser's answer. Kept for
+        a return visit: the pages held for display and read ahead, the step picked per slide, the temporary page."""
+        self.lookups.cancel_all()
+        self.lookups.stored = None
+        self.steps.invalidate()
+
+    def invalidate_slide(self) -> None:
+        """Another slide is on show: the temporary page of the one before is no longer its page."""
+        self.adhoc.forget()
 
     def close(self) -> None:
         """The pane closes: let go of everything held. Python objects only (the C++ widget may be gone)."""
         self.ahead.drop()
+        self.lookups.close()
         self.pixmaps.clear()
+        self.steps.pixmap = self.steps.image = None

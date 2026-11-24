@@ -45,7 +45,7 @@ class Probe:
 
     @property
     def adhoc(self):
-        return self.view._adhoc
+        return self.view.model.adhoc.value
 
     def hold_page(self, key, pixmap, mtime, text):
         self.view.model.pixmaps.put(key, pixmap, mtime, preview_view.text_sha256(text), 'digest')
@@ -54,8 +54,8 @@ class Probe:
         return self.view.model.pixmaps.get(key)
 
     def set_adhoc(self, key, pixmap, text, note='', spec=None, full=False):
-        self.view._adhoc = (key, pixmap, note)
-        self.view._adhoc_text, self.view._adhoc_spec, self.view._adhoc_full = text, spec, full
+        self.view.model.adhoc.value = (key, pixmap, note)
+        self.view.model.adhoc.text, self.view.model.adhoc.spec, self.view.model.adhoc.full = text, spec, full
 
     def readahead_context(self, context):
         self.view.model.ahead.context = context
@@ -86,7 +86,7 @@ def pane(qapp, tmp_path, monkeypatch):
     from shiboken6 import isValid
     view._dispose()
     view.model.pixmaps.clear()
-    view._adhoc = None
+    view.model.adhoc.value = None
     view._page.pixmap = None
     if isValid(view):
         view.deleteLater()

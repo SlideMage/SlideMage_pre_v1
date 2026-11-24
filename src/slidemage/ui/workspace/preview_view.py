@@ -221,16 +221,12 @@ class _Lifetime:
                 owner._batch_cancel.set()
             owner._display_executor.shutdown(wait=False, cancel_futures=True)
             owner._prefetch_executor.shutdown(wait=False, cancel_futures=True)
-            owner.model.ahead.drop()
-            owner.model.lookups.slots.clear()
+            owner.model.close()
             owner._pdf_copies.close()
             owner._renders.close()
             owner._steps.close()
             owner._pending = None
             owner._generation += 1
-            owner.model.pixmaps.clear()
-            owner.model.lookups.stored = None
-            owner.model.steps.pixmap = owner.model.steps.image = None
         if self.job is not None:
             self.job.cancel.set()
             _discard_job(self.job)
@@ -426,11 +422,6 @@ class PreviewPane(Surface):
         self._record = None
         self._pdf_copies = ExitStack()
         self._last_request = None      # observes publication after the pixels arrive
-        # The latest render of the editor buffer: (target.key, view, language) -> (pixmap, note).
-        self._adhoc: Optional[tuple[tuple, QPixmap, str]] = None
-        self._adhoc_spec = None
-        self._adhoc_text: Optional[str] = None
-        self._adhoc_full = False       # the temporary render is a whole slide (the step bar may use it)
         # The step bar: page lists of all-steps renders, rendered one at a time in the background.
         self._steps = StepRenderQueue(self._steps_busy, self._steps_done, read_pages=lambda pages: pages)
         self._context_modes: dict[tuple, Optional[str]] = {}   # (target key, view, language) -> deck_context mode
@@ -565,8 +556,7 @@ class PreviewPane(Surface):
             self._record = None
         if changed:
             self._error = ""
-            self._adhoc = None
-            self._adhoc_spec = None
+            self.model.invalidate_slide()
             self._steps.drop_background()
             now = time.monotonic()
             # Another slide within SCROLLING_MS of the last change: scrolling. Its checks would be superseded before
@@ -646,15 +636,16 @@ class PreviewPane(Surface):
             spec = PreviewRequest(target, SourceRevision.capture(target.source_path, text), view, language)
         except (OSError, ValueError):
             return None
-        adhoc_here = self._adhoc is not None and self._adhoc[0] == key
-        if adhoc_here and self._adhoc_spec is not None and not self._adhoc_spec.complete:
-            same = text == self._adhoc_text
-            return self._adhoc[1], same, self._adhoc[2] if same else 'Older than the editor buffer'
+        adhoc = self.model.adhoc
+        adhoc_here = adhoc.holds(key)
+        if adhoc_here and adhoc.spec is not None and not adhoc.spec.complete:
+            same = text == adhoc.text
+            return adhoc.value[1], same, adhoc.value[2] if same else 'Older than the editor buffer'
         request = self._last_request
         if (request is not None and not request.done.is_set() and request.spec.revision.content_hash == text_hash
                 and (request.spec.target.key, request.spec.view, request.spec.language) == key):
             if adhoc_here:
-                return self._adhoc[1], True, self._adhoc[2]
+                return adhoc.value[1], True, adhoc.value[2]
             held = self.model.pixmaps.get(key)
             if held is not None and (held.mtime, held.content_hash) == (mtime, text_hash):
                 return held.pixmap, True, ''
@@ -679,9 +670,9 @@ class PreviewPane(Surface):
             self._look_up('page', ident, select, lambda found: self._page_found(ident, keep, found))
         if self.model.lookups.stored is not None and self.model.lookups.stored[0] == ident:
             _, pixmap, _, state, record = self.model.lookups.stored
-            if (state != 'current' and adhoc_here and self._adhoc_text == text
-                    and (pixmap is None or (self._adhoc_spec is not None and self._adhoc_spec.target.needs_context))):
-                return self._adhoc[1], False, 'Temporary preview; render to verify current source and settings.'
+            if (state != 'current' and adhoc_here and adhoc.text == text
+                    and (pixmap is None or (adhoc.spec is not None and adhoc.spec.target.needs_context))):
+                return adhoc.value[1], False, 'Temporary preview; render to verify current source and settings.'
             if pixmap is not None:
                 self._record = record
                 note = {'current': '', 'previous': 'Previous render; render to verify current source and settings.',
@@ -689,7 +680,7 @@ class PreviewPane(Surface):
                 return pixmap, state == 'current', note
             # Nothing stored shows this text (typing): keep the last page of this slide, marked as older
             held = self.model.pixmaps.get(key)
-            older = self._adhoc[1] if adhoc_here else held.pixmap if held is not None else None
+            older = adhoc.value[1] if adhoc_here else held.pixmap if held is not None else None
             return (older, False, SOURCE_CHANGED) if older is not None else None
         held = self.model.pixmaps.get(key)
         if held is not None and (held.mtime, held.content_hash) == (mtime, text_hash):
@@ -716,10 +707,7 @@ class PreviewPane(Surface):
     def _remember(self, key: tuple, pixmap: QPixmap, png: Optional[bytes], mtime: int, text: Optional[str]) -> None:
         """Hold saved pixels for checking, and the selected render as temporary until the store can answer."""
         if self._target is not None and key == (self._target.key, self.state.view, self.language):
-            self._adhoc = (key, pixmap, '')
-            self._adhoc_text = text
-            self._adhoc_spec = None
-            self._adhoc_full = False
+            self.model.adhoc.hold_saved(key, pixmap, text)
         self.model.pixmaps.put(key, pixmap, mtime, text_sha256(text)
                           if text is not None else None,
                           hashlib.sha256(png).hexdigest() if png is not None else str(pixmap.cacheKey()))
@@ -786,11 +774,10 @@ class PreviewPane(Surface):
         self.model.lookups.stored = (ident, pixmap, digest, state, record)
         if state == 'current' and pixmap is not None and target.needs_context:
             self._context_modes[ident[:3]] = deck_context.DECK
-            if self._adhoc is not None and self._adhoc[0] == ident[:3]:
-                self._adhoc = self._adhoc_spec = None
-                self._adhoc_full = False
+            if self.model.adhoc.holds(ident[:3]):
+                self.model.adhoc.forget(full=True)
         if (steps is not None and steps[0]
-                and (state == 'current' or self._adhoc_spec is None or not self._adhoc_spec.target.needs_context)):
+                and (state == 'current' or self.model.adhoc.spec is None or not self.model.adhoc.spec.target.needs_context)):
             self._steps_found(self._current_steps(target)[0], steps)
         else:
             self._refresh()
@@ -954,9 +941,9 @@ class PreviewPane(Surface):
         # An unsaved draft is not in a page rendered from the file; offer to render the buffer.
         shown = target is not None and not hidden
         draft = shown and not busy_here and self._is_draft(target)
-        current = shown and self._adhoc is not None and self._adhoc[0] == (
+        current = shown and self.model.adhoc.value is not None and self.model.adhoc.value[0] == (
             target.key, view, language) and self._buffer() is not None \
-            and self._buffer() == self._adhoc_text
+            and self._buffer() == self.model.adhoc.text
         self._status_draft = bool(draft and not current)
         if self._status_draft:
             if not status:
@@ -1028,10 +1015,10 @@ class PreviewPane(Surface):
         """(key, text, draft, scan) of the page list that belongs to what the pane shows now."""
         view, language = self.state.view, self.language
         shown = (target.key, view, language)
-        if self._adhoc is not None and self._adhoc[0] == shown and self._adhoc_full and self._adhoc_text is not None:
-            text = self._adhoc_text
+        if self.model.adhoc.value is not None and self.model.adhoc.value[0] == shown and self.model.adhoc.full and self.model.adhoc.text is not None:
+            text = self.model.adhoc.text
             key = self._steps_key(target, view, language, True, text)
-            return key, text, bool(self._adhoc[2]), self._scan_of(target.source_path, text, hash(text))
+            return key, text, bool(self.model.adhoc.value[2]), self._scan_of(target.source_path, text, hash(text))
         mtime = _mtime(target.source_path)
         return (self._steps_key(target, view, language, False, None), None, False,
                 self._scan_of(target.source_path, None, mtime))
@@ -1337,7 +1324,7 @@ class PreviewPane(Surface):
 
     def _rebuild_menu(self) -> None:
         all_enabled = self.can_render_all
-        pdf_available = self._record is not None or self._adhoc_spec is not None
+        pdf_available = self._record is not None or self.model.adhoc.spec is not None
         built = (self._target is not None and not self._target.hidden, self._batch_cancel is not None, all_enabled,
                  self._busy, pdf_available)
         if built == self._menu_built and self._menu is not None:
@@ -1419,9 +1406,9 @@ class PreviewPane(Surface):
                         slide_preview.open_pdf(pdf)
 
             self._look_up('pdf', (target.key, view, language, text), copy, open_copy)
-        elif self._target is not None and self._adhoc_spec is not None and not self._busy:
-            spec = self._adhoc_spec
-            job = self._job(self._target, external=True, revision_text=self._adhoc_text)
+        elif self._target is not None and self.model.adhoc.spec is not None and not self._busy:
+            spec = self.model.adhoc.spec
+            job = self._job(self._target, external=True, revision_text=self.model.adhoc.text)
             job.request = self._renders.request(spec.target, spec.revision.text, spec.view, spec.language,
                                                 self.app.log, spec=spec)
             self._start(lambda: None, job)
@@ -1441,9 +1428,7 @@ class PreviewPane(Surface):
         self._generation += 1
         if self._active is not None:
             self._active.cancel.set()
-        self.model.lookups.cancel_all()
-        self.model.steps.invalidate()
-        self.model.lookups.stored = None
+        self.model.invalidate_selection()
         self._record = None
         if self._batch_cancel is None:
             self._batch_status = ''
@@ -1594,10 +1579,8 @@ class PreviewPane(Surface):
                     key = (job.target_key, job.view, job.language)
                     if job.note or (job.request is not None and (not job.request.spec.complete
                                                                or job.request.spec.target.needs_context)):
-                        self._adhoc = (key, pixmap, job.note)
-                        self._adhoc_text = job.revision_text
-                        self._adhoc_full = job.steps_ok
-                        self._adhoc_spec = job.request.spec if job.request is not None else None
+                        self.model.adhoc.hold_render(key, pixmap, job.note, job.revision_text, job.steps_ok,
+                                                     job.request.spec if job.request is not None else None)
                     else:
                         self._remember(key, pixmap, job.png, job.mtime, job.revision_text)
             job.pdf = None
@@ -1882,7 +1865,7 @@ class PreviewPane(Surface):
             return 'superseded'
         # A newer render owns the visible pane. A view switch alone need not
         # reject useful batch output when the captured revision is still current.
-        if matching and generation != self._generation and (self._adhoc is not None or self._active is not None):
+        if matching and generation != self._generation and (self.model.adhoc.value is not None or self._active is not None):
             return 'superseded'
         if saved:
             return self.publish_refresh(target, revision.text, _mtime(target.source_path),
@@ -1896,9 +1879,8 @@ class PreviewPane(Surface):
         if result.display_png is None or not pixmap.loadFromData(result.display_png):
             raise RuntimeError('The rendered preview image could not be read')
         key = (target.key, spec.view, spec.language)
-        self._adhoc = (key, pixmap, 'Rendered from the editor buffer, not the saved file')
-        self._adhoc_text = revision.text
-        self._adhoc_spec = spec
+        self.model.adhoc.hold_batch(key, pixmap, 'Rendered from the editor buffer, not the saved file',
+                                    revision.text, spec)
         self.model.lookups.asked = None
         self._error = ''
         self._refresh()
