@@ -125,7 +125,7 @@ def test_save_slide_marks_an_untracked_slide_and_leaves_other_files_alone(ctx, t
     assert (slides / "abc-EN-Demo-v1-0-0.tex").read_text(encoding="utf-8") == "plain\n"
 
     deck = tmp_path / "talk.tex"
-    deck.write_text("deck\n", encoding="utf-8")
+    deck.write_bytes(b"deck\n")
     assert sv.save_slide(ctx, deck, "deck, changed\n", "\n", "deck\n")[0] == "deck, changed\n"
 
 

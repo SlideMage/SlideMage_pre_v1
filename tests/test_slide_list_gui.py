@@ -584,7 +584,7 @@ def test_undo_goes_back_one_edit_at_a_time_and_refuses_after_an_outside_change(m
     slide_list.undo()
     assert "\\slide{bbb-One}" in read(path) and "\\slide{aaa-Front}" not in read(path)
     committed = read(path)
-    path.write_text(committed + "% edited elsewhere\n", encoding="utf-8")
+    path.write_bytes((committed + "% edited elsewhere\n").encode())
     slide_list.deck.text = read(path)                       # rescan already saw the outside edit
     slide_list.undo()
     assert "changed on disk" in make_list.errors[-1]
