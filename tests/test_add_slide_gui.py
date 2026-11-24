@@ -405,7 +405,7 @@ def test_retry_rechecks_the_deck_and_only_inserts_the_registered_slide(make, pro
     sheet, window = make()
     sheet.slug_edit.setText("Pending")
     original = deck_text(project)
-    project.deck_path.write_text("% newer deck\n" + original, encoding="utf-8")
+    project.deck_path.write_bytes(("% newer deck\n" + original).encode())
     sheet.ok.click()
     created, = project.slides.glob("*-Pending-current.tex")
     registry = window.project.slide_ids_csv.read_bytes()
