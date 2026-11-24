@@ -9,7 +9,6 @@ import pytest
 from slidemage import qr_code
 from slidemage.ui.dialogs import qr_code as qr_dialog
 from slidemage.ui.dialogs.qr_code import QRCodeDialog
-from slidemage.ui.kit.widgets import Button
 from test_insert_popovers_gui import FakeApp
 
 
@@ -133,7 +132,7 @@ def test_a_code_in_the_editor_opens_as_update_and_replaces_the_call(ctx, qapp, t
     path.write_text(f"before\n{created.snippet}\nafter\n", encoding="utf-8")
     pane = SourcePane(FakeApp(ctx))
     pane.show_path(path)
-    assert isinstance(pane._qr_button, Button)
+    assert not hasattr(pane, "_qr_button")         # QR codes are under Insert, External elements (2026-11-24)
     editor = pane.current.editor
     editor.go_to_line(2)
     opened = []
@@ -154,7 +153,7 @@ def test_a_code_in_the_editor_opens_as_update_and_replaces_the_call(ctx, qapp, t
     assert len(list((ctx.root / "media").glob("qr-*.pdf"))) == 1       # the same file, regenerated
 
 
-def test_the_button_inserts_into_the_selection_and_is_off_in_a_frozen_version(ctx, qapp, tmp_path, monkeypatch):
+def test_insert_qr_inserts_into_the_selection_and_is_off_in_a_frozen_version(ctx, qapp, tmp_path, monkeypatch):
     from slidemage.ui.workspace.source_view import SourcePane
 
     slides = tmp_path / "slides"
@@ -172,11 +171,11 @@ def test_the_button_inserts_into_the_selection_and_is_off_in_a_frozen_version(ct
         return self.result()
 
     monkeypatch.setattr(QRCodeDialog, "exec", fake_exec)
-    pane._qr_button.click()
+    pane._on_insert_chosen("ext:1")                 # Insert, QR…
     assert pane.current.editor.text().startswith("\\SMQRCode[0.60\\textheight]{media/qr-")
     pane.show_path(frozen)
     before = pane.current.editor.text()
-    pane._qr_button.click()
+    pane._on_insert_chosen("ext:1")
     assert pane.current.editor.text() == before
 
 

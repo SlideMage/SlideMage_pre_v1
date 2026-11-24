@@ -27,6 +27,7 @@ from ..commands import Command, CommandRegistry
 from ..presentation import launch
 from ..text import plural
 from . import compare_rendered, compile_actions, deck_actions, debug_log_ui, maintenance
+from .command_tips import tip_for
 from .menus import VIEW_LABELS
 from .panels import PANELS
 from ...ai import ai_profile, routes
@@ -212,6 +213,8 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
 
     def add(*args, **kwargs) -> None:
         command = Command(*args, **kwargs)
+        if not command.tip:
+            command = replace(command, tip=tip_for(command.id))      # the hover text (command_tips.py)
         if command.id.startswith(AI_COMMANDS) or command.id in AI_COMMAND_IDS:
             command = replace(command, visible=_with_ai(command.visible))
         registry.add(replace(command, **MAC_KEYS[command.id]) if mac and command.id in MAC_KEYS else command)

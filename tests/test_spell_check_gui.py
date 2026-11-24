@@ -224,7 +224,7 @@ def test_german_text_and_a_multilingual_slide(pane, ctx, checker):
     file = _open(pane, ctx, "ghi-DE-Folie-current.tex", "Der Fuchs und die Folie\n")
     assert _underlined(file.editor) == ["und", "die"]
     multi = _open(pane, ctx, "jkl-mult-Both-current.tex",
-                  "\\multilingualtext{The fox sliide}{Der Fuchs Foile}\nbody text is not checked\n")
+                  "\\multilingualtext{EN={The fox sliide}, DE={Der Fuchs Foile}}\nbody text is not checked\n")
     assert [(m.word, m.language) for m in multi.spell_check.result.misspellings] == [("sliide", "en"),
                                                                                        ("Foile", "de")]
 

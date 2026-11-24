@@ -38,7 +38,8 @@ from PySide6.QtWidgets import (
 from ...ai import routes
 from .version_bar import VersionState
 from ... import languages, latex_edit, slide_templates, slide_versioning, theme_colors, view_themes
-from ...latex_edit import ASKS, INSERT_BLOCK_COMMANDS, INSERT_COMMANDS, INSERT_LIST_COMMANDS, Insert, multilingual_for
+from ...latex_edit import (ASKS, INSERT_BLOCK_COMMANDS, INSERT_EXTERNAL_COMMANDS, INSERT_LIST_COMMANDS,
+                           INSERT_PLACEMENT_COMMANDS, INSERT_VISIBILITY_COMMANDS, Insert, multilingual_for)
 from ...selection import NO_SELECTION, Selection, SelectionError, capture
 from ..dialogs import qr_code as qr_dialog
 from ..dialogs.citation import CitationDialog
@@ -181,17 +182,15 @@ class SourcePane(Surface):
         self._color_button.clicked.connect(self._open_color_menu)
         row.addWidget(self._color_button)
         self._insert_button = Button("Insert ▾", "ghost", compact=True)
+        self._insert_button.setToolTip("Insert a link, a QR code, a code file, a list, a block, a reveal step, "
+                                       "a corner figure, a text box and more")
         self._insert_button.clicked.connect(self._open_insert_menu)
         row.addWidget(self._insert_button)
         self._cite_button = Button("Cite ▾", "ghost", compact=True)
         self._cite_button.setToolTip("Insert a citation of an entry of SlideMage.bib")
         self._cite_button.clicked.connect(self._open_citation_popover)
         row.addWidget(self._cite_button)
-        # "QR" beside Insert and Cite: the row sets the pane's minimum width (Split view).
-        self._qr_button = Button("QR", "ghost", compact=True)
-        self._qr_button.setToolTip("Insert a QR code for a link, an email, a contact, a calendar event or a map location")
-        self._qr_button.clicked.connect(self._open_qr_dialog)
-        row.addWidget(self._qr_button)
+        # (QR codes are under Insert, External elements, since 2026-11-24: the separate QR button is gone.)
         row.addStretch(1)
         self._tools_button = Button("Tools ▾", "ghost", compact=True)
         self._tools_button.clicked.connect(self._open_tools_menu)
@@ -598,11 +597,12 @@ class SourcePane(Surface):
             return
         self._revert_label = (label, can_update)
         menu = PopoverMenu(self, min_width=220)
-        menu.add_item("revert", label)
+        menu.add_item("revert", label, tip="Throw away the changes since this version and restore it")
         menu.add_separator()
         for level in ("patch", "minor", "major"):
             new = slide_versioning.format_dot(slide_versioning.bump(base, level))
-            menu.add_item(f"level:{level}", f"Update as {level} · v{new}", enabled=can_update)
+            menu.add_item(f"level:{level}", f"Update as {level} · v{new}", enabled=can_update,
+                          tip=f"Freeze the slide as version {new}, a {level} change")
 
         def picked(key: str) -> None:
             if key == "revert":
@@ -694,30 +694,50 @@ class SourcePane(Surface):
         menu.triggered.connect(lambda name: self._wrap(f"textcolor{{{name}}}"))
         self._popup(menu, self._color_button)
 
+    # The Insert menu's sections (2026-11-24, direct request): the menu key prefix and the entries of each.
+    INSERT_SECTIONS = {"ext": INSERT_EXTERNAL_COMMANDS, "list": INSERT_LIST_COMMANDS, "block": INSERT_BLOCK_COMMANDS,
+                       "vis": INSERT_VISIBILITY_COMMANDS, "place": INSERT_PLACEMENT_COMMANDS}
+
     def _open_insert_menu(self) -> None:
+        """External elements (the three that ask first), the Lists and Blocks submenus, Visibility, then the
+        placement and text commands; every row has its hover text."""
         menu = PopoverMenu(self, min_width=340)
-        # The two that ask first lead; then the lists, the blocks and the plain commands.
         codes = languages.project_languages(self.app.project).codes
-        commands = [(i, multilingual_for(c, codes)) for i, c in enumerate(INSERT_COMMANDS)]
-        groups = (("", "cmd", [c for c in commands if c[1].kind in ASKS]),
-                  ("Lists", "list", list(enumerate(INSERT_LIST_COMMANDS))),
-                  ("Blocks", "block", list(enumerate(INSERT_BLOCK_COMMANDS))),
-                  ("Commands", "cmd", [c for c in commands if c[1].kind not in ASKS]))
-        for title, prefix, inserts in groups:
-            if title:
-                menu.add_header(title)
-            for i, insert in inserts:
-                menu.add_item(f"{prefix}:{i}", insert.label, meta=insert.hint)
+
+        def add(menu: PopoverMenu, prefix: str) -> None:
+            for i, insert in enumerate(self.INSERT_SECTIONS[prefix]):
+                insert = multilingual_for(insert, codes)
+                menu.add_item(f"{prefix}:{i}", insert.label, meta=insert.hint, tip=insert.tip)
+
+        def flyout(prefix: str):
+            def build(parent: PopoverMenu) -> PopoverMenu:
+                sub = PopoverMenu(parent, min_width=300)
+                add(sub, prefix)
+                return sub
+            return build
+
+        menu.add_header("External elements")
+        add(menu, "ext")
+        menu.add_separator()
+        menu.add_submenu("sub:list", "Lists", flyout("list"),
+                         tip="Bulleted and numbered lists, and items with extra room for a stacked fraction")
+        menu.add_submenu("sub:block", "Blocks", flyout("block"),
+                         tip="Blocks with a title bar, and floating blocks of a given width")
+        menu.add_header("Visibility")
+        add(menu, "vis")
+        menu.add_separator()
+        add(menu, "place")
         menu.triggered.connect(self._on_insert_chosen)
         self._popup(menu, self._insert_button)
 
     def _on_insert_chosen(self, key: str) -> None:
         prefix, _, index = key.partition(":")
-        inserts = {"list": INSERT_LIST_COMMANDS, "block": INSERT_BLOCK_COMMANDS, "cmd": INSERT_COMMANDS}[prefix]
-        self.insert(inserts[int(index)])
+        if prefix in self.INSERT_SECTIONS:
+            self.insert(self.INSERT_SECTIONS[prefix][int(index)])
 
     def insert(self, insert: Insert) -> None:
-        """Insert at the cursor; hyperlink and code file ask in a popover under the Insert button first."""
+        """Insert at the cursor; hyperlink and code file ask in a popover under the Insert button first, a QR code
+        in its sheet."""
         if self._current is None or self._current.editor.is_read_only():
             return
         editor = self._current.editor
@@ -725,6 +745,8 @@ class SourcePane(Surface):
             editor.apply_insert(multilingual_for(insert, languages.project_languages(self.app.project).codes))
         elif insert.kind == "hyperlink":
             self._ask(LinkPopover(editor.selected_text()), self._insert_button)
+        elif insert.kind == "qr":
+            self._open_qr_dialog()
         else:
             self._ask(CodeFilePopover(self.app.project, self._current.bare_id), self._insert_button)
 
@@ -763,9 +785,11 @@ class SourcePane(Surface):
         file = self._current
         menu = PopoverMenu(self, min_width=240)
         menu.add_item("reindent", "Reindent", meta=REINDENT_META.get(file.reindent_kind, ""),
+                      tip="Indent the file's lines by their nesting again",
                       enabled=file.reindent_kind is not None and not file.editor.is_read_only())
         if routes.all():
-            menu.add_item("chat", "Ask the chat…", meta="about this slide", enabled=file.is_slide)
+            menu.add_item("chat", "Ask the chat…", meta="about this slide", enabled=file.is_slide,
+                          tip="Ask the AI chat a question about this slide")
         menu.triggered.connect(self._on_tool_chosen)
         self._popup(menu, self._tools_button)
 

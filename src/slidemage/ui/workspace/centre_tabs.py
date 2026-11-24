@@ -350,15 +350,18 @@ class _TabButton(ClickFrame):
     def _menu(self) -> PopoverMenu:
         """Close, Close others, Close all to the right, Duplicate tab, Show in Explorer (D5 of the plan)."""
         menu = PopoverMenu(self, min_width=200)
-        menu.add_item("close", "Close deck" if self.tab.kind == DECK else "Close", enabled=self.tab.closable)
-        menu.add_item("close_others", "Close others")
-        menu.add_item("close_right", "Close all to the right")
+        menu.add_item("close", "Close deck" if self.tab.kind == DECK else "Close", enabled=self.tab.closable,
+                      tip="Close this tab")
+        menu.add_item("close_others", "Close others", tip="Close every other tab that can be closed")
+        menu.add_item("close_right", "Close all to the right", tip="Close the tabs right of this one")
         menu.add_separator()
         if self.tab.kind == FILE and self.deck_name:
-            menu.add_item("show_in_deck", f"Show in deck {self.deck_name}")
+            menu.add_item("show_in_deck", f"Show in deck {self.deck_name}",
+                          tip="Select this slide in the deck's slide list")
         menu.add_item("duplicate", "Duplicate tab", enabled=self.tab.kind == DECK,
-                      detail="" if self.tab.kind == DECK else "Only the slide tab can be duplicated")
-        menu.add_item("reveal", open_path.REVEAL_TEXT)
+                      detail="" if self.tab.kind == DECK else "Only the slide tab can be duplicated",
+                      tip="Open the same deck in a second tab")
+        menu.add_item("reveal", open_path.REVEAL_TEXT, tip="Show the tab's file in the file manager")
         menu.triggered.connect(self._on_menu_action)
         return menu
 

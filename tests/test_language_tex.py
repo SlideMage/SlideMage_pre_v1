@@ -127,7 +127,7 @@ def test_the_pdf_language_is_the_tables_tag_for_a_project_with_languages_of_its_
 
 def test_an_english_and_german_project_reads_the_same_with_and_without_the_languages_line(ctx, monkeypatch):
     body = ("\\begin{standardframe}{Language}\nSlide: [\\slideLanguage] \\ifSMSlideLanguageSet set\\else unset\\fi. "
-            "\\multilingualtext{English text}{Deutscher Text}\n\\end{standardframe}\n")
+            "\\multilingualtext{EN={English text}, DE={Deutscher Text}}\n\\end{standardframe}\n")
     slides = [(slug, body, 1, None, None, False, False) for slug in ("zz7-EN-Test", "zz7-DE-Test", "zz7-mult-Test")]
 
     def pages(language):
@@ -183,6 +183,13 @@ def test_a_project_adds_strings_of_its_own(ctx):
     languages.set_project_languages(ctx, "en", ["de", "pt"])
     text, log, _lang = render_labels(ctx, "pt")
     assert "Label: [Fonte(s) da imagem]. Prefix: [Imagem: ]." in text and "No \"" not in log
+
+
+def test_the_old_two_argument_multilingual_text_stops_with_an_error(ctx):
+    body = "\\begin{standardframe}{Mult}\n\\multilingualtext{Hello}{Hallo}\n\\end{standardframe}\n"
+    with pytest.raises(RuntimeError, match="Render failed"):
+        slide_preview.render_slide_text_to_pdf(ctx, "zz7-mult-Test", body, deck_version="instructor",
+                                               deck_language="en")
 
 
 def test_a_keyed_multilingual_text_falls_back_to_the_main_language(ctx):

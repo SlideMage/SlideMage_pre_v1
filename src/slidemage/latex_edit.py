@@ -310,34 +310,30 @@ def wrap_environment(
     return Edit(text, len(text))
 
 
-def insert_multilingual(selected: str, macro: str) -> Edit:
-    """For a two-argument macro like \\multilingualtext{EN}{DE}: the selection
-    goes into the first braces (English, the macro's argument order) and the
-    cursor lands in the empty second ones, ready for the translation; with no
-    selection both are empty and the cursor lands in the first."""
-    if not selected:
-        return Edit(f"\\{macro}{{}}{{}}", len(f"\\{macro}{{"))
-    text = f"\\{macro}{{{selected}}}{{}}"
-    return Edit(text, len(text) - 1)
-
-
-def insert_multilingual_keyed(selected: str, macro: str, codes: tuple[str, ...]) -> Edit:
-    """\\multilingualtext*{EN={...}, DE={}, FR={}}, one key per language of the project (the first, its main
+def insert_multilingual(selected: str, codes: tuple[str, ...]) -> Edit:
+    """\\multilingualtext{EN={...}, DE={}, FR={}}, one key per language of the project (the first, its main
     language, first): the selection goes into the first braces and the cursor lands in the second ones, ready for
-    the translation; with no selection the cursor lands in the first."""
-    first = f"\\{macro}*{{{codes[0]}={{"
+    the translation (in the first when there is no selection or no other language). The two-argument form
+    \\multilingualtext{EN}{DE} is gone (2026-11-24, compat_multilingual.py)."""
+    first = f"\\multilingualtext{{{codes[0]}={{"
     rest = "".join(f", {code}={{}}" for code in codes[1:])
     text = f"{first}{selected}}}{rest}}}"
-    return Edit(text, len(first) if not selected else len(first) + len(selected) + len(f"}}, {codes[1]}={{"))
+    if not selected or len(codes) < 2:
+        return Edit(text, len(first) + len(selected))
+    return Edit(text, len(first) + len(selected) + len(f"}}, {codes[1]}={{"))
 
 
 def multilingual_for(insert: "Insert", codes: tuple[str, ...]) -> "Insert":
-    """The "Both languages" entry for a project with the language `codes`: the two-argument form, which is English
-    then German, for a project of those two, the keyed form for any other (English and French too)."""
-    if insert.kind != "wrap_multilingual" or {code.upper() for code in codes} <= {"EN", "DE"}:
+    """The languages entry for a project with the language `codes` (the main one first): one key per language in
+    its payload, hint and hover text."""
+    if insert.kind != "wrap_multilingual" or not codes:
         return insert
-    return Insert(insert.label, "wrap_multilingual_keyed", ",".join(codes),
-                  f"\\{insert.payload}*{{{', '.join(f'{code}={{...}}' for code in codes)}}}")
+    others = f", with an empty slot for {', '.join(codes[1:])}" if len(codes) > 1 else ""
+    return insert._replace(
+        payload=",".join(codes),
+        hint=f"\\multilingualtext{{{', '.join(f'{code}={{...}}' for code in codes)}}}",
+        tip=f"The selection as the text in {codes[0]}, the project's main language{others}. A deck shows the text "
+            f"of its own language; a deck in a language the list lacks shows the main language's.")
 
 
 def wrap_block(selected: str, indent: str, env: str, floating: bool = False) -> Edit:
@@ -354,58 +350,99 @@ class Insert(NamedTuple):
     "literal" inserts the label itself (replacing the selection); "wrap_macro"
     wraps the selection as \\{payload}{...}; "wrap_env" in \\begin/\\end of
     environment `payload`; "wrap_env_ellipsis" the same with
-    \\item[\\SMBulletEllipsis] items; "wrap_multilingual" a two-argument macro
-    (see insert_multilingual), "wrap_multilingual_keyed" its keyed form for the project's languages, the
-    comma-joined codes in `payload` (see multilingual_for); "wrap_block" and "wrap_block_floating" a
-    beamer block (see wrap_block). "hyperlink" and "code_file" need the
-    user's input first (format_hyperlink, code_file_call). `hint` is the
-    LaTeX a menu shows beside a label that is not itself LaTeX."""
+    \\item[\\SMBulletEllipsis] items; "wrap_multilingual" \\multilingualtext with a key per
+    language, the comma-joined codes in `payload` (see insert_multilingual, multilingual_for); "wrap_block" and "wrap_block_floating" a
+    beamer block (see wrap_block). "hyperlink", "qr" and "code_file" need the
+    user's input first (format_hyperlink, the QR code sheet, code_file_call). `hint` is the
+    LaTeX a menu shows beside a label that is not itself LaTeX; `tip` the menu's hover text."""
     label: str
     kind: str
     payload: Optional[str] = None
     hint: str = ""
+    tip: str = ""
 
 
 # What needs the user's input before there is any text to insert.
-ASKS = ("hyperlink", "code_file")
+ASKS = ("hyperlink", "qr", "code_file")
 
-# The two that ask first, then the plain commands.
-INSERT_COMMANDS = [
-    Insert("Hyperlink…", "hyperlink", hint="\\href{URL}{text}"),
-    Insert("Code file…", "code_file", hint="\\SMCodeFile{snippets/…}"),
-    Insert("\\conditionalpause[instructor]", "literal"),
-    # students see only the slide's last reveal state; goes right before the frame
-    Insert("\\SMFinalStateForStudents", "literal"),
-    Insert("\\only<2->{...}", "wrap_macro", "only<2->"),
-    # an image or other content in the bottom-right corner of the content area, as an overlay
-    Insert("\\cornerfigure[corner=se]{...}", "wrap_macro", "cornerfigure[corner=se]"),
-    Insert("\\tallitem", "literal"),
-    Insert("\\tallitemnobullet", "literal"),
-    # all list levels one font size smaller, for a slide whose text doesn't
-    # fit; goes inside the frame -- change the 1 to 2 for two sizes smaller
-    Insert("\\shrinklists{1}", "literal"),
-    Insert("Both languages", "wrap_multilingual", "multilingualtext", "\\multilingualtext{EN}{DE}"),
+# The Insert menu (2026-11-24, direct request), top to bottom: External elements (the three that ask first), the
+# Lists and Blocks submenus, Visibility, then the placement and text commands.
+INSERT_EXTERNAL_COMMANDS = [
+    Insert("Hyperlink…", "hyperlink", hint="\\href{URL}{text}",
+           tip="A link: asks for the address; the selection becomes the link text."),
+    Insert("QR…", "qr", hint="\\SMQRCode{…}{…}",
+           tip="A QR code for a link, an email, a contact, a calendar event or a map location. With the cursor on "
+               "a QR code the slide already has, updates that code."),
+    Insert("Code file…", "code_file", hint="\\SMCodeFile{snippets/…}",
+           tip="LaTeX source shown on the slide, read from a file in snippets/ (created if it does not exist), "
+               "with commands and comments in color."),
 ]
 
+INSERT_VISIBILITY_COMMANDS = [
+    Insert("\\conditionalpause[instructor]", "literal",
+           tip="A pause only in the instructor deck: the student decks show what follows at once."),
+    # students see only the slide's last reveal state; goes right before the frame
+    Insert("\\SMFinalStateForStudents", "literal",
+           tip="The student decks show only the final state of the next frame's reveal steps. Put it in the "
+               "slide file before the frame."),
+    Insert("\\only<2->{...}", "wrap_macro", "only<2->",
+           tip="The selection only from step 2 on (change the 2 for another step); it takes no space before."),
+]
+
+INSERT_PLACEMENT_COMMANDS = [
+    # an image or other content in the bottom-right corner of the content area, as an overlay
+    Insert("\\cornerfigure[corner=se]{...}", "wrap_macro", "cornerfigure[corner=se]",
+           tip="An image or other content in a corner of the content area (here the bottom right), as an overlay "
+               "that takes no space in the text. Give the image file and width= or height=."),
+    Insert("\\SMTextBox[...]{...}", "wrap_macro", "SMTextBox[corner=ne, width=4cm]",
+           tip="A bordered text box in the top-right corner, as an overlay. Keys move it (xshift, yshift, "
+               "anchor), turn it (rotate) and style it (border, fill, font, textcolor)."),
+    # all list levels one font size smaller, for a slide whose text doesn't
+    # fit; goes inside the frame -- change the 1 to 2 for two sizes smaller
+    Insert("\\shrinklists{1}", "literal",
+           tip="All lists of this frame one font size smaller, for a slide whose text does not fit; 2 or 3 for "
+               "two or three sizes. Put it inside the frame."),
+    # multilingual_for() puts in the project's languages
+    Insert("All project languages", "wrap_multilingual", "EN,DE", "\\multilingualtext{EN={...}, DE={...}}",
+           tip="The selection as the text in the project's main language, with an empty slot for each other "
+               "language: a deck shows the text of its own language."),
+]
+
+# Every entry that is neither a list nor a block, in the menu's order.
+INSERT_COMMANDS = INSERT_EXTERNAL_COMMANDS + INSERT_VISIBILITY_COMMANDS + INSERT_PLACEMENT_COMMANDS
+
 INSERT_LIST_COMMANDS = [
-    Insert("Bulleted list", "wrap_env", "itemize", "\\begin{itemize}"),
-    Insert("Bulleted list, ellipses", "wrap_env_ellipsis", "itemize", "\\item[\\SMBulletEllipsis]"),
-    Insert("Numbered list", "wrap_env", "enumerate", "\\begin{enumerate}"),
+    Insert("Bulleted list", "wrap_env", "itemize", "\\begin{itemize}",
+           tip="A bulleted list; each selected line becomes an item."),
+    Insert("Bulleted list, ellipses", "wrap_env_ellipsis", "itemize", "\\item[\\SMBulletEllipsis]",
+           tip="A list whose items start with an ellipsis instead of a bullet."),
+    Insert("Numbered list", "wrap_env", "enumerate", "\\begin{enumerate}",
+           tip="A numbered list; each selected line becomes an item."),
+    Insert("\\tallitem", "literal",
+           tip="An item with extra room above it, for a stacked fraction: use it on the fraction's line and on "
+               "the item after it."),
+    Insert("\\tallitemnobullet", "literal",
+           tip="Like \\tallitem, without a bullet: for a display formula that continues the previous item."),
 ]
 
 # The beamer blocks this project defines (SlideMage_base.tex,
 # slides/ZZX-EN-Definition-formula-current.tex shows them side by side).
 INSERT_BLOCK_COMMANDS = [
-    Insert(label, kind, env, f"\\begin{{{env}}}") for label, kind, env in (
-        ("Block", "wrap_block", "block"),
-        ("Example block", "wrap_block", "exampleblock"),
-        ("Alert block", "wrap_block", "alertblock"),
-        ("Reference block", "wrap_block", "referenceblock"),
-        ("Definition block", "wrap_block", "definitionblock"),
-        ("Info block", "wrap_block", "infoblock"),
-        ("Floating block", "wrap_block_floating", "SMFloatingBlock"),
-        ("Floating example block", "wrap_block_floating", "SMFloatingExampleBlock"),
-        ("Floating info block", "wrap_block_floating", "SMFloatingInfoBlock"),
+    Insert(label, kind, env, f"\\begin{{{env}}}", tip) for label, kind, env, tip in (
+        ("Block", "wrap_block", "block", "A block with a title bar; the selection becomes its body."),
+        ("Example block", "wrap_block", "exampleblock", "A block for an example, in the example color."),
+        ("Alert block", "wrap_block", "alertblock", "A block for a warning, in the alert color."),
+        ("Reference block", "wrap_block", "referenceblock", "A block for references and citations."),
+        ("Definition block", "wrap_block", "definitionblock",
+         "A block for a definition, with a definition symbol in its title bar."),
+        ("Info block", "wrap_block", "infoblock", "A block for a supplementary aside, with a circled i in its "
+                                                  "title bar."),
+        ("Floating block", "wrap_block_floating", "SMFloatingBlock",
+         "A block of a given width (5cm) to place freely, for example with \\cornerfigure."),
+        ("Floating example block", "wrap_block_floating", "SMFloatingExampleBlock",
+         "An example block of a given width (5cm) to place freely."),
+        ("Floating info block", "wrap_block_floating", "SMFloatingInfoBlock",
+         "An info block of a given width (5cm), usually in the top-right corner with \\cornerfigure[block]."),
     )
 ]
 
@@ -438,9 +475,7 @@ def insert_edit(insert: Insert, selected: str, indent: str) -> Optional[Edit]:
             selected, indent, payload,
             item_prefix="\\item[\\SMBulletEllipsis] ", leading_comment="%Use \\ldots for in-text ellipses")
     if kind == "wrap_multilingual":
-        return insert_multilingual(selected, payload)
-    if kind == "wrap_multilingual_keyed":
-        return insert_multilingual_keyed(selected, "multilingualtext", tuple(payload.split(",")))
+        return insert_multilingual(selected, tuple(payload.split(",")))
     if kind == "wrap_block":
         return wrap_block(selected, indent, payload)
     if kind == "wrap_block_floating":

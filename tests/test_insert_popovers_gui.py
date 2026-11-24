@@ -65,30 +65,43 @@ def open_popover(kind):
 
 def test_the_insert_menu_offers_hyperlink_code_file_lists_blocks_and_both_languages(pane):
     seen = {}
-    pane._popup = lambda menu, anchor: seen.update(
-        entries=[(e[2], e[3]) for e in menu._entries if e[0] == "item"],
-        headers=[e[1] for e in menu._entries if e[0] == "header"])
+    pane._popup = lambda menu, anchor: seen.update(menu=menu)
     pane._open_insert_menu()
-    labels = dict(seen["entries"])
-    assert seen["headers"] == ["Lists", "Blocks", "Commands"]
-    assert [label for label, _hint in seen["entries"]][:2] == ["Hyperlink…", "Code file…"]
-    assert labels["Bulleted list"] == "\\begin{itemize}" and labels["Definition block"] == "\\begin{definitionblock}"
-    assert labels["Both languages"] == "\\multilingualtext{EN}{DE}"
+    menu = seen["menu"]
+    items = [e for e in menu._entries if e[0] == "item"]
+    # External elements first, the Lists and Blocks submenus, Visibility, then the placement and text commands
+    assert [e[1] for e in menu._entries if e[0] == "header"] == ["External elements", "Visibility"]
+    assert [e[2] for e in items] == [
+        "Hyperlink…", "QR…", "Code file…", "Lists", "Blocks", "\\conditionalpause[instructor]",
+        "\\SMFinalStateForStudents", "\\only<2->{...}", "\\cornerfigure[corner=se]{...}", "\\SMTextBox[...]{...}",
+        "\\shrinklists{1}", "All project languages"]
+    labels = {e[2]: e[3] for e in items}
+    assert labels["All project languages"] == "\\multilingualtext{EN={...}, DE={...}}"
     assert labels["Hyperlink…"] and labels["Code file…"] == "\\SMCodeFile{snippets/…}"
+    assert all(e[9] for e in items), "every row has a hover text"
+    flyouts = {}
+    for key in ("sub:list", "sub:block"):
+        sub = menu._submenus[key][1](menu)
+        flyouts[key] = {e[2]: e for e in sub._entries if e[0] == "item"}
+        assert all(e[9] for e in flyouts[key].values())
+    assert flyouts["sub:list"]["Bulleted list"][3] == "\\begin{itemize}" and "\\tallitem" in flyouts["sub:list"]
+    assert flyouts["sub:block"]["Definition block"][3] == "\\begin{definitionblock}"
 
 
 def test_a_menu_choice_without_a_form_inserts_at_once(pane):
     editor = pane.current.editor
     pane._on_insert_chosen("block:4")            # Definition block
     assert editor.text().startswith("\\begin{definitionblock}{}")
-    pane._on_insert_chosen("cmd:9")              # Both languages
-    assert "\\multilingualtext{}{}" in editor.text()
-    pane._on_insert_chosen("cmd:5")              # \cornerfigure[corner=se]{...}, the cursor in its braces
+    pane._on_insert_chosen("place:3")            # All project languages
+    assert "\\multilingualtext{EN={}, DE={}}" in editor.text()
+    pane._on_insert_chosen("place:0")            # \cornerfigure[corner=se]{...}, the cursor in its braces
     assert "\\cornerfigure[corner=se]{}" in editor.text()
+    pane._on_insert_chosen("place:1")            # \SMTextBox, the cursor in its braces
+    assert "\\SMTextBox[corner=ne, width=4cm]{}" in editor.text()
 
 
 def test_the_code_file_form_lists_the_snippets_and_suggests_the_slides_next_name(pane, project):
-    pane._on_insert_chosen("cmd:1")
+    pane._on_insert_chosen("ext:2")
     popover = open_popover(CodeFilePopover)
     assert [popover.path.itemText(i) for i in range(popover.path.count())] == ["snippets/abc-1.tex"]
     assert popover.path.currentText() == "snippets/abc-2.tex"
@@ -100,7 +113,7 @@ def test_the_code_file_form_lists_the_snippets_and_suggests_the_slides_next_name
 
 
 def test_an_existing_snippet_is_not_created_again_and_one_outside_snippets_is_refused(pane, project):
-    pane._on_insert_chosen("cmd:1")
+    pane._on_insert_chosen("ext:2")
     popover = open_popover(CodeFilePopover)
     popover.path.setEditText("snippets/abc-1.tex")
     assert not popover.create.isEnabled() and popover.note.text() == ""
