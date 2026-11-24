@@ -56,6 +56,7 @@
     "READABLE",
     "REWRITE",
     "REWRITE_PRESETS",
+    "ReferenceCheckUnavailable",
     "Route",
     "RouteContext",
     "RouteCredentials",
@@ -1479,6 +1480,18 @@
             "required": false
           }
         ],
+        "add_slide_reference_check": [
+          {
+            "name": "self",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
+          },
+          {
+            "name": "check",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
+          }
+        ],
         "ai_chat": [
           {
             "name": "self",
@@ -2055,6 +2068,10 @@
           }
         ]
       }
+    },
+    "ReferenceCheckUnavailable": {
+      "attributes": [],
+      "methods": {}
     },
     "Route": {
       "attributes": [

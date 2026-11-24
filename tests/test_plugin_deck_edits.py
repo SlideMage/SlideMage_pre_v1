@@ -76,7 +76,7 @@ def test_the_window_is_told_after_each_successful_edit_with_the_previous_text(pc
     assert ui.edits[0][2].edits == {deck.path: (deck.text, snap(pctx).text)}
     deck = snap(pctx)
     host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a"), ("B", "b")], "en")
-    assert ui.edits[1][:2] == (deck.path, "Inserted 2 slide(s) into test (hello fixture)")
+    assert ui.edits[1][:2] == (deck.path, "Inserted 2 slide(s) into test. Undo keeps the library slides and their IDs (hello fixture).")
     assert ui.edits[1][2].edits == {deck.path: (deck.text, snap(pctx).text)}
     host.edit_deck_text(snap(pctx), lambda t: t)            # no change, no history entry
     assert len(ui.edits) == 2

@@ -9,8 +9,9 @@ the contract, versioned by API_VERSION (a plugin's manifest names the version it
 Conventions of all calls:
 
 - Threads. Every call is made on the UI thread, and every callback the plugin hands over (run, enabled, when,
-  build, done) is called on the UI thread, except soon (see add_render_priority) and the work of
-  run_in_background, and ChatSurfaceContext.build_tools (which may be called by an MCP worker).
+  build, done) is called on the UI thread, except soon (see add_render_priority), the check of
+  add_slide_reference_check and the work of run_in_background, and ChatSurfaceContext.build_tools (which may be
+  called by an MCP worker).
 - When. The add_* calls are for activate() only; after it returns, they raise RuntimeError. activate() runs at
   start, so nothing in it may use the network or take long.
 - Decks. A Deck is a snapshot of one deck as SlideMage last read it. Changing the file does not change the
@@ -94,9 +95,13 @@ class StaleFileError(Exception):
     """The deck file changed on disk since the Deck was read: reload the deck and retry. Nothing was written."""
 
 
+class ReferenceCheckUnavailable(Exception):
+    """The plugin cannot tell right now whether it references the slides (a bank folder is offline, say).
+    Its message is shown to the user; SlideMage then refuses the action, as for a found reference."""
+
+
 class EditRefusedError(ValueError):
-    """SlideMage refused the edit and wrote nothing: the user has unsaved changes in the Deck settings sheet of this
-    deck. The message says what to do ("Save or discard the changes on the other tabs first"); show it as it is."""
+    """SlideMage refused the edit because the deck has unsaved changes. Show the message to the user."""
 
 
 class AiChatError(Exception):
@@ -144,7 +149,7 @@ class Settings(Protocol):
     """A plugin's own small key-value store (JSON values), kept on this computer between starts."""
 
     def get(self, key: str, default: Any = None) -> Any:
-        """The stored value for key, or default."""
+        """The stored value for key, or default. Reads memory only, so a worker thread may call it."""
         ...
 
     def set(self, key: str, value: Any) -> None:
@@ -688,6 +693,15 @@ class Host(Protocol):
         exception counts as False."""
         ...
 
+    def add_slide_reference_check(self, check: Callable[[frozenset[str]], list[str]]) -> None:
+        """Let SlideMage ask, before it retires slide IDs (replacing an exact copy by its original), whether this
+        plugin's data still refers to any of them. check(ids) gets bare slide IDs and returns one short, readable
+        line per reference found ("Exam bank 'Finance 1', question 12 uses abc"); [] when there is none. It raises
+        ReferenceCheckUnavailable when it cannot tell. It runs on a worker thread: it must be thread-safe and not
+        use widgets; it may read files, not the network, and Settings.get is safe to call there. Any other
+        exception counts as 'cannot tell'."""
+        ...
+
     def add_entry_point(self, name: str, fn: Callable[[list[str]], int]) -> None:
         """Register a program entry: `SlideMage --plugin <plugin id>:<name> args...` loads only this plugin, with no
         window, and exits with fn(args)'s return code (a hook that another program runs as a command, say). name is
@@ -783,10 +797,10 @@ class Host(Protocol):
         """Create one new slide per (id_suffix, frame) (frame is the slide's LaTeX body; SlideMage adds its file
         header and version), named <new id>-<LANG>-<id_suffix> with `language` (a code of project_languages(), such
         as "en" or "fr") in capitals, and add their calls to the deck at position as one edit, in order. A language
-        the project does not have raises ValueError. Returns the new slide files. All or nothing: on any failure the new files are removed and
-        the deck is untouched (the deck is replaced atomically, and checked against deck.text at that moment).
-        Raises StaleFileError if the deck changed, EditRefusedError while the Deck settings sheet of the deck has
-        unsaved changes, OSError if a file cannot be written.
+        the project does not have raises ValueError. Returns the new slide files. Slide files, deck and ID registry
+        commit together. On failure, rollback preserves any concurrent outside edits and reports the files it kept.
+        Raises StaleFileError on a stale deck or registry, EditRefusedError for unsaved deck edits, and OSError
+        on a write failure, including an incomplete rollback.
         Takes a moment (disk); call it from a button, not from a background thread."""
         ...
 

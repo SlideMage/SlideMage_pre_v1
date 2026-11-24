@@ -20,11 +20,12 @@
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import replace
 from pathlib import Path
 
 from ... import ai_review, alt_images, slide_source, slide_versioning
-from ...fileio import write_texts
+from ...fileio import StaleFileError, write_texts
 from ...project import ProjectContext
 from ...slide_protection import protected_problem, slide_kind
 from ..agent_types import EDIT_ASK, EditApplied, EditProposed, EditRejected
@@ -34,6 +35,9 @@ from .files import current_revision, project_path, relative
 
 EDITABLE_SUFFIXES = (".tex", ".bib", ".md", ".txt", ".csv", ".json", ".sty", ".cls", ".yaml", ".yml")
 MAX_NEW_FILE_CHARS = 200_000
+_log = logging.getLogger(__name__)
+
+
 def not_frozen(ctx: ProjectContext, path: Path) -> None:
     if slide_kind(ctx, path) == "frozen":
         raise ToolError(f"{path.name} is a frozen version of a slide: a historical record, read-only. "
@@ -176,12 +180,24 @@ def write_file(ctx: ToolContext, args: dict) -> str:
         raise ToolError("The file is too large for write_file.")
     if not propose(ctx, path, "", content):
         raise ToolError("The user rejected this file. Do not repeat it; ask what they would prefer.")
-    if path.exists():       # the user took their time; the file may have appeared meanwhile
-        raise ToolError(f"{relative(ctx.root, path)} was created while the user was deciding; it was not overwritten.")
-    write_texts({path: (None, content)})
-    alt_images.flag_edited_sources(ctx.project, path, "")
-    ai_review.inserted_slides(ctx.project, path, "", content, "chat agent: write_file")
-    ctx.workspace.review_changed()
-    ctx.workspace.file_changed(path, None)
-    ctx.emit(EditApplied(ctx.call_id, path, "", content, False, undoable=False))
-    return f"Created {relative(ctx.root, path)}."
+    if ctx.workspace.is_dirty(path):
+        raise ToolError(f"{relative(ctx.root, path)} has unsaved edits. Ask the user to save them first.")
+    try:
+        write_texts({path: (None, content)})
+    except (StaleFileError, FileExistsError):
+        raise ToolError(f"{relative(ctx.root, path)} was created while the user was deciding; it was not overwritten.") from None
+    result = f"Created {relative(ctx.root, path)}."
+    try:
+        alt_images.flag_edited_sources(ctx.project, path, "")
+        ai_review.inserted_slides(ctx.project, path, "", content, "chat agent: write_file")
+        ctx.workspace.review_changed()
+    except Exception as exc:
+        _log.exception("Could not update review status after creating %s", path)
+        result += f"\nWarning: Review update failed: {exc}"
+    try:
+        ctx.workspace.file_changed(path, None)
+        ctx.emit(EditApplied(ctx.call_id, path, "", content, False, undoable=False))
+    except Exception as exc:
+        _log.exception("Could not refresh after creating %s", path)
+        result += f"\nWarning: Refresh failed: {exc}"
+    return result

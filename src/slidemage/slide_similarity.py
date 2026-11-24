@@ -35,6 +35,7 @@ CORE_SETTINGS = {"library.json", "library.lock", "blocks.lock", "ai-review.json"
                  "bundled_copies.json", "project.json", "app_settings.json", "compile_passes.json",
                  "translation_prompts.json", "draft_prompts.json", "backups", "compat-report.json",
                  "compat-report.md", "timing.jsonl"}
+_SCOPE = "Checked project plugin data and what plugins report; unregistered external banks cannot be verified."
 
 
 @dataclass
@@ -124,31 +125,48 @@ def _refuse_lost_links(ctx: ProjectContext, kept: str, other: str) -> None:
         if use is not None and (kept_use is None or any(
                 text != kept_use.takeaways.get(code) for code, text in use.takeaways.items())):
             raise ValueError(f"{other} has alt-text for {entry.image} that {kept} lacks.")
-    # Exam Forge remembers user-chosen bank folders in its per-plugin settings.
-    # Host.cache_dir() is the other per-plugin storage scope; neither is .slidemage.
-    settings = project.config_dir() / "plugins" / "settings" / "exam-forge.json"
-    scope = "Checked project plugin data, the Exam Forge cache and remembered bank folders; unregistered external banks cannot be verified."
-    folders = [project.cache_dir() / "plugins" / "exam-forge"]
+    from .plugin_api import ReferenceCheckUnavailable
+    from .plugins import session
+    from .plugins.host import plugin_slide_references    # lazy: plugins.host pulls in much of the app
+
+    loaded = session.loaded()
     try:
-        choices = json.loads(settings.read_text(encoding="utf-8")).get("bank_folders", {}) if settings.exists() else {}
-        folders.extend(Path(value).expanduser() for value in choices.values())
-        for folder in folders[1:]:
-            if not folder.is_dir():
-                raise OSError(f"Remembered bank is unavailable: {folder}")
-    except (OSError, ValueError, TypeError, AttributeError) as exc:
-        raise ValueError(f"Cannot check Exam Forge links: {exc}. {scope}") from exc
+        lines = plugin_slide_references(loaded, frozenset({other}))
+    except ReferenceCheckUnavailable as exc:
+        raise ValueError(str(exc)) from exc
+    if lines:
+        raise ValueError(f"{other} is still used: " + "; ".join(lines))
     reference = re.compile(rb"(?<![A-Za-z0-9])" + re.escape(other.encode()) + rb"(?![A-Za-z0-9])")
     paths = [p for p in ctx.settings_dir.rglob("*") if p.relative_to(ctx.settings_dir).parts[0] not in CORE_SETTINGS
              and not p.name.startswith("library (conflict")]
-    for folder in folders:
-        paths.extend(folder.rglob("*.json"))
+    # TODO(C1): remove once Exam Forge with add_slide_reference_check is in the catalogue.
+    # Also while Exam Forge is installed but not loaded (disabled, failed): its remembered bank folders are still
+    # there, and only a loaded Exam Forge with the check answers for them.
+    if not any(p.id == "exam-forge" and p.state == "loaded" and p.contributions.slide_reference_checks
+               for p in loaded):
+        for folder in _legacy_exam_forge_folders():
+            paths.extend(folder.rglob("*.json"))
     for path in sorted(set(paths)):
         try:
             if path.is_file() and reference.search(path.name.encode() + b"\0" + path.read_bytes()):
                 raise ValueError(f"{other} is referenced by plugin data in {path}. "
-                                 f"SlideMage cannot transfer these links. {scope}")
+                                 f"SlideMage cannot transfer these links. {_SCOPE}")
         except OSError as exc:
-            raise ValueError(f"Cannot check plugin links in {path}: {exc}. {scope}") from exc
+            raise ValueError(f"Cannot check plugin links in {path}: {exc}. {_SCOPE}") from exc
+
+
+def _legacy_exam_forge_folders() -> list[Path]:
+    """The bank folders an Exam Forge without the reference check remembers in its settings."""
+    settings = project.config_dir() / "plugins" / "settings" / "exam-forge.json"
+    try:
+        choices = json.loads(settings.read_text(encoding="utf-8")).get("bank_folders", {}) if settings.exists() else {}
+        folders = [Path(value).expanduser() for value in choices.values()]
+        for folder in folders:
+            if not folder.is_dir():
+                raise OSError(f"Remembered bank is unavailable: {folder}")
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        raise ValueError(f"Cannot check Exam Forge links: {exc}. {_SCOPE}") from exc
+    return folders
 
 
 def replacement_files(ctx: ProjectContext, kept: str, other: str) -> dict[Path, deck_scan.Deck]:

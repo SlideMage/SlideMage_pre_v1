@@ -11,18 +11,19 @@ from __future__ import annotations
 
 import random
 import re
+from collections.abc import Iterable
 from pathlib import Path
 from typing import Optional
 
-from .fileio import read_text_exact, write_text_exact
-from . import languages, project, slide_language
+from .fileio import read_text_exact, write_texts
+from . import project, slide_language
 from .project import ProjectContext
 
 TEMPLATE_RELATIVE = Path(".scripts") / "R_Slidemaster" / "inst" / "templates" / "slide-template.tex"
 
 # Matches the *unadorned* two-line "Included in decks" block only -- unlike
 # deck_headers.HEADER_RE, deliberately does NOT also consume a trailing
-# blank line, so add_translation_backreference() below can insert its own
+# blank line, so with_translation_backreference() can insert its own
 # line immediately after this block's closing "%%" and before that blank
 # line, keeping both comment blocks stacked tightly rather than splitting
 # them apart.
@@ -110,23 +111,33 @@ ID_FROM_FILENAME_RE = re.compile(r"^([^-]+)-.*\.tex$")
 
 
 def existing_ids_from_csv(ctx: ProjectContext) -> set[str]:
-    if not ctx.slide_ids_csv.exists():
-        return set()
-    lines = read_text_exact(ctx.slide_ids_csv).splitlines()
-    ids = {line.strip().strip('"') for line in lines[1:]}  # skip "id" header
-    ids.discard("")
-    return ids
+    return set(ids_from_csv(read_registry(ctx.slide_ids_csv)))
+
+
+def read_registry(path: Path) -> str | None:
+    try:
+        return read_text_exact(path)
+    except FileNotFoundError:
+        return None
+
+
+def ids_from_csv(text: str | None) -> list[str]:
+    return [slide_id for line in (text or "").splitlines()[1:] if (slide_id := line.strip().strip('"'))]
 
 
 def existing_ids_from_disk(ctx: ProjectContext) -> set[str]:
-    if not ctx.slides_dir.is_dir():
+    return ids_on_disk(ctx.slides_dir)
+
+
+def ids_on_disk(directory: Path) -> set[str]:
+    try:
+        return {match[1] for path in directory.iterdir() if (match := ID_FROM_FILENAME_RE.fullmatch(path.name))}
+    except FileNotFoundError:
         return set()
-    ids = set()
-    for path in ctx.slides_dir.glob("*.tex"):
-        m = ID_FROM_FILENAME_RE.match(path.name)
-        if m:
-            ids.add(m.group(1))
-    return ids
+
+
+def occupied_ids(ctx: ProjectContext, csv: str | None) -> set[str]:
+    return {i.casefold() for i in set(ids_from_csv(csv)) | existing_ids_from_disk(ctx)}
 
 
 def list_id_slugs(ctx: ProjectContext) -> list[str]:
@@ -154,9 +165,13 @@ def mint_slide_id(ctx: ProjectContext, reserved: Optional[str] = None) -> str:
 
     `reserved` (one of RESERVED_FIRST_DIGITS) mints a SlideMage manual or
     demo slide id instead: that digit, a letter, then any character."""
+    return draw_slide_id(occupied_ids(ctx, read_registry(ctx.slide_ids_csv)), reserved)
+
+
+def draw_slide_id(occupied: set[str], reserved: str | None = None) -> str:
+    """Draw an unused ID and reserve it in the captured, case-folded set."""
     if reserved is not None and reserved not in RESERVED_FIRST_DIGITS:
         raise ValueError(f"reserved must be one of {RESERVED_FIRST_DIGITS!r}, got {reserved!r}")
-    existing = {i.lower() for i in existing_ids_from_csv(ctx) | existing_ids_from_disk(ctx)}
     while True:
         if reserved is None:
             candidate = random.choice(ID_FIRST_ALPHABET) + "".join(
@@ -168,26 +183,28 @@ def mint_slide_id(ctx: ProjectContext, reserved: Optional[str] = None) -> str:
                 random.choice(ID_ALPHABET) for _ in range(ID_LENGTH - 2)
             )
             reason = reserved_id_reason(candidate)
-        if candidate in existing or reason:
+        if candidate.casefold() in occupied or reason:
             continue
+        occupied.add(candidate.casefold())
         return candidate
 
 
+def append_ids(text: str | None, ids: Iterable[str]) -> str:
+    """Append quoted, CRLF-terminated rows to the captured registry."""
+    text = text or '"id"\r\n'
+    if not text.endswith(("\r", "\n")):
+        text += "\r\n"
+    return text + "".join(f'"{slide_id}"\r\n' for slide_id in ids)
+
+
 def append_slide_id(ctx: ProjectContext, slide_id: str) -> None:
-    """Append one CSV row for `slide_id`, byte-for-byte matching R's own
-    write.csv(..., row.names=FALSE) format: quoted value, CRLF line
-    ending. Creates the file (with just the "id" header) first if it
-    doesn't exist yet."""
-    if not ctx.slide_ids_csv.exists():
-        with open(ctx.slide_ids_csv, "w", encoding="utf-8", newline="") as f:
-            f.write('"id"\r\n')
-    with open(ctx.slide_ids_csv, "a", encoding="utf-8", newline="") as f:
-        f.write(f'"{slide_id}"\r\n')
+    path = ctx.slide_ids_csv
+    before = read_registry(path)
+    write_texts({path: (before, append_ids(before, [slide_id]))})
 
 
 def build_new_slide_header(cross_ref_id_slug: Optional[str] = None) -> str:
-    """The exact header block create_slide_file() writes for a brand-new
-    file -- exposed on its own so that the files written elsewhere (the
+    """The exact header block for a brand-new slide -- exposed on its own so that the files written elsewhere (the
     PPTX/ODP import, the admin slides) use the same literal string instead
     of a copy that could drift apart."""
     header = "%% Included in decks: (none)\r\n%%\r\n"
@@ -225,40 +242,6 @@ def body_of(body_text: str) -> str:
     return re.sub(r"^(?:[ \t]*\r?\n)+", "", body_text)
 
 
-def create_slide_file(
-    ctx: ProjectContext,
-    slide_id: str,
-    slug: str,
-    language: str,
-    cross_ref_id_slug: Optional[str] = None,
-    body: Optional[str] = None,
-) -> Path:
-    """Create slides/<id>-<LANG>-<slug>-current.tex (added 2026-08-24:
-    `language`, one of the project's languages or "mult", is always encoded into
-    the filename itself -- SlideMage_base.tex's own
-    \\setSlideLanguageFromSlug parses it back out at compile time).
-    The content is `body` when given (e.g. another slide's
-    slide_body()), else the packaged starter template (mirrors slide.new.R);
-    this function writes its own fresh header. When
-    `cross_ref_id_slug` is given, writes a "%% Translation of: ..." header
-    pointing at it; the caller is responsible for calling
-    add_translation_backreference() on the *source* slide separately -- this
-    function only ever touches the new file. Raises FileExistsError if the
-    file is already there."""
-    allowed = (*languages.project_languages(ctx).codes, slide_language.MULT)
-    if language not in allowed:
-        raise ValueError(f"language must be one of {allowed}, got {language!r}")
-    dest = ctx.slides_dir / slide_language.current_name(f"{slide_id}-{language}-{slug}")
-    if dest.exists():
-        raise FileExistsError(f"{dest} already exists")
-    ctx.slides_dir.mkdir(parents=True, exist_ok=True)
-
-    if body is None:
-        body = read_template(ctx)
-    write_text_exact(dest, build_new_slide_header(cross_ref_id_slug) + body)
-    return dest
-
-
 def read_template(ctx: ProjectContext) -> str:
     """The project's starter slide, or the bundled example's when absent."""
     if ctx.slide_template_path.is_file():
@@ -273,25 +256,8 @@ def read_template(ctx: ProjectContext) -> str:
     )
 
 
-def add_translation_backreference(source_path: Path, language: str, new_id_slug: str) -> None:
-    """Insert "%% <language> translation: <new_id_slug>" into an existing
-    slide's own header block -- the other half of create_slide_file()'s
-    "base on existing slide" cross-reference, written onto the *source*
-    file being translated from. A surgical text insert, same style as
-    slide_versioning.set_marker()'s own "insert right after the leading
-    header-comment block" logic: right after the existing
-    "%% Included in decks: ...\\n%%\\n" block if there is one, else at the
-    very top of the file. Repeat calls (a slide translated into more than
-    one other language) each add their own line rather than overwriting;
-    slide_rename.regenerate_translation_links() already tolerates more
-    than one "%% <LANG> translation: ..." line per file."""
-    text = read_text_exact(source_path)
-    write_text_exact(source_path, with_translation_backreference(text, language, new_id_slug))
-
-
 def with_translation_backreference(text: str, language: str, new_id_slug: str) -> str:
-    """`text` of a slide file with the "%% <language> translation: <new_id_slug>" block added (see
-    add_translation_backreference)."""
+    """Add the source slide's backlink to a new translation."""
     eol = "\r\n" if "\r\n" in text else "\n"
     insert_at = header_insert_point(text)
     return text[:insert_at] + f"%% {language} translation: {new_id_slug}{eol}%%{eol}" + text[insert_at:]
