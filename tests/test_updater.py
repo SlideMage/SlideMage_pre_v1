@@ -216,6 +216,41 @@ def test_a_signed_download_with_a_matching_digest_is_kept(tmp_path, monkeypatch)
     assert dest.read_bytes() == data
 
 
+def test_a_refused_saved_token_is_dropped_and_the_download_retried_without_it(tmp_path, monkeypatch):
+    monkeypatch.setenv(updater.TOKEN_ENV_VAR, "ghp_expired")
+    data = zip_bytes({"SlideMage.exe": b"new"})
+    serve(monkeypatch, data, sign(data, "SlideMage-windows.zip"))
+    answer = updater.urllib.request.urlopen
+    sent = []
+
+    def refuse_the_token(request, **kw):
+        sent.append(request.get_header("Authorization"))
+        if request.get_header("Authorization"):
+            raise urllib.error.HTTPError(request.full_url, 401, "Unauthorized", {}, None)
+        return answer(request, **kw)
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", refuse_the_token)
+    dest = tmp_path / "update.zip"
+    updater.download(make_release(data), dest, _progress)
+    assert dest.read_bytes() == data
+    assert sent == ["Bearer ghp_expired", None, "Bearer ghp_expired", None]
+
+
+def test_a_refusal_without_a_saved_token_is_not_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "config_dir", lambda: tmp_path)
+    monkeypatch.delenv(updater.TOKEN_ENV_VAR, raising=False)
+    calls = []
+
+    def forbidden(request, **_k):
+        calls.append(request)
+        raise urllib.error.HTTPError(request.full_url, 403, "Forbidden", {}, None)
+
+    monkeypatch.setattr(updater.urllib.request, "urlopen", forbidden)
+    with pytest.raises(updater.UpdateError, match="403"):
+        updater.fetch_releases()
+    assert len(calls) == 1
+
+
 def test_a_digest_mismatch_is_refused_and_the_file_deleted(tmp_path, monkeypatch):
     data = zip_bytes({"SlideMage.exe": b"new"})
     other = zip_bytes({"SlideMage.exe": b"NEW"})                        # same length, other content

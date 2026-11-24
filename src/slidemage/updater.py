@@ -304,18 +304,30 @@ def active_token() -> str:
     return os.environ.get(TOKEN_ENV_VAR, "").strip() or saved_token()
 
 
-def _request(url: str, accept: str) -> urllib.request.Request:
+def _request(url: str, accept: str, anonymous: bool = False) -> urllib.request.Request:
     headers = {"Accept": accept, "User-Agent": "SlideMage-updater"}
-    token = active_token()
+    token = "" if anonymous else active_token()
     if token:
         headers["Authorization"] = f"Bearer {token}"
     return urllib.request.Request(url, headers=headers)
 
 
+def _open(url: str, accept: str, timeout: float):
+    """Open `url` with the saved token. The program's own repository is public, so when GitHub refuses the token
+    (expired, invalid, not approved) the request is repeated once without it."""
+    try:
+        return urllib.request.urlopen(_request(url, accept), timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (401, 403) or not active_token():
+            raise
+        _log.warning("ignoring the saved GitHub token: GitHub refused it (%s) for %s", exc.code, url)
+        return urllib.request.urlopen(_request(url, accept, anonymous=True), timeout=timeout)
+
+
 def _get_json(url: str, timeout: float):
     try:
-        with diagnostics.timed(_log, "GET", url=url) as info, urllib.request.urlopen(
-            _request(url, "application/vnd.github+json"), timeout=timeout,
+        with diagnostics.timed(_log, "GET", url=url) as info, _open(
+            url, "application/vnd.github+json", timeout,
         ) as response:
             info["status"] = getattr(response, "status", None)
             return json.load(response)
@@ -384,7 +396,7 @@ def _fetch_signature(release: Release, timeout: float) -> str:
     if release.signature_url is None:
         raise _refusal(release, f"Release {release.tag} has no signature for this download, so it can't be checked.")
     try:
-        with urllib.request.urlopen(_request(release.signature_url, "application/octet-stream"), timeout=timeout) as response:
+        with _open(release.signature_url, "application/octet-stream", timeout) as response:
             return response.read(4096).decode("ascii", "replace")
     except urllib.error.HTTPError as exc:
         raise UpdateError(f"Download failed: {exc.code} {exc.reason}.") from exc
@@ -412,8 +424,8 @@ def download(
     done = 0
     total = 0
     try:
-        with diagnostics.timed(_log, "download", url=release.asset_url), urllib.request.urlopen(
-            _request(release.asset_url, "application/octet-stream"), timeout=timeout,
+        with diagnostics.timed(_log, "download", url=release.asset_url), _open(
+            release.asset_url, "application/octet-stream", timeout,
         ) as response, open(dest, "wb") as out:
             total = int(response.headers.get("Content-Length") or release.asset_size or 0)
             while chunk := response.read(256 * 1024):
