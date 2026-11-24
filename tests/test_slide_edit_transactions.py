@@ -275,7 +275,8 @@ def test_a_delete_with_a_trash_folder_that_will_not_go_still_succeeds_with_a_war
 # -- with real git ---------------------------------------------------------------------------------------------
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
-def test_tracked_files_follow_a_rename_and_a_failed_delete_leaves_them_tracked(ctx, monkeypatch):
+@pytest.mark.parametrize("failure", ["library", "move"])
+def test_tracked_files_follow_a_rename_and_a_failed_delete_preserves_the_index(ctx, monkeypatch, failure):
     monkeypatch.undo()                      # the real is_git_repo; the derived-data steps are not needed here
     monkeypatch.setattr(deck_headers, "regenerate_headers", lambda _ctx: None)
     monkeypatch.setattr(slide_rename, "regenerate_translation_links", lambda _ctx: None)
@@ -292,12 +293,27 @@ def test_tracked_files_follow_a_rename_and_a_failed_delete_leaves_them_tracked(c
     git("add", "-A")
     git("commit", "-qm", "renamed")
 
-    fail_nth(monkeypatch, library_data, "update", 1, OSError("disk full"))
-    with pytest.raises(SlideEditError):
+    current = ctx.slides_dir / "2du-EN-New-current.tex"
+    write(current, "% staged revision\n")
+    git("add", "--", str(current.relative_to(ctx.root)))
+    write(current, "% unstaged revision\n")
+    write(ctx.slides_dir / "2du-EN-New-v1-0-0.tex", "% unstaged version\n")
+    git("rm", "--cached", "--", "slides/2du-EN-New-v1-1-0.tex")
+    paths = sorted(ctx.slides_dir.glob("2du-EN-New-*.tex"))
+    index_before = {p: git("ls-files", "--stage", "--", str(p.relative_to(ctx.root))) for p in paths}
+    bytes_before = {p: p.read_bytes() for p in paths}
+    status_before = git("status", "--porcelain", "slides")
+
+    if failure == "library":
+        fail_nth(monkeypatch, library_data, "update", 1, OSError("disk full"))
+    else:
+        fail_nth(monkeypatch, slide_edit.shutil, "move", 1, OSError("locked"))
+    with pytest.raises(SlideEditError, match="Nothing was changed") as error:
         slide_rename.delete_slide_id(ctx, "2du-EN-New")
-    assert (ctx.slides_dir / "2du-EN-New-current.tex").is_file()
-    assert "2du-EN-New-current.tex" in git("ls-files")
-    assert git("status", "--porcelain", "slides").strip() == ""
+    assert error.value.clean
+    assert {p: git("ls-files", "--stage", "--", str(p.relative_to(ctx.root))) for p in paths} == index_before
+    assert {p: p.read_bytes() for p in paths} == bytes_before
+    assert git("status", "--porcelain", "slides") == status_before
     monkeypatch.undo()
     monkeypatch.setattr(deck_headers, "regenerate_headers", lambda _ctx: None)
     monkeypatch.setattr(slide_rename, "regenerate_translation_links", lambda _ctx: None)

@@ -279,30 +279,31 @@ def _tracked(ctx: ProjectContext, path: Path) -> bool:
     return processes.is_git_repo(ctx.root) and processes.is_git_tracked(path, ctx.root)
 
 
-def _git(ctx: ProjectContext, *args: str) -> None:
-    subprocess.run(["git", *args], cwd=ctx.root, stdin=subprocess.DEVNULL, check=True,
-                   timeout=processes.GIT_TIMEOUT_S, **processes.no_console_kwargs())
+def _git(ctx: ProjectContext, *args: str, input: bytes | None = None) -> bytes:
+    return subprocess.run(["git", *args], cwd=ctx.root, stdin=subprocess.DEVNULL if input is None else None,
+                          input=input, stdout=subprocess.PIPE, check=True,
+                          timeout=processes.GIT_TIMEOUT_S, **processes.no_console_kwargs()).stdout
 
 
-def move_to_trash(ctx: ProjectContext, src: Path, dest: Path, tracked: bool) -> None:
+def move_to_trash(ctx: ProjectContext, src: Path, dest: Path, index_entry: bytes) -> None:
     """Take `src` out of the project into the trash folder; a tracked file leaves git's index too (as git rm)."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    if tracked:
+    if index_entry:
         _git(ctx, "rm", "-q", "--cached", "-f", "--", str(src.relative_to(ctx.root)))
     try:
         shutil.move(str(src), str(dest))
     except Exception:
-        if tracked:
+        if index_entry:
             with contextlib.suppress(Exception):
-                _git(ctx, "add", "--", str(src.relative_to(ctx.root)))
+                _git(ctx, "update-index", "-z", "--index-info", input=index_entry)
         raise
 
 
-def move_from_trash(ctx: ProjectContext, src: Path, dest: Path, tracked: bool) -> None:
-    """The inverse of move_to_trash(): `src` (the original place) gets the file back, tracked again if it was."""
+def move_from_trash(ctx: ProjectContext, src: Path, dest: Path, index_entry: bytes) -> None:
+    """Restore the file at `src` and its original Git index records, without staging working edits."""
     shutil.move(str(dest), str(src))
-    if tracked:
-        _git(ctx, "add", "--", str(src.relative_to(ctx.root)))
+    if index_entry:
+        _git(ctx, "update-index", "-z", "--index-info", input=index_entry)
 
 
 # -- apply -----------------------------------------------------------------------------------------------------
@@ -312,7 +313,8 @@ def apply(plan: SlideEdit) -> SlideEditResult:
     ctx = plan.ctx
     result = SlideEditResult(mapping=dict(plan.mapping), files=len(plan.moves), references=plan.references)
     texts_written = False
-    moved: list[tuple[Path, Path, bool]] = []          # (src, dest, was tracked)
+    moved: list[tuple[Path, Path, bytes]] = []         # (src, dest, original index records)
+    index_entries: dict[Path, bytes] = {}
     tried: list[StoreChange] = []
 
     def fail(step: str, exc: BaseException) -> SlideEditError:
@@ -328,6 +330,15 @@ def apply(plan: SlideEdit) -> SlideEditResult:
             + ". Move the files back by hand and restore the deck text from git or your sync service's history.",
             clean=False)
 
+    if plan.trash is not None:
+        try:
+            for src, _dest in plan.moves:
+                if _tracked(ctx, src):
+                    index_entries[src] = _git(ctx, "--literal-pathspecs", "ls-files", "--stage", "-z", "--",
+                                              str(src.relative_to(ctx.root)))
+        except Exception as exc:
+            raise fail("reading Git's index", exc) from exc
+
     if plan.register:
         try:
             slide_ids.append_slide_id(ctx, plan.register)    # never undone: a registered id nobody uses is harmless
@@ -342,15 +353,15 @@ def apply(plan: SlideEdit) -> SlideEditResult:
                 raise SlideEditError(f"{plan.what} failed while writing the decks: {exc}", clean=False) from exc
             raise fail("writing the decks", exc) from exc
     for src, dest in plan.moves:
-        tracked = plan.trash is not None and _tracked(ctx, src)
+        index_entry = index_entries.get(src, b"")
         try:
             if plan.trash is not None:
-                move_to_trash(ctx, src, dest, tracked)
+                move_to_trash(ctx, src, dest, index_entry)
             else:
                 move_file(src, dest, ctx.root)
         except Exception as exc:
             raise fail(f"moving {src.name}", exc) from exc
-        moved.append((src, dest, tracked))
+        moved.append((src, dest, index_entry))
     for change in plan.stores:
         tried.append(change)
         try:
@@ -370,16 +381,16 @@ def apply(plan: SlideEdit) -> SlideEditResult:
     return result
 
 
-def _undo(plan: SlideEdit, moved: list[tuple[Path, Path, bool]], tried: list[StoreChange],
+def _undo(plan: SlideEdit, moved: list[tuple[Path, Path, bytes]], tried: list[StoreChange],
           texts_written: bool) -> list[str]:
     """Put back what apply() did; the problems that remain, as sentences. The files and decks go back first, then
     the stores, newest first: the library update drops ids that have no slide file, so the old id's file must
     exist again when its entry is moved back."""
     ctx, problems = plan.ctx, []
-    for src, dest, tracked in reversed(moved):
+    for src, dest, index_entry in reversed(moved):
         try:
             if plan.trash is not None:
-                move_from_trash(ctx, src, dest, tracked)
+                move_from_trash(ctx, src, dest, index_entry)
             else:
                 move_file(dest, src, ctx.root)
         except Exception as exc:
