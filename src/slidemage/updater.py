@@ -529,12 +529,15 @@ def _sibling(folder: Path, suffix: str) -> Path:
 
 
 def projects_in(folder: Path) -> list[Path]:
-    """The SlideMage projects (folders with slide_ids.csv) in or below `folder`."""
+    """The SlideMage projects (folders with slide_ids.csv) in or below `folder`. A folder build's own `_internal`
+    is skipped: it holds the bundled example project."""
     found = []
     for root, dirs, files in os.walk(folder):
         if MARKER in files:
             found.append(Path(root))
             dirs.clear()
+        elif "_internal" in dirs:
+            dirs.remove("_internal")
     return sorted(found)
 
 

@@ -1,7 +1,8 @@
 kind: fixed
 reason: issue #85: a folder update moved a project inside the program folder to "<folder>.old", and the next start deleted it
 
-updater.stage_folder_update() refuses while a project (a folder with slide_ids.csv) lies in the install folder or in
+updater.stage_folder_update() refuses while a project (a folder with slide_ids.csv, not counting the bundled
+example in the program's own _internal folder) lies in the install folder or in
 the "<folder>.old" an earlier update left; SlideMage and SlideMage Presenter both stage through it, so the swap helper
 never moves a project and never deletes a leftover folder that holds one. updater.remove_leftover_folder() keeps a
 "<folder>.old" that holds projects, logs it and returns them; the main window then names them in a warning. New tests

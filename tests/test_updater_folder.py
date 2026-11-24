@@ -83,6 +83,19 @@ def test_an_update_is_refused_while_a_project_lies_in_the_folders_it_replaces(tm
     assert not (tmp_path / "SlideMage-folder.update").exists()
 
 
+def test_the_bundled_example_is_no_project_but_one_next_to_it_is(tmp_path):
+    # The folder build ships the example project as _internal/slidemage_template/example/slide_ids.csv.
+    install = tmp_path / "SlideMage-folder"
+    make_project(install / "_internal" / "slidemage_template" / "example")
+    zip_path = make_zip(tmp_path / "u.zip", {"app/SlideMage.exe": b"new"})
+    assert updater.stage_folder_update(zip_path, install, "SlideMage.exe") == tmp_path / "SlideMage-folder.update"
+    make_project(tmp_path / "SlideMage-folder.old" / "_internal" / "slidemage_template" / "example")
+    assert updater.remove_leftover_folder(install) == []
+    assert not (tmp_path / "SlideMage-folder.old").exists()
+    project = make_project(install / "course")
+    assert updater.projects_in(install) == [project]
+
+
 def test_the_leftover_folder_is_kept_while_it_holds_a_project(tmp_path):
     install = tmp_path / "SlideMage-folder"
     old = tmp_path / "SlideMage-folder.old"
