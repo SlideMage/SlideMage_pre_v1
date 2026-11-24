@@ -466,7 +466,7 @@ https://github.com/stpalan/slidemage-plugin-template.
 
 `plugin.toml` gives `id` (lower-case letters, digits and hyphens, 2 to 32
 characters), `name`, `version` (x.y.z), `api_version = 1`, `requires_slidemage` (such
-as `>=8.71`), `summary` (at most 120 characters), `author`, `homepage`, `license`,
+as `>=1.0`; see the Versioning section of `docs/PLUGIN_GUIDE.md`), `summary` (at most 120 characters), `author`, `homepage`, `license`,
 and the lists `needs` and `network`, which the user reads before installing.
 `activate(host)` receives the `Host` of `slidemage.plugin_api` (`API_VERSION = 1`)
 and may register:
@@ -492,7 +492,7 @@ The `add_*` calls work only inside `activate()`. The other services are
 `"info"`, `"warning"` or `"error"`. Warnings and errors always reach the error log, and debug and info lines only the
 debug log while it is on (see [Logs and problem reports](#logs-and-problem-reports)). Check `debug_enabled()` before
 building an expensive debug line. Keep user content and secrets out of your lines: only keys and tokens of known
-shapes are masked. The `level` argument and `debug_enabled` need `requires_slidemage = ">=0.13.5"`.
+shapes are masked.
 
 The rules: import only `slidemage.plugin_api`, the standard library, PySide6 and
 your own package; pure Python (compiled files are refused). `activate()` runs at
