@@ -4893,3 +4893,28 @@ NEW: Signed and checked updates, \SMTextBox and hover texts on every menu entry,
 - Compile stops when updating the versions first fails, instead of compiling the old versions.
 
 BREAKING: \multilingualtext{English text}{German text} no longer compiles. Open the project and choose Update project in the compatibility sheet (or Info -> Project compatibility): it rewrites every such call to \multilingualtext{EN={English text}, DE={German text}} and drops the star of \multilingualtext*{...}, with a backup of every file it changes.
+
+v0.18.1 (2026-11-25, release of 3 changes): This release has 3 fixed changes.
+
+Fixed (direct request: an expired GitHub token blocked SlideMage's own update, although its releases are public): updater._open_own() asks for SlideMage's own releases (the list, the ".sig" and the zip) with the saved token and,
+when GitHub refuses it (401, 403), again without it; the rest of the run goes without it until a token is saved
+(save_token clears the flag), and the log says the token was refused. Themes from private repositories
+(package_sources.py) still use the token and still report a refusal. Settings → General labels the field "GitHub token
+for private themes" and says SlideMage's own updates need none; README and docs/SlideMage.md follow. Tests in
+test_updater.py.
+
+Fixed (direct request: Add slide → Existing showed no slides for a minute in a project with a thousand slides): The Add slide sheet read the previews of all slides before it filled the list, so the list stayed empty (and the search
+found nothing) until the last preview was read, with no message. It now fills the list as soon as the slides, groups
+and blocks are read, shows "Loading the project's slides…" until then, and adds the previews one by one afterwards.
+Closing the sheet stops the preview job. Test in test_add_slide_gui.py.
+
+Fixed (direct request: a side-image slide in the research theme had its picture past the page border and its rotated footnote over the lower border line): With a page border on (\SMPageBorder), sideimageframe puts the picture's top, right and bottom edges on the inner edges
+of the border's lines (SlideMage_base.tex: \SMSideImageFrameTop, \SMSideImageFrameRight, \SMSideImageFrameBottom,
+\SMSideImageFrameGeometry), and its rotated footnote strip is placed from the bottom, 2.31pt above that line
+(beamerthemeSlideMage.sty: \ifSMSideFootnoteFromBottom, \SMSideFootnoteBottom), not hung from the title bar. Themes
+without a page border are unchanged.
+
+NEW:
+- SlideMage's own updates need no token; the token in Settings → General is for themes from private repositories.
+- Add slide shows the project's slides at once, even in a project with a thousand slides; their previews follow.
+- In themes with a page border, a slide with a side picture shows the picture right up to the border lines, and its vertical footnote stays inside the lower line.
