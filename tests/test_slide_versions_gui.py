@@ -252,6 +252,27 @@ def test_update_version_can_save_the_changes_as_a_new_slide(ctx, qapp, branchabl
     assert ("decks",) in app.refreshed and any(line.startswith("    talk: 1 call(s)") for line in app.logged)
 
 
+def test_preview_save_as_new_stops_when_edits_cannot_be_saved(ctx, qapp, branchable, monkeypatch):
+    from slidemage.ui.workspace import centre as centre_module
+
+    centre = CentreColumn(BranchApp(ctx), WorkspaceState(ctx))
+    current = branchable / "abc-EN-Demo-current.tex"
+    centre.open_file(current)
+    editor = centre.source.current.editor
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    editor.insertPlainText("% unsaved edit\n")
+    on_disk = current.read_bytes() + b"% external edit\n"
+    current.write_bytes(on_disk)
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, title, _message: warned.append(title))
+    monkeypatch.setattr(centre_module, "NewSlideVersionSheet", lambda *a: pytest.fail("Offered to branch stale content"))
+
+    centre.preview.version_new_slide_requested.emit("abc-EN-Demo")
+
+    assert warned == ["Edits not saved"]
+    assert current.read_bytes() == on_disk and "% unsaved edit" in editor.text()
+
+
 def test_the_new_slide_sheet_ticks_the_edited_deck_and_checks_the_name(qapp):
     from slidemage.ui.dialogs.new_slide_version import NewSlideVersionSheet
 
@@ -272,19 +293,39 @@ def test_update_version_can_overwrite_the_version_the_changes_were_made_to(ctx, 
     centre = CentreColumn(app, WorkspaceState(ctx))
     current = versioned_slide / "abc-EN-Demo-current.tex"
     centre.freeze_version("abc-EN-Demo", "minor")      # 1.2.0 frozen as it is
+    frozen = versioned_slide / "abc-EN-Demo-v1-2-0.tex"
+    ctx.archive_dir.mkdir(parents=True)
+    for path, call in [(ctx.archive_dir / "pinned.tex", r"\slideversion{abc-EN-Demo}{1-2-0}"),
+                       (ctx.decks_dir / "older.tex", r"\slideversion{abc-EN-Demo}{1-1-0}")]:
+        path.write_text(f"\\documentclass{{beamer}}\n\\begin{{document}}\n{call}\n\\end{{document}}\n", encoding="utf-8")
     centre.open_file(current)
     editor = centre.source.current.editor
     editor.moveCursor(QTextCursor.MoveOperation.End)
     editor.insertPlainText("% a typo fixed\n")
-    asked = []
+    asked, confirmations = [], []
     monkeypatch.setattr(centre_module, "prompt_version_level", lambda _parent, base: asked.append(base) or "overwrite")
+    answers = iter([QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Yes])
+
+    def confirm(_parent, _title, message, buttons, default):
+        confirmations.append(message)
+        assert buttons & QMessageBox.StandardButton.Cancel and default == QMessageBox.StandardButton.Cancel
+        return next(answers)
+
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    before = {path: path.read_bytes() for path in ctx.root.rglob("*") if path.is_file()}
+    centre.update_version("abc-EN-Demo")
+    assert len(confirmations) == 1 and "v1.2.0" in confirmations[0]
+    assert "pinned.tex" in confirmations[0] and "older.tex" not in confirmations[0]
+    assert {path: path.read_bytes() for path in ctx.root.rglob("*") if path.is_file()} == before
+    assert "% a typo fixed" in editor.text() and editor.is_modified()
+
     centre.update_version("abc-EN-Demo")
     expected = "\\setSlideVersion{1-2-0}\n" + BODY + "% a typo fixed\n"
-    assert asked == [(1, 2, 0)] and current.read_text(encoding="utf-8") == expected            # no "+"
-    assert (versioned_slide / "abc-EN-Demo-v1-2-0.tex").read_text(encoding="utf-8") == expected   # same number
+    assert asked == [(1, 2, 0)] * 2 and current.read_text(encoding="utf-8") == expected       # no "+"
+    assert frozen.read_text(encoding="utf-8") == expected                                     # same number
     assert not (versioned_slide / "abc-EN-Demo-v1-2-1.tex").exists() and not editor.is_modified()
     assert app.logged[-1] == "Overwrote v1.2.0 of abc-EN-Demo with its current content"
     told = []
     monkeypatch.setattr(QMessageBox, "information", lambda *args: told.append(args[2]))
     centre.update_version("abc-EN-Demo")                 # nothing changed since: nothing to overwrite
-    assert told and "has not changed since v1.2.0" in told[0] and len(asked) == 1
+    assert told and "has not changed since v1.2.0" in told[0] and len(asked) == 2

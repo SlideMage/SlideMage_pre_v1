@@ -348,6 +348,20 @@ def test_list_slides_shows_the_open_decks_slides(box):
     assert "There is no deck 'nope'. Decks: test" in box.error("list_slides", deck="nope")
 
 
+def test_list_slides_uses_the_open_deck_path_and_refuses_an_ambiguous_name(box, ctx):
+    ctx.archive_dir.mkdir()
+    archived = ctx.archive_dir / "test.tex"
+    archived.write_text("\\documentclass{beamer}\n\\begin{document}\n\\slide{abd-EN-Second}\n\\end{document}\n",
+                        encoding="utf-8")
+    deck = next(d for d in scan_decks(ctx) if d.path == archived)
+    box.ws._context = WorkspaceContext(deck=deck)
+    out = box.ok("list_slides")
+    assert "abd | Second" in out and "abc | Hello" not in out
+
+    error = box.error("list_slides", deck="test.tex")
+    assert "ambiguous" in error and "decks/test.tex" in error and "decks/archive/test.tex" in error
+
+
 def test_list_slides_cuts_at_the_limit_without_an_empty_heading_and_says_so_only_when_it_cut(box, monkeypatch):
     monkeypatch.setattr(slidemage_tools, "LIST_LIMIT", 1)
     out = box.ok("list_slides")

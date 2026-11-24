@@ -453,15 +453,34 @@ def test_compile_with_edits_skips_the_last_versions_for_this_run_or_as_the_setti
 
 
 @pytest.mark.parametrize("updated", [False, True])
-def test_update_versions_first_makes_versions_then_compiles(saved, monkeypatch, updated):
-    calls = []
-    monkeypatch.setattr(saved.window.centre, "update_versions", lambda slugs, *_a: calls.append(slugs) or updated)
+def test_update_versions_first_compiles_only_if_every_update_succeeds(saved, monkeypatch, updated):
+    from slidemage import slide_versioning
+
+    calls, warnings = [], []
+
+    def update(_project, path, slug, level):
+        calls.append((slug, level))
+        if slug == "mgt-EN-B" and not updated:
+            raise OSError("Could not freeze slide")
+        return path, (1, 0, 1), (1, 0, 0)
+
+    def choose_patch(box):
+        next(button for button in box.buttons() if button.text() == "Patch").click()
+
+    monkeypatch.setattr(slide_versioning, "update_version", update)
+    monkeypatch.setattr(QMessageBox, "exec", choose_patch)
+    monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message))
     saved.choose("Update versions first")
-    build(saved, "instructor")
-    if updated:
+    started = compile_actions.compile_jobs(saved.window, compiler.build_jobs(COURSE, "instructor"))
+    if started:
         saved.finished()
-    assert calls == [["ijp-EN-A", "mgt-EN-B"]]
+    assert calls == [("ijp-EN-A", "patch"), ("mgt-EN-B", "patch")]
+    assert started is updated
     assert saved.ran == (["course-instructor"] if updated else [])
+    if updated:
+        assert not warnings
+    else:
+        assert len(warnings) == 1 and "1 slide(s) updated" in warnings[0] and "mgt" in warnings[0]
 
 
 def test_cancel_compiles_nothing(saved):
