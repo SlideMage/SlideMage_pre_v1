@@ -27,7 +27,7 @@ PLACEHOLDER = "PLACEHOLDER-run-packaging-make_signing_key.py-and-paste-the-publi
 # Public keys (64 hex characters each) whose signatures are accepted. Newest last. The placeholder is not a key:
 # while nothing else is listed, no release verifies and no update installs (the message points to the release page).
 TRUSTED_PUBLIC_KEYS: tuple[str, ...] = (
-    PLACEHOLDER,
+    "3346c1d7aad53ae10b6a8835bb81489b2f133dbd58e8d2bb2eb8379c0bba1d90",   # 2026-11-24, packaging/make_signing_key.py
 )
 
 
