@@ -809,7 +809,8 @@ class CentreColumn(QFrame):
             edits = slide_versioning.batch_edits(cap, paths, level)
         else:
             new, base = cap.update(current, action)
-            answer = (ask_deck_versions(self.app, slug, cap.usages, cap.translations, new, base)
+            previous = base if cap.base_file(current) in cap.frozen else None
+            answer = (ask_deck_versions(self.app, slug, cap.usages, cap.translations, new, previous)
                       if new != base else DeckVersions({}, None))
             if answer is None:
                 return None
@@ -850,13 +851,13 @@ class CentreColumn(QFrame):
         default = cap.created.id_slug.split("-", 2)[2]
         registry = self.state.project.slide_ids_csv
         proposal = slide_branch.branch(cap, current, registry, default, ())
-        usages = [(u.deck.name, len(calls)) for u in cap.usages if (calls := slide_branch.following_calls(u))]
-        edited = self.state.deck.name if self.state.deck else None
-        usages.sort(key=lambda item: item[0] != edited)
-        sheet = NewSlideVersionSheet(self.app, slug, base, default, usages, edited)
+        deck = self._shown_deck()
+        sources = slide_branch.switch_sources(cap, slug)
+        sheet = NewSlideVersionSheet(self.app, slug, base, default, sources, deck.path if deck else None,
+                                     self.state.project.root)
         if not sheet.exec():
             return None
-        return slide_branch.branch(proposal, current, registry, sheet.slug, sheet.decks)
+        return slide_branch.branch(proposal, current, registry, sheet.slug, sheet.sources)
 
     def _revision_done(self, action, proposal, paths, open_after):
         current = paths[0]
@@ -864,8 +865,8 @@ class CentreColumn(QFrame):
         number = slide_versioning.version_text(proposal.edits[current][1])
         switched = {u.deck.path: proposal.edits[u.deck.path] for u in proposal.usages if u.deck.path in proposal.edits}
         if action == NEW_SLIDE:
-            users = {d.path for u in proposal.usages if u.deck.path in switched for d in (u.decks if u.block else [u.deck])}
-            count = len(users)
+            sources = slide_branch.switch_sources(proposal, slug)
+            count = len({deck for path in switched for deck in sources[path][1]})
             summary = f"Created library slide {proposal.created.id_slug}. {count} deck{'s' if count != 1 else ''} switched."
             if switched:
                 summary += " Undo keeps the library slide."

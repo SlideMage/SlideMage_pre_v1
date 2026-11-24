@@ -10,7 +10,8 @@ so it moves on to the new version by itself; a deck that calls
 in several decks (or pinned somewhere, or has a translation), the save
 dialog (ui/dialogs/slide_usage_dialog.py) asks for each deck:
 
-- "current" (the default): the deck uses the new version. A pinned call
+- Leave calls as written (the default) keeps both kinds of call unchanged.
+- "current": the deck uses the new version. A pinned call
   (\slideversion, \omitslideversion) becomes \slide / \omitslide; a call
   that follows -current already does.
 - "keep": the deck stays on what it uses now. A call that follows -current is
@@ -32,7 +33,7 @@ from typing import Optional
 
 from . import deck_editor, deck_language, languages, slide_language, slide_versioning
 from .deck_scan import Deck, deck_from_text, read_deck, scan_decks
-from .fileio import Edits, write_texts
+from .fileio import Edits
 from .project import ProjectContext
 
 PINNED = deck_editor.PINNED_TO_PLAIN
@@ -146,6 +147,31 @@ def physical_files(ctx, scanned, blocks):
             for path, deck in files.items()]
 
 
+def revision_usages(scanned, id_slug: str) -> list[DeckUsage]:
+    """Map only this slide's captured occurrences to physical rewrite targets."""
+    sources = {deck.path: deck for deck, _ in scanned}
+    offsets = defaultdict(set)
+    matches = defaultdict(list)
+    users = defaultdict(dict)
+    for deck, calls in scanned:
+        for call in calls:
+            offsets[call.source].add(call.source_start)
+            if call.id_slug == id_slug:
+                matches[call.source].append(call)
+                users[call.source][deck.path] = deck
+
+    usages = []
+    for path, calls in matches.items():
+        source = sources.get(path) or deck_from_text(path, calls[0].source_text)
+        physical = sorted(deck_language.source_calls(source, calls), key=lambda c: c.call_start)
+        positions = {offset: i for i, offset in enumerate(sorted(offsets[path]), 1)}
+        decks = list(users[path].values())
+        shared = path not in sources or len(decks) > 1
+        usages.append(DeckUsage(source, physical, [positions[c.call_start] for c in physical], len(positions),
+                                path.stem if shared else None, decks))
+    return usages
+
+
 def usages_in(files, id_slug: str) -> list[DeckUsage]:
     usages = []
     for deck, calls, block, users in files:
@@ -195,27 +221,12 @@ def set_pin(deck_path: Path, expected_text: str, calls: list[deck_editor.SlideCa
     \\omitslideversion and back; a call that is pinned already moves to another
     version. A call of a kind with no pinned form is left alone. As one edit,
     through the deck editor's stale-checked rewrite; returns the new deck text."""
-    if any((call.source or deck_path) != deck_path for call in calls):
-        raise ValueError("Pin the call in its source file; a per-deck choice needs Unlink first.")
     deck = deck_from_text(deck_path, expected_text)
-    calls = deck_language.source_calls(deck, calls)
-    text = pinned_text(expected_text, calls, version)
-    write_texts({deck_path: (expected_text, text)})
-    return text
+    physical = deck_language.source_calls(deck, calls)
+    return deck_editor.apply(deck_path, expected_text, lambda raw: deck_editor.pinned_text(raw, physical, version))
 
 
-def pinned_text(text, calls, version):
-    for call in sorted(calls, key=lambda c: c.call_start, reverse=True):
-        if version is None:
-            macro = PINNED.get(call.macro)
-        else:
-            macro = PINNABLE.get(call.macro) or (call.macro if call.macro in PINNED else None)
-        if macro is not None:
-            text = deck_editor.replace_call_variant(text, call, macro, new_version=version)
-    return text
-
-
-def choice_edits(usages, choices: dict[Path, str], frozen_version: str) -> Edits:
+def choice_edits(usages, choices: dict[Path, str], frozen_version: str | None) -> Edits:
     edits = {}
     for usage in usages:
         choice = choices.get(usage.deck.path)
@@ -225,8 +236,8 @@ def choice_edits(usages, choices: dict[Path, str], frozen_version: str) -> Edits
             version, wanted = frozen_version, PINNABLE
         else:
             continue
-        calls = [c for c in usage.calls if c.editable and c.macro in wanted]
+        calls = [c for c in usage.calls if c.macro in wanted]
         if calls:
             raw = usage.deck.text
-            edits[usage.deck.path] = (raw, pinned_text(raw, calls, version))
+            edits[usage.deck.path] = (raw, deck_editor.pinned_text(raw, calls, version))
     return edits

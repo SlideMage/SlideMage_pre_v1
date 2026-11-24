@@ -246,9 +246,9 @@ def test_update_version_can_save_the_changes_as_a_new_slide(ctx, qapp, branchabl
     offered = []
 
     class Sheet:
-        def __init__(self, parent, id_slug, version, slug, decks, edited):
-            offered.append((id_slug, version, slug, decks, edited))
-            self.slug, self.decks = "Demo-revised", ["talk"] if switch else []
+        def __init__(self, parent, id_slug, version, slug, sources, edited, root):
+            offered.append((id_slug, version, slug, list(sources), edited))
+            self.slug, self.sources = "Demo-revised", [ctx.decks_dir / "talk.tex"] if switch else []
 
         def exec(self):
             return True
@@ -256,7 +256,7 @@ def test_update_version_can_save_the_changes_as_a_new_slide(ctx, qapp, branchabl
     monkeypatch.setattr(centre_module, "prompt_version_level", lambda *a: centre_module.NEW_SLIDE)
     monkeypatch.setattr(centre_module, "NewSlideVersionSheet", Sheet)
     centre.revise("update", [current])
-    assert offered == [("abc-EN-Demo", (1, 2, 0), "Demo", [("talk", 1)], None)]
+    assert offered == [("abc-EN-Demo", (1, 2, 0), "Demo", [ctx.decks_dir / "talk.tex"], None)]
     new = next(p for p in branchable.glob("*-EN-Demo-revised-current.tex"))
     assert "% changed" in new.read_text(encoding="utf-8")
     assert "% changed" not in (branchable / "abc-EN-Demo-current.tex").read_text(encoding="utf-8")
@@ -298,17 +298,33 @@ def test_preview_save_as_new_waits_for_dirty_edits(ctx, qapp, branchable, monkey
     assert current.read_bytes() == on_disk and "% unsaved edit" in editor.text()
 
 
-def test_the_new_slide_sheet_ticks_the_edited_deck_and_checks_the_name(qapp):
+def test_the_new_slide_sheet_ticks_the_edited_deck_and_checks_the_name(ctx, qapp, branchable):
+    from slidemage import slide_branch, slide_versioning
     from slidemage.ui.dialogs.new_slide_version import NewSlideVersionSheet
 
-    sheet = NewSlideVersionSheet(None, "abc-EN-Demo", (1, 2, 0), "Demo", [("talk", 1), ("course", 2)], "talk")
+    talk = ctx.decks_dir / "talk.tex"
+    block = ctx.blocks_dir / "talk.tex"
+    ctx.blocks_dir.mkdir()
+    block.write_text(r"\slide{abc-EN-Demo}")
+    talk.write_text(talk.read_text().replace(r"\end{document}", r"\slideblock{talk}" + "\n" + r"\end{document}"))
+    (ctx.decks_dir / "archive").mkdir()
+    archived = ctx.decks_dir / "archive/talk.tex"
+    archived.write_text(talk.read_text().replace(r"\slide{abc-EN-Demo}", ""))
+    current = branchable / "abc-EN-Demo-current.tex"
+    cap = slide_versioning.capture(ctx, "new_slide", [current])
+    sources = slide_branch.switch_sources(cap, "abc-EN-Demo")
+    sheet = NewSlideVersionSheet(None, "abc-EN-Demo", (1, 2, 0), "Demo", sources, talk, ctx.root)
+    assert list(sheet._boxes) == [talk, block]
+    assert sheet._boxes[block].text() == "blocks/talk.tex"
+    assert "Used by decks/archive/talk.tex, decks/talk.tex" in [label.text() for label in sheet.findChildren(QLabel)]
     assert [box.isChecked() for box in sheet._boxes.values()] == [True, False]
     sheet.name_edit.setText("two words")
     sheet._on_ok()
     assert sheet.problem.isVisibleTo(sheet) and not sheet.slug
     sheet.name_edit.setText("Demo-2")
+    sheet._boxes[talk].setChecked(False)
     sheet._on_ok()
-    assert sheet.slug == "Demo-2" and sheet.decks == ["talk"]
+    assert sheet.slug == "Demo-2" and sheet.sources == [] and sheet.result() == sheet.DialogCode.Accepted
 
 
 def test_update_version_can_overwrite_the_version_the_changes_were_made_to(ctx, qapp, versioned_slide, monkeypatch):
@@ -445,7 +461,8 @@ def test_cancel_preserves_every_file_and_open_buffer(ctx, qapp, branchable, monk
     assert centre.source.current is file and (file.editor.text(), file.dirty) == editor_before
 
 
-def test_stale_approval_of_an_include_is_refused(ctx, qapp, branchable, monkeypatch):
+@pytest.mark.parametrize("change", ["preferred include", "repeat block"])
+def test_stale_approval_of_an_include_is_refused(ctx, qapp, branchable, monkeypatch, change):
     from slidemage.ui.workspace import centre as module
     from slidemage import slide_versioning
 
@@ -455,21 +472,27 @@ def test_stale_approval_of_an_include_is_refused(ctx, qapp, branchable, monkeypa
     fragment = ctx.root / "fragment.tex"
     empty = ctx.root / "empty.tex"
     empty.write_bytes(b"% no calls\r\n")
-    fragment.write_text(r"\slide{abc-EN-Demo}" + "\n" + r"\input{empty}")
+    ctx.blocks_dir.mkdir()
+    block = ctx.blocks_dir / "topic.tex"
+    block.write_text(r"\slide{abc-EN-Demo}")
+    fragment.write_text(r"\slideblock{topic}" + "\n" + r"\input{empty}")
     cap = slide_versioning.capture(ctx, "patch", [current])
-    assert [(d, c.source, c.source_start) for d, c in cap.occurrences] == [(deck, fragment, 0)] * 2
+    assert [(d, c.source, c.source_start) for d, c in cap.occurrences] == [(deck, block, 0)] * 2
     preferred = ctx.decks_dir / fragment.name
     assert cap.inputs[preferred] is None and cap.inputs[empty] == "% no calls\r\n"
     centre = CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
     def confirm(*args):
-        preferred.write_bytes(fragment.read_bytes())
-        return module.DeckVersions({fragment: "keep"}, None)
+        if change == "preferred include":
+            preferred.write_bytes(fragment.read_bytes())
+        else:
+            fragment.write_text(fragment.read_text() + "\n" + r"\slideblock{topic}")
+        return module.DeckVersions({block: "keep"}, None)
     asked = []
     monkeypatch.setattr(module, "ask_deck_versions", confirm)
     monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.StandardButton.Cancel)
     assert not centre.revise("patch", [current])
     assert "Reopen" in asked[0] and not (branchable / "abc-EN-Demo-v1-2-1.tex").exists()
-    assert r"\slide{abc-EN-Demo}" in fragment.read_text()
+    assert r"\slide{abc-EN-Demo}" in block.read_text()
     warned = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[2]))
     empty.write_bytes(b"% invalid \xff")
@@ -484,6 +507,9 @@ def test_partial_branch_reports_the_library_slide_and_switched_file(ctx, qapp, b
     centre = CentreColumn(BranchApp(ctx), WorkspaceState(ctx))
     current = branchable / "abc-EN-Demo-current.tex"
     deck = ctx.decks_dir / "talk.tex"
+    later = ctx.decks_dir / "tutorial.tex"
+    before = deck.read_bytes()
+    later.write_bytes(before)
     replace = fileio.os.replace
     def fail(source, target):
         if target == ctx.slide_ids_csv:
@@ -492,12 +518,60 @@ def test_partial_branch_reports_the_library_slide_and_switched_file(ctx, qapp, b
         return replace(source, target)
     warned = []
     monkeypatch.setattr(fileio.os, "replace", fail)
-    monkeypatch.setattr(module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: True, slug="Copy", decks=["talk"]))
+    monkeypatch.setattr(module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: True, slug="Copy", sources=[deck, later]))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[2]))
     assert not centre.revise("new_slide", [current])
     new, = branchable.glob("*-EN-Copy-current.tex")
     assert all(str(p) in warned[0] for p in (new, current, deck))
+    assert str(later) not in warned[0] and later.read_bytes() == before
     assert deck.read_text().endswith("% outside edit") and new.name.removesuffix("-current.tex") in deck.read_text()
     assert "% changed" in new.read_text() and "% changed" not in current.read_text()
     assert not centre.revise("new_slide", [current])
     assert "has not changed since" in warned[-1] and list(branchable.glob("*-EN-Copy-current.tex")) == [new]
+
+
+@pytest.mark.parametrize("block_only, outside_edit", [(False, False), (True, False), (False, True)])
+def test_undo_switched_calls_from_the_result(ctx, qapp, branchable, monkeypatch, block_only, outside_edit):
+    from PySide6.QtWidgets import QPushButton
+    from slidemage.ui.kit.widgets import Toast
+    from slidemage.ui.workspace import centre as module
+    from slidemage.ui.workspace.slide_list import SlideList
+
+    deck = ctx.decks_dir / "talk.tex"
+    block = ctx.blocks_dir / "talk.tex"
+    ctx.blocks_dir.mkdir()
+    block.write_bytes(b"\\slide {abc-EN-Demo}\r\n")
+    (ctx.root / "nested.tex").write_text(r"\slideblock{talk}" + "\n" + r"\slideblock{talk}")
+    extra = "\n".join([r"\slideversion{abc-EN-Demo}{1-2-0}", r"\input{nested}", r"\end{document}"])
+    deck.write_text(deck.read_text().replace(r"\end{document}", extra))
+    before = {p: p.read_bytes() for p in (deck, block)}
+    selected = [block] if block_only else [deck, block]
+    monkeypatch.setattr(module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: True, slug="Copy",
+                                                                                   sources=selected))
+    errors = []
+    monkeypatch.setattr(QMessageBox, "critical", lambda *a: errors.append(a[2]))
+    app = BranchApp(ctx)
+    state = WorkspaceState(ctx)
+    app.centre = CentreColumn(app, state)
+    app.toast = Toast(app.centre)
+    app.slide_list = SlideList(app, state, app.theme, app.toast)
+    app.after_deck_edit = lambda path, message: app.slide_list.deck_edited(path, message, None)
+    current = branchable / "abc-EN-Demo-current.tex"
+    assert app.centre.revise("new_slide", [current])
+    new, = branchable.glob("*-EN-Copy-current.tex")
+    new_slug = new.name.removesuffix("-current.tex").encode()
+    assert block.read_bytes() == before[block].replace(b"abc-EN-Demo", new_slug)
+    assert deck.read_bytes() == (before[deck] if block_only else before[deck].replace(b"abc-EN-Demo", new_slug, 1))
+    assert "1 deck switched" in app.logged[-1]
+    if outside_edit:
+        deck.write_bytes(deck.read_bytes() + b"% outside edit")
+    switched = {p: p.read_bytes() for p in before}
+    undo, = app.toast.findChildren(QPushButton)
+    assert undo.text() == "Undo switched calls"
+    undo.click()
+    assert {p: p.read_bytes() for p in before} == (switched if outside_edit else before)
+    assert bool(errors) == outside_edit
+    assert "% changed" in new.read_text() and "% changed" not in current.read_text()
+    assert new_slug.split(b"-")[0] in ctx.slide_ids_csv.read_bytes()
+    app.slide_list.deleteLater()
+    app.centre.deleteLater()

@@ -21,11 +21,11 @@ def project(ctx, tmp_path):
     decks.mkdir()
     (tmp_path / "slide_ids.csv").write_text('"id"\r\n"abc"\r\n', encoding="utf-8", newline="")
     (slides / f"{OLD}-current.tex").write_text(HEADER.rstrip() + "\n%% DE translation: def-DE-Demo\n%%\n\n\\setSlideVersion{1-0-0+}\nedited text\n", encoding="utf-8")
-    (slides / f"{OLD}-v1-0-0.tex").write_text("%% Included in decks: talk\n%%\n\n\\setSlideVersion{1-0-0}\nold text\n",
+    (slides / f"{OLD}-v1-0-0.tex").write_text("%% Included in decks: talk\n%%\n%% DE translation: old-DE-Demo\n%%\n\n\\setSlideVersion{1-0-0}\nold text\n",
                                               encoding="utf-8")
     deck = "\\documentclass{{beamer}}\n\\begin{{document}}\n{}\\end{{document}}\n"
     (decks / "talk.tex").write_text(deck.format(
-        f"\\slide{{{OLD}}}\n\\slidestep{{{OLD}}}[instructor]{{2}}\n\\slideversion{{{OLD}}}{{1-0-0}}\n"),
+        f"\\slide{{{OLD}}}\n\\slidestep  {{{OLD}}} [instructor, during-course] {{ 2 }}\n\\slideversion{{{OLD}}}{{1-0-0}}\n"),
         encoding="utf-8", newline="")
     (decks / "course.tex").write_text(deck.format(f"\\conditionalslide[after-course]{{{OLD}}}\n"),
                                       encoding="utf-8", newline="")
@@ -39,7 +39,7 @@ def deck_text(ctx, name):
 def branch(ctx, slug, decks):
     current = ctx.slides_dir / f"{OLD}-current.tex"
     cap = slide_versioning.capture(ctx, "new_slide", [current])
-    proposal = slide_branch.branch(cap, current, ctx.slide_ids_csv, slug, decks)
+    proposal = slide_branch.branch(cap, current, ctx.slide_ids_csv, slug, [ctx.decks_dir / f"{name}.tex" for name in decks])
     write_texts(proposal.edits)
     return proposal
 
@@ -54,6 +54,7 @@ def test_the_edits_become_a_new_slide_and_the_old_one_is_its_version_again(proje
     assert "old text" in old_text and "edited text" not in old_text
     assert slide_versioning.parse_marker(old_text) == ((1, 0, 0), False)                     # no "+" any more
     assert old_text.startswith(HEADER.rstrip()) and "%% DE translation: def-DE-Demo" in old_text
+    assert "old-DE-Demo" not in old_text
     assert result.created.id_slug.split("-")[0] in read_text_exact(project.slide_ids_csv)
 
 
@@ -62,7 +63,7 @@ def test_only_the_decks_asked_for_load_the_new_slide_and_pinned_calls_stay(proje
     result = branch(project, "Demo-revised", ["talk"])
     new = result.created.id_slug
     talk = deck_text(project, "talk")
-    assert f"\\slide{{{new}}}" in talk and f"\\slidestep{{{new}}}[instructor]{{2}}" in talk
+    assert f"\\slide{{{new}}}" in talk and f"\\slidestep  {{{new}}} [instructor, during-course] {{ 2 }}" in talk
     assert f"\\slideversion{{{OLD}}}{{1-0-0}}" in talk                       # a pinned version stays the old slide's
     assert f"\\conditionalslide[after-course]{{{OLD}}}" in deck_text(project, "course")
     assert result.edits[project.decks_dir / "talk.tex"] == (talk_before, talk)

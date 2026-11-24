@@ -196,6 +196,24 @@ def test_commented_and_verbatim_calls_are_preserved_and_do_not_hide_a_real_partn
     assert len(deck_language.deck_slots(ctx, d, "DE")) == 1
     assert deck_language.resolved_text(ctx, d, "DE") == d.text
 
+    from slidemage import slide_branch, slide_versioning
+
+    # The live call and both masked examples now name the same slide.
+    gap = " % example: " + r"\slide{aaa-EN-One}" + "\r\n"
+    live = r"\slide" + gap + "{aaa-EN-One}"
+    raw = d.text.replace(r"\end{verbatim}", "\\slide{\n" + r"\end{verbatim}")
+    raw = raw.replace(r"\slide{ddd-DE-Eins}", live + r"  \verb|\slide{aaa-EN-One}|")
+    d.path.write_bytes(raw.encode())
+    current = ctx.slides_dir / "aaa-EN-One-current.tex"
+    base = ctx.slides_dir / "aaa-EN-One-v7-3-1.tex"
+    base.write_bytes(current.read_bytes())
+    current.write_bytes(current.read_bytes() + b"% changed\n")
+    cap = slide_versioning.capture(ctx, "new_slide", [current])
+    patch = slide_versioning.patch_edits(cap, current, "patch", {d.path: "keep"})
+    assert patch[d.path] == (raw, raw.replace(live, r"\slideversion" + gap + "{aaa-EN-One}{7-3-1}"))
+    branch = slide_branch.branch(cap, current, ctx.slide_ids_csv, "Copy", [d.path])
+    assert branch.edits[d.path] == (raw, raw.replace(live, r"\slide" + gap + f"{{{branch.created.id_slug}}}"))
+
 
 @pytest.mark.parametrize("command", ["input", "include"])
 @pytest.mark.parametrize("suffix", ["", ".tex"])

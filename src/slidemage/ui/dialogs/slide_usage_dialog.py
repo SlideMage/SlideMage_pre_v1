@@ -71,16 +71,13 @@ class SlideUsageDialog(QDialog):
             state.setWordWrap(True)
             grid.addWidget(state, row, 1)
             combo = QComboBox()
+            combo.addItem("Leave calls as written", None)
             if usage.only_unpinnable:
-                combo.addItem("Current (nothing to choose)", None)
                 combo.setEnabled(False)
             else:
                 combo.addItem(f"Move to current (v{new_version})", CURRENT)
                 if usage.following and old:
                     combo.addItem(f"Keep {old}", KEEP)
-                if usage.pinned_versions:
-                    combo.addItem("Stay on " + ", ".join(
-                        slide_versioning.version_label(v) for v in usage.pinned_versions), KEEP)
             self._combos[usage.deck.path] = combo
             grid.addWidget(combo, row, 2)
         layout.addLayout(grid)
@@ -132,7 +129,7 @@ class DeckVersions:
 
 def ask_deck_versions(
     parent: QWidget, id_slug: str, usages, translations,
-    new_version: slide_versioning.Version, old_version: slide_versioning.Version,
+    new_version: slide_versioning.Version, old_version: slide_versioning.Version | None,
 ) -> Optional[DeckVersions]:
     """Before `id_slug` (whose current `text`) moves from `old_version` to `new_version`:
     ask what each deck does when the slide is used in several decks, pinned somewhere
@@ -140,7 +137,8 @@ def ask_deck_versions(
     if not slide_usage.needs_dialog(usages, translations):
         return DeckVersions({}, None)
     dialog = SlideUsageDialog(
-        parent, id_slug, slide_versioning.format_dot(new_version), slide_versioning.format_dot(old_version),
+        parent, id_slug, slide_versioning.format_dot(new_version),
+        slide_versioning.format_dot(old_version) if old_version is not None else None,
         usages, translations)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None

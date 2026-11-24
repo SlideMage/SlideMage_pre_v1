@@ -194,10 +194,10 @@ def _editability(text: str, line_start: int, call_start: int, call_end: int, lin
     return True, None
 
 
-def parse_slide_calls(deck: Deck) -> list[SlideCall]:
+def parse_slide_calls(deck: Deck, *, match_text: str | None = None) -> list[SlideCall]:
     """Every \\slide{}-family call in this deck's file, in file order."""
     calls: list[SlideCall] = []
-    for m in SLIDE_CALL_RE.finditer(deck.text):
+    for m in SLIDE_CALL_RE.finditer(deck.text if match_text is None else match_text):
         if m.group("sv_idslug") is not None:
             macro, idslug, version, conditions = "slideversion", m.group("sv_idslug"), m.group("sv_version"), None
         elif m.group("osv_idslug") is not None:
@@ -268,8 +268,10 @@ def calls_in_text(text: str) -> list[SlideCall]:
 
 
 def _id_argument(text: str, call: SlideCall) -> tuple[int, int]:
-    """The span of the id-slug inside `call`'s braces. It is the call's first brace group for every macro
-    (\\conditionalslide's [conditions] come before it and hold no brace)."""
+    """Span inside the ID braces, after any leading conditions."""
+    if call.macro == "conditionalslide":
+        end = call.call_end - 1
+        return end - len(call.id_slug), end
     open_brace = text.index("{", call.call_start, call.call_end) + 1
     return open_brace, text.index("}", open_brace, call.call_end)
 
@@ -565,17 +567,38 @@ def replace_call_variant(text: str, call: SlideCall, new_macro: str, new_version
     return text[:call.call_start] + token + text[call.call_end:]
 
 
-def retarget_slide_calls(text: str, calls: list[SlideCall], new_id_slug: str) -> str:
-    """Make `calls` load the slide `new_id_slug` instead, each keeping its kind, conditions and steps (a pinned
-    call keeps its version too, which the new slide must have), as one edit."""
-    blocked = [c for c in calls if not c.editable]
-    if blocked:
-        raise ValueError(f"can't change {blocked[0].id_slug} -- {blocked[0].readonly_reason}")
-
-    for call in sorted(calls, key=lambda c: c.call_start, reverse=True):
-        token = format_call(call.macro, new_id_slug, call.version, call.conditions, call.steps)
-        text = text[: call.call_start] + token + text[call.call_end :]
+def _replace_spans(text: str, spans) -> str:
+    for start, end, replacement in sorted(spans, reverse=True):
+        text = text[:start] + replacement + text[end:]
     return text
+
+
+def retarget_slide_calls(text: str, calls: list[SlideCall], new_id_slug: str) -> str:
+    """Switch just the ID argument of each physical call."""
+    from .deck_language import masked
+
+    executable = masked(text)
+    return _replace_spans(text, [(*_id_argument(executable, call), new_id_slug) for call in calls])
+
+
+def pinned_text(text: str, calls: list[SlideCall], version: str | None) -> str:
+    """Pin, repin or unpin the selected physical calls that have a corresponding macro."""
+    spans = []
+    for call in calls:
+        if version is None:
+            macro = PINNED_TO_PLAIN.get(call.macro)
+        elif call.macro in PINNED_TO_PLAIN:
+            macro = call.macro
+        else:
+            macro = PLAIN_TO_PINNED.get(call.macro)
+        if macro and version != call.version:
+            token = format_call(macro, call.id_slug, version)
+            prefix, _, suffix = token.partition("{" + call.id_slug + "}")
+            # Preserve the original ID and inter-argument text, which can include comments.
+            start = call.call_start + 1 + len(call.macro)
+            end = call.call_end if call.version is None else call.call_end - len(call.version) - 2
+            spans.append((call.call_start, call.call_end, prefix + text[start:end] + suffix))
+    return _replace_spans(text, spans)
 
 
 def set_calls_visibility(

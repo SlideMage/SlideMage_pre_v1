@@ -476,7 +476,7 @@ def _job_slides(ctx, jobs, scanned, read, codes, *, compiling):
 
 def capture(ctx: ProjectContext, action: str, paths, *, jobs=(), approved: Proposal | None = None) -> Proposal:
     """Capture exact file contents, occurrences and the names reserved for this edit."""
-    from . import deck_language, deck_scan, languages, slide_language, slide_usage
+    from . import languages, slide_language, slide_usage
 
     inputs: dict[Path, str | None] = {}
 
@@ -523,9 +523,8 @@ def capture(ctx: ProjectContext, action: str, paths, *, jobs=(), approved: Propo
     usages, translations = [], []
     if choose_calls:
         slug = paths[0].name.removesuffix(slide_language.CURRENT_SUFFIX)
-        blocks = [deck_scan.deck_from_text(p, read(p)) for p in deck_language.block_files(ctx, reader=read)]
-        files = slide_usage.physical_files(ctx, scanned, blocks)
-        usages = slide_usage.usages_in(files, slug)
+        usages = slide_usage.revision_usages(scanned, slug)
+        files = [(deck, calls, None, []) for deck, calls in scanned]
         translations = slide_usage.find_translations(ctx, slug, inputs[paths[0]], files=files, codes=codes)
         for partner in translations:
             read(partner.path)
@@ -542,7 +541,8 @@ def patch_edits(cap: Proposal, current: Path, level: BumpLevel, choices) -> Edit
     new, base = cap.update(current, level)
     frozen = frozen_path(current, current.name.removesuffix("-current.tex"), new)
     edits = version_edits(current, cap.inputs[current], frozen, None, new)
-    edits.update(choice_edits(cap.usages, choices, format_hyphen(base)))
+    previous = format_hyphen(base) if cap.base_file(current) in cap.frozen else None
+    edits.update(choice_edits(cap.usages, choices, previous))
     return edits
 
 

@@ -3,6 +3,8 @@
 """Save as new slide, from one captured revision."""
 from __future__ import annotations
 
+from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import replace
 from pathlib import Path
 
@@ -31,10 +33,21 @@ def capture_identity(ctx, cap: slide_versioning.Proposal, current: Path, created
 
 
 def following_calls(usage: slide_usage.DeckUsage) -> list:
-    return [call for call in usage.calls if call.editable and call.macro not in slide_usage.PINNED]
+    return [call for call in usage.calls if call.version is None]
 
 
-def branch(cap: slide_versioning.Proposal, current: Path, registry: Path, slug: str, decks) -> slide_versioning.Proposal:
+def switch_sources(cap: slide_versioning.Proposal, id_slug: str) -> dict[Path, tuple[int, list[Path]]]:
+    """Number of switchable physical calls in each file and the decks that execute them."""
+    users = defaultdict(set)
+    for deck, call in cap.occurrences:
+        if call.id_slug == id_slug and call.version is None:
+            users[call.source].add(deck)
+    return {u.deck.path: (len(calls), sorted(users[u.deck.path])) for u in cap.usages
+            if (calls := following_calls(u))}
+
+
+def branch(cap: slide_versioning.Proposal, current: Path, registry: Path, slug: str,
+           sources: Collection[Path]) -> slide_versioning.Proposal:
     new, base = cap.update(current, "patch")
     if new == base or cap.base_file(current) not in cap.frozen:
         raise ValueError(f"{current.name} has no earlier version to keep.")
@@ -48,7 +61,7 @@ def branch(cap: slide_versioning.Proposal, current: Path, registry: Path, slug: 
     edits = {created.path: (None, slide_ids.build_new_slide_header() + body)}
     edits.update(slide_versioning.revert_edits(cap, current))
     for usage in cap.usages:
-        if usage.deck.name in decks and (calls := following_calls(usage)):
+        if usage.deck.path in sources and (calls := following_calls(usage)):
             text = usage.deck.text
             edits[usage.deck.path] = (text, deck_editor.retarget_slide_calls(text, calls, id_slug))
     before = cap.inputs[registry]
