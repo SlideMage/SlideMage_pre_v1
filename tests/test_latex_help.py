@@ -78,6 +78,7 @@ def test_every_command_of_the_quick_reference_slides_has_help(defined):
     ("SMFit", ["fitfigure"]),
     ("SMFloatingBlock", ["SMFloatingBlock", "SMFloatingExampleBlock", "SMFloatingInfoBlock"]),
     ("SMTable", ["SMTable"]),
+    ("SMTextBox", ["SMTextBox"]),
 ])
 def test_the_keys_match_the_commands_pgfkeys(family, names):
     text = (LATEX / "SlideMage_base.tex").read_text(encoding="utf-8", errors="replace")

@@ -114,6 +114,20 @@ def test_a_menu_entry_shows_the_commands_label_tone_shortcut_and_availability(qa
     assert menu_actions(filled_menu(context, "Project"))["housekeeping"].isEnabled()
 
 
+def test_every_command_has_a_hover_text_and_the_menus_show_it(qapp):
+    from slidemage.ui.workspace.command_tips import TIPS
+
+    registry = build_registry()
+    assert [c.id for c in registry if not c.tip] == []
+    assert [key for key in TIPS if key not in registry] == []        # no text for a command that is gone
+    context = command_context()
+    menu = filled_menu(context, "Deck")
+    assert menu.toolTipsVisible()
+    assert menu_actions(menu)["deck_settings"].toolTip().startswith("Settings of this deck")
+    compile_menu = build_compile_menu(None, context)
+    assert all(e[9] for e in compile_menu._entries if e[0] == "item" and not e[1].startswith("submenu:"))
+
+
 def test_deck_settings_has_the_preferences_shortcut_and_no_other_command_uses_it(qapp):
     registry = build_registry()
     assert registry["deck_settings"].shortcut == "Ctrl+,"

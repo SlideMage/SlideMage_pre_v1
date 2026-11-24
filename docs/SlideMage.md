@@ -73,7 +73,7 @@ deck switcher offers the rest). From top to bottom and left to right:
 - **Centre** (`centre.py`): **Preview** (`preview_view.py`), **Source** (`source_view.py`
   on a `SourceEditor`, today the `LatexPlainTextEdit` of `source_editor.py`, with the lint
   line, help tooltips on SlideMage's LaTeX commands and their keys (`latex_help.py`, Shift+F1 at the text cursor,
-  switched off in Settings -> General; v0.16.51), Insert, Cite, QR (the "Insert QR code" sheet of `ui/dialogs/qr_code.py`, which makes `\SMQRCode` calls; v8.62),
+  switched off in Settings -> General; v0.16.51), Insert (External elements with Hyperlink, QR -- the "Insert QR code" sheet of `ui/dialogs/qr_code.py`, which makes `\SMQRCode` calls; v8.62 -- and Code file; the Lists and Blocks submenus; Visibility; corner figure, text box, shrink lists, languages; every row with a hover text), Cite,
   Tools and the conflict bar when a file changes on disk under edits
   that are not yet written; edits are autosaved, 1.5 s after the last keystroke, unless AutoSave is off -- v8.56 (a deck's source and `SlideMage.bib` then have a **Save** button beside the "x", v8.68), `source_file.autosave_on`: the On|Off switch after the menu bar's Help since v8.58 (`autosave_switch.py`), Settings -> General, File; then Ctrl+S saves), **Split**, **Details** (`details_view.py`), and the **Images page**
   (`ui/pages/images.py`) as a sibling that replaces the columns.
@@ -263,7 +263,9 @@ marker convention and the project format guard
 
 ### Access token for a private repository
 
-`SlideMage/SlideMage` has been public since v8.67.1, so the check needs no token. A private copy (a fork,
+`SlideMage/SlideMage` has been public since v8.67.1, so the check needs no token. The token's main use is themes
+from private repositories (Settings → Extensions → Add theme from GitHub); a token GitHub refuses never blocks
+SlideMage's own update, which then asks again without it. A private copy (a fork,
 say) only shows its releases to a logged-in account, so the check needs a GitHub token there. Without one, the
 check reports that no release was found.
 
@@ -273,9 +275,9 @@ check reports that no release was found.
    expiry date, Repository access → Only select repositories →
    `SlideMage/SlideMage` (Resource owner: SlideMage), and Repository permissions → Contents →
    Read-only; leave everything else at No access. Copy the token
-   (`github_pat_…`) -- GitHub shows it only once. When it expires, the
-   update check reports that no release was found until a new one is
-   saved.
+   (`github_pat_…`) -- GitHub shows it only once. When it expires, theme
+   updates report that GitHub refused it until a new one is saved;
+   SlideMage's own update carries on without it.
 2. **Add it in SlideMage.** File → Settings… → General → Updates:
    paste the token into "GitHub token" and press Enter. It's saved for
    your user account only -- in `~/.config/slidemage/github_token`

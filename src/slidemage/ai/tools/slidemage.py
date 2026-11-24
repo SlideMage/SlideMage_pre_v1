@@ -64,14 +64,23 @@ def slide_or_file(ctx: ToolContext, arg: str | None) -> Path:
 
 def open_deck(ctx: ToolContext, name: str | None = None) -> Deck:
     """The deck called `name`, else the one that is open, freshly read from disk."""
-    wanted = (name or "").strip().removesuffix(".tex") or (
-        ctx.workspace.context().deck.name if ctx.workspace.context().deck else "")
+    wanted = (name or "").strip().removesuffix(".tex")
+    current = ctx.workspace.context().deck if not wanted else None
     decks = deck_scan.scan_decks(ctx.project)
-    for deck in decks:
-        if deck.name == wanted:
-            return deck
+    if wanted:
+        matches = [deck for deck in decks if deck.name == wanted]
+        if len(matches) > 1:
+            paths = ", ".join(relative(ctx.project.root, deck.path) for deck in matches)
+            raise ToolError(f"Deck name '{wanted}' is ambiguous. It matches {paths}. "
+                            "Open the intended deck and omit the deck name.")
+        missing = f"There is no deck '{wanted}'."
+    else:
+        matches = [deck for deck in decks if current is not None and deck.path == current.path]
+        missing = f"There is no deck at '{current.path}'." if current is not None else "No deck is open."
+    if matches:
+        return matches[0]
     available = ", ".join(d.name for d in decks if not d.archived) or "none"
-    raise ToolError((f"There is no deck '{wanted}'." if wanted else "No deck is open.") + f" Decks: {available}.")
+    raise ToolError(f"{missing} Decks: {available}.")
 
 
 def _insertion(ctx: ToolContext, deck: Deck, after: str) -> tuple[int, str, str]:

@@ -751,21 +751,26 @@ class CentreColumn(QFrame):
         """The Source view's Update Version: ask how significant the change is, unless the slide is
         made the version it already names (not frozen yet), then freeze_version()."""
         current = self.state.project.slides_dir / slide_language.current_name(id_slug)
-        if not current.is_file() or not self._written(self.source.file_for(current)):
+        if not current.is_file():
             return
-        text = slide_source.read_slide_source(current)[0]
+        open_current = self.source.file_for(current)
         try:
+            text = slide_source.read_slide_source(current)[0]
+            # Plan from the unsaved edits so Overwrite can ask before saving them.
+            if open_current is not None and open_current.dirty:
+                text, _freeze_as = slide_versioning.prepare_autosave(current, id_slug, text, open_current.editor.text())
             new, base = slide_versioning.plan_update(current, id_slug, text, "patch")
-        except ValueError as exc:
+        except (ValueError, OSError) as exc:
             QMessageBox.information(self.app, "Update version", str(exc))
             return
         level = prompt_version_level(self.app, base) if new != base else "patch"
-        if level == NEW_SLIDE:
-            self.save_as_new_slide(id_slug)
-        elif level == OVERWRITE:
+        if level == OVERWRITE:
             self.overwrite_version(id_slug)
-        elif level is not None:
-            self.freeze_version(id_slug, level)
+        elif level is not None and self._written(open_current):
+            if level == NEW_SLIDE:
+                self.save_as_new_slide(id_slug)
+            else:
+                self.freeze_version(id_slug, level)
 
     def update_version_as(self, id_slug: str, level: str) -> None:
         """Update version ▾ patch / minor / major: the same as Update version with that answer, without asking."""
@@ -783,12 +788,25 @@ class CentreColumn(QFrame):
     def overwrite_version(self, id_slug: str) -> None:
         """Update version -> Overwrite: the changes go into the version they were made to, which keeps its number
         (slide_versioning.overwrite_version); decks pinned to it get them too."""
-        current = self.state.project.slides_dir / slide_language.current_name(id_slug)
+        project = self.state.project
+        current = project.slides_dir / slide_language.current_name(id_slug)
         open_current = self.source.file_for(current)
-        if not self._written(open_current):
-            return
         try:
-            version = slide_versioning.overwrite_version(self.state.project, current, id_slug)
+            text = slide_source.read_slide_source(current)[0]
+            base = slide_versioning.parse_version(text) or slide_versioning.DEFAULT_BASELINE
+            pin = slide_versioning.format_hyphen(base)
+            label = slide_versioning.version_label(pin)
+            pinned = [deck.path.relative_to(project.root).as_posix()
+                      for deck, calls in slide_usage.deck_calls(project)
+                      if any(call.id_slug == id_slug and call.version == pin for call in calls)]
+            details = ("These decks are pinned to this version and will receive the change.\n\n" + "\n".join(pinned)
+                       if pinned else "No decks are pinned to this version.")
+            reply = QMessageBox.question(
+                self.app, "Overwrite version", f"Replace {label} of {id_slug} with the current content?\n\n{details}",
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel, QMessageBox.StandardButton.Cancel)
+            if reply != QMessageBox.StandardButton.Yes or not self._written(open_current):
+                return
+            version = slide_versioning.overwrite_version(project, current, id_slug)
         except (ValueError, OSError, slide_source.StaleFileError) as exc:
             QMessageBox.warning(self.app, "Cannot overwrite the version", str(exc))
             return
@@ -802,11 +820,14 @@ class CentreColumn(QFrame):
         """Update version → New slide…: the changes become a slide of their own (slide_branch.py), which the decks
         ticked load instead; the slide itself goes back to its version. The new slide opens in the editor."""
         project = self.state.project
+        current = project.slides_dir / slide_language.current_name(id_slug)
+        open_current = self.source.file_for(current)
+        if not self._written(open_current):
+            return
         reason = slide_branch.can_branch(project, id_slug)
         if reason:
             QMessageBox.information(self.app, "Save as a new slide", reason)
             return
-        current = project.slides_dir / slide_language.current_name(id_slug)
         version = slide_versioning.parse_marker(slide_source.read_slide_source(current)[0])
         usages = [(u.deck.name, len(slide_branch.following_calls(u))) for u in slide_usage.find_usage(project, id_slug)]
         usages = [(name, count) for name, count in usages if count]
@@ -816,7 +837,6 @@ class CentreColumn(QFrame):
                                      id_slug.split("-", 2)[2], usages, edited)
         if not sheet.exec():
             return
-        open_current = self.source.file_for(current)
         try:
             result = slide_branch.save_as_new_slide(project, id_slug, sheet.slug, sheet.decks)
         except (ValueError, OSError, slide_source.StaleFileError, deck_editor.StaleFileError) as exc:
@@ -861,8 +881,7 @@ class CentreColumn(QFrame):
 
     def update_versions(self, changed: list[str], title: str, label: str) -> bool:
         """Make a version of each slide of `changed` at one bump level asked here. Batch versioning keeps deck calls
-        as they are, including pinned versions. False when nothing was done: a slide's edits cannot be saved, or
-        the user cancelled."""
+        as they are, including pinned versions. True only when every update succeeded."""
         blocked = [slug for slug in changed
                    if self.is_blocked(self.state.project.slides_dir / slide_language.current_name(slug))]
         if blocked:
@@ -902,6 +921,7 @@ class CentreColumn(QFrame):
         if failed:
             QMessageBox.warning(self.app, "Update version",
                                 f"{done} slide(s) updated; not these:\n" + "\n".join(failed))
+            return False
         return True
 
     def freeze_version(self, id_slug: str, level: slide_versioning.BumpLevel) -> None:

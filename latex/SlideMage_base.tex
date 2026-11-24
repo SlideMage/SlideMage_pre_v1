@@ -1003,8 +1003,8 @@
 % Explorer/grep and in every \slide{}/\slideversion{}/etc. call site, not
 % just inside the file it names: slides/<id>-EN-<slug>-current.tex,
 % slides/<id>-DE-<slug>-current.tex, slides/<id>-mult-<slug>-current.tex
-% (mult = multilingual, i.e. a single file holding both languages via
-% \multilingualtext{}{} below, picked at compile time by \ifSMGerman).
+% (mult = multilingual, i.e. a single file holding its languages via
+% \multilingualtext{EN={...}, DE={...}} below, picked at compile time by the deck's language).
 % A slide that predates this feature simply has no such segment (its own
 % second hyphen segment is the first word of an ordinary slug, e.g.
 % "neb-Market-Environment-...") -- \ifSMSlideLanguageSet stays false
@@ -1472,15 +1472,14 @@
 \SMSetLanguageStrings{es}{ImageSource={Fuente(s) de la imagen}, ImagePrefix={Imagen: }}
 \SMSetLanguageStrings{it}{ImageSource={Fonte/i dell'immagine}, ImagePrefix={Immagine: }}
 
-% \multilingualtext{EN text}{DE text} -- for the handful of light,
-% image-only/title-only slides (id-slug's own language segment "mult",
-% see \setSlideLanguageFromSlug above) that hold both languages in one
-% file rather than being split into two separate slide IDs, switching on
-% whichever language the *deck* is compiling as. The two-argument form is
-% EN then DE, as it always was.
-%
-% \multilingualtext*{EN={Hello}, DE={Hallo}, FR={Bonjour}} -- the keyed form
-% (2026-10-05, direct instruction), for any number of languages: one
+% \multilingualtext{EN={Hello}, DE={Hallo}, FR={Bonjour}} -- for the handful
+% of light, image-only/title-only slides (id-slug's own language segment
+% "mult", see \setSlideLanguageFromSlug above) that hold their languages in
+% one file rather than being split into separate slide IDs, switching on
+% whichever language the *deck* is compiling as. The keyed form (2026-10-05,
+% direct instruction; the only one since 2026-11-24, direct request: the
+% two-argument \multilingualtext{EN}{DE} is gone, compat_multilingual.py
+% rewrites it, and the star the keyed form had is read and ignored) takes any number of languages: one
 % key=value pair per language, the key being the deck's \decklanguage code
 % (upper or lower case: EN = en). The value is picked whose key is the
 % deck's language; a deck in a language the list does not have gets the value of the project's main language
@@ -1495,7 +1494,6 @@
 \bool_new:N \l__SM_mlt_pick_bool
 \bool_new:N \l__SM_mlt_main_bool
 \bool_new:N \l__SM_mlt_first_bool
-\cs_new:Npn \__SM_mlt_pair:nn #1#2 { \ifSMGerman #2 \else #1 \fi }
 \cs_new_protected:Npn \__SM_mlt_item:nn #1#2
   {
     \bool_if:NF \l__SM_mlt_first_bool
@@ -1508,7 +1506,13 @@
 \cs_new_protected:Npn \__SM_mlt_item_bad:n #1
   { \msg_warning:nnn { slidemage } { multilingual-key-without-value } {#1} }
 \msg_new:nnn { slidemage } { multilingual-key-without-value }
-  { \string\multilingualtext*:~"#1"~has~no~=~value;~ignored. }
+  { \string\multilingualtext:~"#1"~has~no~=~value;~ignored. }
+\msg_new:nnn { slidemage } { multilingual-two-arguments }
+  {
+    \string\multilingualtext{#1}{...}~is~the~old~two-argument~form,~which~is~gone.~
+    Write~\string\multilingualtext{EN={...},~DE={...}};~Info~->~Project~compatibility~
+    (Update~project)~rewrites~every~old~call~of~a~project.
+  }
 \cs_new_protected:Npn \__SM_mlt_keyed:n #1
   {
     \group_begin:
@@ -1524,8 +1528,13 @@
             { \exp_last_unbraced:NV \group_end: \l__SM_mlt_first_tl }
         }
   }
+% A list without "=" is the old two-argument form's English text: an error that names the fix.
 \NewDocumentCommand{\multilingualtext}{s m}
-  { \IfBooleanTF {#1} { \__SM_mlt_keyed:n {#2} } { \__SM_mlt_pair:nn {#2} } }
+  {
+    \tl_if_in:nnTF {#2} { = }
+      { \__SM_mlt_keyed:n {#2} }
+      { \msg_error:nnn { slidemage } { multilingual-two-arguments } {#2} }
+  }
 \ExplSyntaxOff
 
 \newif\ifSMOmittedSlide
@@ -4746,6 +4755,118 @@
 	\endgroup
 }
 
+% \SMTextBox<overlay>[keys]{text} (2026-11-24, direct request: one command for
+% the bordered, often tilted call-out boxes that slides drew by hand -- a TikZ
+% \node[SMImageBorder, fill=..., text width=..., rotate=...] in an overlay
+% picture, or, in decks converted from Word, a frame picture with text laid
+% over it). A text box as a zero-space overlay, placed like \cornerfigure:
+%   \SMTextBox[corner=nw, xshift=40bp, yshift=-20bp, width=180bp, rotate=-5]{Some text.}
+%   \SMTextBox<2->[anchor=center, fill=c_primary_dark!85, textcolor=white]{Quote}
+% Keys:
+%   corner=ne|nw|se|sw|e|w   the reference point, as for \cornerfigure (default
+%                        ne): a corner of the content area, or the middle of
+%                        its Right/Left Margin
+%   xshift, yshift       offset from it (right/up +)
+%   anchor=<TikZ anchor> the point of the box that sits there (default: the
+%                        one matching corner, so the box's outer edge lands on
+%                        the margins; center for a box placed by its middle)
+%   rotate=<degrees>     counter-clockwise, about that point (default 0)
+%   width=<length>       the box's outer width, border included; the text
+%                        wraps inside. Without it the box is as wide as its
+%                        text, lines broken with \\.
+%   border=<color>|none  the border's colour (default SMImageBorderColor, the
+%                        image border's: c_primary_highlight unless a mode
+%                        changes it)
+%   borderwidth=<length> default \SMImageBorderWidth (SMImageBorder's, 2.5pt)
+%   fill=<color>|none    the background (default none: transparent)
+%   padding=<length>     between border and text (default 5pt)
+%   align=left|center|right|justify   (default left, ragged right)
+%   font=<commands>, textcolor=<color>, node={<TikZ options>}
+%   hyphenate            allow hyphenation (off by default: the box is narrow
+%                        and set ragged, so words stay whole, as in Word)
+% Like the border of SMImageBorder, the stroke lies half inside the box; the
+% anchors are on its outer edge. The overlay specification (<2->) shows the box
+% on those slides only (\only). Needs the usual second compile.
+\newif\ifSM@tb@hyph
+\newdimen\SM@tb@tw
+\pgfqkeys{/SMTextBox}{
+	corner/.store in=\SM@tb@corner,
+	anchor/.store in=\SM@tb@anchor,
+	xshift/.store in=\SM@tb@x,
+	yshift/.store in=\SM@tb@y,
+	rotate/.store in=\SM@tb@rot,
+	width/.store in=\SM@tb@w,
+	border/.store in=\SM@tb@border,
+	borderwidth/.store in=\SM@tb@bw,
+	fill/.store in=\SM@tb@fill,
+	padding/.store in=\SM@tb@pad,
+	align/.store in=\SM@tb@align,
+	font/.store in=\SM@tb@font,
+	textcolor/.store in=\SM@tb@text,
+	node/.store in=\SM@tb@node,
+	hyphenate/.code={\SM@tb@hyphtrue},
+}
+\long\def\SM@tb@draw#1#2{%
+	\begingroup
+	\SM@tb@hyphfalse
+	\pgfqkeys{/SMTextBox}{corner=ne, anchor={}, xshift=0pt, yshift=0pt, rotate=0, width={},
+		border=SMImageBorderColor, borderwidth=\SMImageBorderWidth, fill=none, padding=5pt,
+		align=left, font={}, textcolor={}, node={}, #1}%
+	% the anchor that matches the corner, unless one was given
+	\ifx\SM@tb@anchor\@empty
+		\def\SM@tb@anchor{north east}%
+		\ifdefstring{\SM@tb@corner}{nw}{\def\SM@tb@anchor{north west}}{}%
+		\ifdefstring{\SM@tb@corner}{se}{\def\SM@tb@anchor{south east}}{}%
+		\ifdefstring{\SM@tb@corner}{sw}{\def\SM@tb@anchor{south west}}{}%
+		\ifdefstring{\SM@tb@corner}{e}{\def\SM@tb@anchor{east}}{}%
+		\ifdefstring{\SM@tb@corner}{w}{\def\SM@tb@anchor{west}}{}%
+	\fi
+	\ifdefstring{\SM@tb@border}{none}{\def\SM@tb@bw{0pt}}{}%
+	\edef\SM@tb@opts{anchor=\SM@tb@anchor, rotate=\SM@tb@rot,
+		inner sep=\unexpanded\expandafter{\SM@tb@pad},
+		align=\SM@tb@align, fill={\unexpanded\expandafter{\SM@tb@fill}}}%
+	% (colours and the font in braces again: the keys took theirs off, and a
+	% colour such as {rgb,255:red,146;green,208;blue,80} holds commas)
+	\ifdefstring{\SM@tb@border}{none}{}{%
+		\edef\SM@tb@opts{\unexpanded\expandafter{\SM@tb@opts}, draw={\unexpanded\expandafter{\SM@tb@border}},
+			line width=\unexpanded\expandafter{\SM@tb@bw}, outer sep=0.5\noexpand\pgflinewidth}}%
+	\ifx\SM@tb@w\@empty\else
+		% text width = outer width - 2 x padding - the border's inner half on either side
+		\pgfmathsetlength{\SM@tb@tw}{\SM@tb@w}%
+		\pgfmathaddtolength{\SM@tb@tw}{-2*(\SM@tb@pad)-(\SM@tb@bw)}%
+		\edef\SM@tb@opts{\unexpanded\expandafter{\SM@tb@opts}, text width=\the\SM@tb@tw}%
+	\fi
+	\ifx\SM@tb@font\@empty\else
+		\edef\SM@tb@opts{\unexpanded\expandafter{\SM@tb@opts}, font={\unexpanded\expandafter{\SM@tb@font}}}%
+	\fi
+	\ifx\SM@tb@text\@empty\else
+		\edef\SM@tb@opts{\unexpanded\expandafter{\SM@tb@opts}, text={\unexpanded\expandafter{\SM@tb@text}}}%
+	\fi
+	\ifSM@tb@hyph\else
+		\edef\SM@tb@opts{\unexpanded\expandafter{\SM@tb@opts},
+			execute at begin node={\noexpand\hyphenpenalty=10000 \noexpand\exhyphenpenalty=10000 }}%
+	\fi
+	% TikZ's left/center/right fix the word space at .3333em of the font the
+	% node starts with: wider than most fonts' own space (a box from Word then
+	% needs an extra line), and as wide in a smaller line inside (a source).
+	% The box keeps TikZ's ragged margins but uses each font's own space.
+	\edef\SM@tb@opts{\unexpanded\expandafter{\SM@tb@opts},
+		execute at begin node={\spaceskip\z@ \xspaceskip\z@ }}%
+	\ifx\SM@tb@node\@empty\else
+		\edef\SM@tb@opts{\unexpanded\expandafter{\SM@tb@opts}, \unexpanded\expandafter{\SM@tb@node}}%
+	\fi
+	% \cornerfigure finds the reference point; its node options come after its
+	% own anchor and seps, so these win
+	\edef\SM@tb@call{\noexpand\cornerfigure[corner=\SM@tb@corner,
+		xshift=\unexpanded\expandafter{\SM@tb@x}, yshift=\unexpanded\expandafter{\SM@tb@y},
+		node={\unexpanded\expandafter{\SM@tb@opts}}]}%
+	\SM@tb@call{#2}%
+	\endgroup
+}
+\NewDocumentCommand{\SMTextBox}{d<> O{} +m}{%
+	\IfValueTF{#1}{\only<#1>{\SM@tb@draw{#2}{#3}}}{\SM@tb@draw{#2}{#3}}%
+}
+
 % \begin{besidefigure}[keys]{image file or content} text \end{besidefigure}
 % (2026-09-30; 2026-10-01 the figure's width is measured, not passed) -- text
 % next to a figure in the top-right corner: the figure goes into \cornerfigure
@@ -5345,17 +5466,42 @@
 % = 3.13pt, rounded to 3.1pt.
 \newlength{\SMSideImageFrameHeight}
 \newlength{\SMSideImageFrameWidth}
+\newlength{\SMSideImageFrameTop}      % from the page's top to the image's top
+\newlength{\SMSideImageFrameRight}    % from the page's right edge to the image's right edge
+\newlength{\SMSideImageFrameBottom}   % from the page's bottom to the image's bottom
+% With the page border on (\SMPageBorder, a theme's look) the picture fills the border: its top, right and bottom
+% edges lie on the inner edges of the border's lines (the insets reach the middle of a line, hence the half line
+% width), not on the title bar's bottom, the page's edge and the footer box's top. The rotated footnote strip then
+% stops above the bottom line instead of running over it: its length is what is left between the title bar's bottom
+% and the line (the 2.31pt clearance is sectionframe's).
+\newcommand{\SMSideImageFrameGeometry}{%
+	\ifdefstring{\SMPageBorder}{on}{%
+		\setlength{\SMSideImageFrameTop}{\dimexpr\SMPageBorderInsetTop+0.5\SMPageBorderWidth\relax}%
+		\setlength{\SMSideImageFrameRight}{\dimexpr\SMPageBorderInsetRight+0.5\SMPageBorderWidth\relax}%
+		\setlength{\SMSideImageFrameBottom}{\dimexpr\SMFooterBoxHeight+0.5\SMPageBorderWidth\relax}%
+		\setlength{\SMSideFootnoteHsize}{\dimexpr\paperheight-\SMTitleBarBottomAlign-\SMSideImageFrameBottom
+			-\SMSideFootnoteTitleBlockSep-2.31pt\relax}%
+		\setlength{\SMSideFootnoteBottom}{\dimexpr\SMSideImageFrameBottom+2.31pt\relax}%
+		\SMSideFootnoteFromBottomtrue
+	}{%
+		\SMSideFootnoteFromBottomfalse
+		\setlength{\SMSideImageFrameTop}{\SMTitleBarBottomAlign}%
+		\setlength{\SMSideImageFrameRight}{0pt}%
+		\setlength{\SMSideImageFrameBottom}{\SMFooterBoxHeight}%
+	}%
+	\setlength{\SMSideImageFrameHeight}{\dimexpr\paperheight-\SMSideImageFrameTop-\SMSideImageFrameBottom\relax}%
+}
 \newenvironment{sideimageframe}[3][t]{%
-	\setlength{\SMSideImageFrameHeight}{\dimexpr\paperheight-\SMTitleBarBottomAlign-\SMFooterBoxHeight\relax}%
+	\SMSideImageFrameGeometry
 	\settowidth{\SMSideImageFrameWidth}{\includegraphics[height=\SMSideImageFrameHeight, keepaspectratio]{#3}}%
 	\sidefootnotes
-	\setlength{\SMSideFootnoteRightInset}{\dimexpr\SMSideImageFrameWidth+2.1pt\relax}%
+	\setlength{\SMSideFootnoteRightInset}{\dimexpr\SMSideImageFrameWidth+\SMSideImageFrameRight+2.1pt\relax}%
 	\begin{standardframe}[#1]{#2}%
 	\vbox to 0pt{\vss
 	\begin{tikzpicture}[overlay, remember picture]
 		% outer sep=0pt: see the frametitle hook's comment -- without it the
 		% image sits 0.2pt in from the page's right edge (and 0.2pt low).
-		\node[anchor=north east, inner sep=0pt, outer sep=0pt] at ($(current page.north east)+(0,-\SMTitleBarBottomAlign)$)
+		\node[anchor=north east, inner sep=0pt, outer sep=0pt] at ($(current page.north east)+(-\SMSideImageFrameRight,-\SMSideImageFrameTop)$)
 			{\includegraphics[height=\SMSideImageFrameHeight, keepaspectratio]{#3}};
 	\end{tikzpicture}%
 	}%

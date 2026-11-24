@@ -244,7 +244,7 @@ def compile_slides(window, slide_ids: list[str]) -> None:
 
 def compile_jobs(window, jobs: list[CompileJob]) -> bool:
     """Compile `jobs` through the whole flow (prompts, job panel, Log drawer). False when the run
-    did not start: busy, nothing to typeset, or the user cancelled a question."""
+    did not start: busy, nothing to typeset, a cancelled prompt, or a failed version update."""
     if _busy(window):
         return False
     options = window.build_options
@@ -327,7 +327,7 @@ def _confirm_saved_versions(window, jobs: list[CompileJob]) -> bool:
     Compile with edits (this run: CompileJob.current_edits), Update versions first (then compile), or Cancel. The
     checkbox makes the compile choice the setting (issue comment: switch it in the dialog): with edits turns
     RENDER_CHANGES_SETTING_KEY on, last versions keeps it off and stops asking (ASK_SAVED_VERSIONS_SETTING_KEY;
-    the Log still names the slides). False when the user cancelled."""
+    the Log still names the slides). False when the user cancelled or a version update failed."""
     ctx = window.project
     found = _saved_versions(ctx, jobs)
     if not found:
@@ -348,7 +348,7 @@ def _confirm_saved_versions(window, jobs: list[CompileJob]) -> bool:
         slugs = list(dict.fromkeys(slug for slugs in found.values() for slug in slugs))
         if not window.centre.update_versions(slugs, "Update version of all changed slides", "before compiling"):
             return False
-        found = _saved_versions(ctx, jobs)   # the slides whose version could not be updated
+        found = _saved_versions(ctx, jobs)
     elif sheet.choice == saved_versions_sheet.LAST:
         if sheet.remember:
             app_settings.set(ctx, slide_versioning.ASK_SAVED_VERSIONS_SETTING_KEY, False)
