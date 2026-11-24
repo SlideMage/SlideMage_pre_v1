@@ -858,7 +858,7 @@ class WorkspaceWindow(QMainWindow):
         """Shared post-edit sequence for every deck edit through the slide list
         or a dialog -- header-sync in the background, rescan (which redraws the
         list), then log a summary line and tell the list, which keeps
-        the committed edit for Undo. Import and Add-block still supply only the old text."""
+        the committed edit for Undo."""
         with timing.span("after_deck_edit", summary=summary):
             run_in_background(self._regenerate_headers_bg, self._headers_regenerated, parent=self)
             with timing.span("after_deck_edit.resync"):
@@ -1009,7 +1009,7 @@ class WorkspaceWindow(QMainWindow):
     def open_add_slide_dialog(self, deck: Deck, insert_at: int, indent: str, **start) -> None:
         """The Add slide sheet for a place in `deck`; `start`: where, source, slide, target
         (AddSlideSheet)."""
-        AddSlideSheet(self, deck, insert_at, indent, is_dirty=self.centre.unsaved, **start).exec()
+        AddSlideSheet(self, deck, insert_at, indent, is_dirty=self.centre.is_dirty, **start).exec()
 
     def _build_snapshot_banner(self) -> Optional[QLabel]:
         """A line above the tabs when the open project is a deck snapshot:

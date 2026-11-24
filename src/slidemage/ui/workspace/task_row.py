@@ -28,6 +28,10 @@ class TaskRow(Surface):
         self.result_button.clicked.connect(self._show_result)
         self.result_button.hide()
         layout.addWidget(self.result_button)
+        self.retry_button = Button("Retry insertions", "ghost", compact=True)
+        self.retry_button.clicked.connect(tasks.retry_batch_insertions)
+        self.retry_button.hide()
+        layout.addWidget(self.retry_button)
         self.stop_button = Button("Stop", "secondary", compact=True)
         self.stop_button.clicked.connect(tasks.stop)
         self.stop_button.hide()
@@ -41,6 +45,7 @@ class TaskRow(Surface):
         self.status.setText(text)
         set_property(self.status, "tone", tone)
         self.result_button.setVisible(bool(self.tasks.unapplied or self.tasks.report))
+        self.retry_button.setVisible(self.tasks.batch_insertions_pending and not self.tasks.busy)
         self.setVisible(bool(text))
 
     def reveal(self) -> None:
@@ -51,6 +56,7 @@ class TaskRow(Surface):
     def _on_busy(self, busy: bool) -> None:
         self.stop_button.setVisible(busy and self.tasks.card is None)
         self.result_button.hide()
+        self.retry_button.hide()
 
     def _show_result(self) -> None:
         tasks = self.tasks

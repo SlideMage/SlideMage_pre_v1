@@ -20,7 +20,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Qt, Signal, Slot
 
-from .... import compiler, deck_language, languages, slide_versioning, timing
+from .... import compiler, deck_editor, deck_language, languages, slide_versioning, timing
 from ....ai.agent_types import EditApplied
 from ....ai.providers import ChatProvider
 from ....ai.tools import undo_edit
@@ -244,6 +244,15 @@ class GuiWorkspace(Workspace):
 
     def file_changed(self, path: Path, previous_text: str | None) -> None:
         self.on_gui(lambda: self._show_written(self._local(path)))
+
+    def deck_inserted(self, path: Path, before: str, after: str, summary: str) -> None:
+        def notify() -> None:
+            path_local = self._local(path)
+            self.window.centre.sync_source(path_local)
+            entry = deck_editor.DeckUndo("Undo", {path_local: (before, after)})
+            self.window.after_deck_edit(path_local, summary, entry)
+
+        self.on_gui(notify)
 
     def review_changed(self) -> None:
         self.on_gui(self.window.refresh_ai_review)

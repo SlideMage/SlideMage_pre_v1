@@ -295,7 +295,7 @@ def test_a_copy_needs_the_saved_file_and_a_good_slug(make, project):
     sheet, window = make(source="duplicate", slide="abc-EN-Demo")
     window.dirty.add(project.slides / "abc-EN-Demo-current.tex")
     sheet._sync()
-    assert "could not be saved" in sheet.status.text() and not sheet.ok.isEnabled()
+    assert "unsaved edits" in sheet.status.text() and not sheet.ok.isEnabled()
     window.dirty.clear()
     sheet.copy_slug.setText("two words")
     sheet._sync()
@@ -401,10 +401,31 @@ def test_a_deck_that_changed_on_disk_is_reported_and_keeps_the_sheet_open(make, 
     assert sheet.result() != sheet.DialogCode.Accepted
 
 
+def test_retry_rechecks_the_deck_and_only_inserts_the_registered_slide(make, project):
+    sheet, window = make()
+    sheet.slug_edit.setText("Pending")
+    original = deck_text(project)
+    project.deck_path.write_text("% newer deck\n" + original, encoding="utf-8")
+    sheet.ok.click()
+    created, = project.slides.glob("*-Pending-current.tex")
+    registry = window.project.slide_ids_csv.read_bytes()
+    assert created.name.removesuffix("-current.tex") in sheet.status.text()
+    assert sheet.ok.text() == "Retry insertion" and window.edits == []
+    window.dirty.add(project.deck_path)
+    sheet.ok.click()
+    assert "unsaved edits" in sheet.status.text() and window.edits == []
+    window.dirty.clear()
+    sheet.ok.click()
+    assert window.opened == [created] and window.project.slide_ids_csv.read_bytes() == registry
+    assert list(project.slides.glob("*-Pending-current.tex")) == [created]
+    entry = window.edits[0][2]
+    assert entry.edits == {project.deck_path: ("% newer deck\n" + original, deck_text(project))}
+
+
 def test_a_new_slide_that_cannot_be_written_is_reported_in_the_sheet(make, project, monkeypatch):
     sheet, window = make()
     sheet.slug_edit.setText("Fine")
-    monkeypatch.setattr(slide_add.slide_ids, "create_slide_file",
+    monkeypatch.setattr(slide_add.fileio, "atomic_write",
                         lambda *a, **k: (_ for _ in ()).throw(FileExistsError("slides/x.tex already exists")))
     sheet.ok.click()
     assert sheet.status.text() == "slides/x.tex already exists" and window.edits == []
@@ -512,5 +533,6 @@ def test_inserting_a_block_writes_its_heading_and_call_at_the_chosen_position(ma
     expected = original[:sheet.insert_at] + inserted + original[sheet.insert_at:]
     assert deck_text(project) == expected
     assert block.read_text(encoding="utf-8").endswith("\\slide{ccc-DE-Drei}\n")
-    assert window.edits == [(project.deck_path, "Added \\slideblock{Literature} to course", original)]
+    assert window.edits == [(project.deck_path, "Added \\slideblock{Literature} to course",
+                            deck_editor.DeckUndo("Undo", {project.deck_path: (original, expected)}))]
     assert window.opened == [] and sheet.result() == sheet.DialogCode.Accepted

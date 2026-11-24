@@ -101,35 +101,45 @@ def create_copy(
     translation). Without `language` it is a duplicate in the source's language (the project's main
     language when the source has none), independent of the source; with one, a translation into it, linked with the source."""
     source = slide_path(ctx, source_id_slug)
+    raw = fileio.read_text_exact(source) if body is None or language is not None else None
     if body is None:
-        body = slide_ids.slide_body(source)
-    # A fresh id starts its own version history, just like a template-seeded slide.
-    body = slide_versioning.strip_marker(body)
+        body = slide_ids.body_of(raw)
     if language is None:
         codes = languages.project_languages(ctx).codes
-        return _create(ctx, slug, slide_language.own_language(source_id_slug, codes) or codes[0], body)
-    created = create_translation(ctx, source_id_slug, slug, language, body)
-    slide_ids.add_translation_backreference(source, language, created.id_slug)
-    slide_rename.regenerate_translation_links(ctx)
+        return _create(ctx, slug, slide_language.own_language(source_id_slug, codes) or codes[0],
+                       slide_versioning.strip_marker(body))
+    return create_translation(ctx, source_id_slug, slug, language, body, source_raw=raw)
+
+
+def create_translation(ctx: ProjectContext, source_id_slug: str, slug: str, language: str, body: str,
+                       *, source_raw: str | None = None) -> CreatedSlide:
+    """Create a translation. A captured disk backlink joins the library commit."""
+    return _create(ctx, slug, language, slide_versioning.strip_marker(body), source_id_slug, source_raw)
+
+
+def prepare_slide(ctx: ProjectContext, slug: str, language: str, body: str,
+                  translation_of: str | None = None, source_raw: str | None = None) -> tuple[CreatedSlide, fileio.Edits]:
+    allowed = (*languages.project_languages(ctx).codes, slide_language.MULT)
+    if language not in allowed:
+        raise ValueError(f"language must be one of {allowed}, got {language!r}")
+    csv = ctx.slide_ids_csv
+    before = slide_ids.read_registry(csv)
+    new_id = slide_ids.draw_slide_id(slide_ids.occupied_ids(ctx, before))
+    id_slug = f"{new_id}-{language}-{slug}"
+    created = CreatedSlide(id_slug, slide_path(ctx, id_slug))
+    edits: fileio.Edits = {created.path: (None, slide_ids.build_new_slide_header(translation_of) + body)}
+    if translation_of is not None and source_raw is not None:
+        edits[slide_path(ctx, translation_of)] = (
+            source_raw, slide_ids.with_translation_backreference(source_raw, language, id_slug))
+    edits[csv] = (before, slide_ids.append_ids(before, [new_id]))
+    return created, edits
+
+
+def _create(ctx: ProjectContext, slug: str, language: str, body: str,
+            translation_of: str | None = None, source_raw: str | None = None) -> CreatedSlide:
+    created, edits = prepare_slide(ctx, slug, language, body, translation_of, source_raw)
+    fileio.write_texts(edits, unused_slide_ids=(ctx.slides_dir, {slide_language.bare_id(created.id_slug)}))
     return created
-
-
-def create_translation(ctx: ProjectContext, source_id_slug: str, slug: str, language: str, body: str) -> CreatedSlide:
-    """A new slide in `language` holding `body`, its header saying it is a translation of
-    `source_id_slug`. The source's own "<LANG> translation" line is the caller's to add
-    (slide_ids.with_translation_backreference), e.g. into the source's open editor buffer."""
-    return _create(ctx, slug, language, body, translation_of=source_id_slug)
-
-
-def _create(ctx: ProjectContext, slug: str, language: str, body: str, translation_of: Optional[str] = None) -> CreatedSlide:
-    new_id = slide_ids.mint_slide_id(ctx)
-    path = slide_ids.create_slide_file(ctx, new_id, slug, language, translation_of, body)
-    try:
-        slide_ids.append_slide_id(ctx, new_id)
-    except OSError:
-        path.unlink()
-        raise
-    return CreatedSlide(f"{new_id}-{language}-{slug}", path)
 
 
 def remove_created(ctx: ProjectContext, created: CreatedSlide) -> None:
@@ -141,11 +151,6 @@ def remove_created(ctx: ProjectContext, created: CreatedSlide) -> None:
     fileio.atomic_write(csv, "".join(row for row in rows if row.strip().strip('"') != slide_id),
                         expected_text=text)
     created.path.unlink()
-
-
-def source_body(ctx: ProjectContext, id_slug: str) -> str:
-    """What a copy of `id_slug` starts from: the saved text of the slide without its header."""
-    return slide_ids.slide_body(slide_path(ctx, id_slug))
 
 
 def slug_of(ctx: ProjectContext, id_slug: str) -> str:
@@ -224,8 +229,11 @@ def translation_call(deck: Deck, source_id_slug: str) -> Optional[deck_editor.Sl
 def translation_spec(source_call: deck_editor.SlideCall) -> CallSpec:
     """The deck call of the translation of the slide that `source_call` calls: as deck_language.resolve_call gives
     a partner, the same macro with the same views and reveal steps (a pinned version becomes the plain call)."""
-    return CallSpec(deck_language.PARTNER_MACROS.get(source_call.macro, source_call.macro), None,
-                    source_call.conditions, source_call.steps)
+    macro = deck_language.PARTNER_MACROS.get(source_call.macro, source_call.macro)
+    steps = source_call.steps
+    if macro == "slidestep":
+        steps = deck_editor.normalize_steps(steps or deck_editor.DEFAULT_STEPS)
+    return CallSpec(macro, None, source_call.conditions, steps)
 
 
 # -- the slides to pick from -------------------------------------------------------------------

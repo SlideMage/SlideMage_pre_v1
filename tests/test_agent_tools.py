@@ -469,6 +469,33 @@ def test_add_slide_rechecks_dirty_deck_after_confirmation(box, root):
     assert applied.path == created and applied.note == "not added to a deck"
 
 
+def test_add_uses_the_approved_body_and_keeps_both_commits_when_review_fails(box, root, monkeypatch):
+    project = box.ws.project
+    template = project.slide_template_path
+    template.write_text("\\begin{standardframe}{Title}\nApproved body\n\\end{standardframe}\n", encoding="utf-8")
+    box.ws.before_confirm = lambda: template.write_text("Changed template", encoding="utf-8")
+    checks = []
+
+    def before_insert(*args, **kwargs):
+        created, = project.slides_dir.glob("*-Captured-current.tex")
+        assert "Approved body" in created.read_text()
+        assert created.name[:3] in project.slide_ids_csv.read_text()
+        assert created.name.removesuffix("-current.tex") not in (project.decks_dir / "test.tex").read_text()
+        checks.append("library committed")
+        raise OSError("slide review unavailable")
+
+    def after_insert(_project, path, before, after, *args):
+        assert path.read_bytes().decode() == after != before
+        checks.append("deck committed")
+        raise OSError("deck review unavailable")
+
+    monkeypatch.setattr(ai_review, "mark", before_insert)
+    monkeypatch.setattr(ai_review, "inserted_slides", after_insert)
+    result = box.ok("add_slide", slug="Captured", title="Captured")
+    assert checks == ["library committed", "deck committed"]
+    assert "Created slide" in result and "slide review unavailable" in result and "deck review unavailable" in result
+
+
 def test_insert_existing_slide_requires_consent_and_rechecks_dirty_deck(box, root):
     box.ok("add_slide", slug="Existing", title="T", add_to_deck=False)
     created, = (root / "slides").glob("*-EN-Existing-current.tex")

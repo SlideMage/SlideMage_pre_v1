@@ -95,8 +95,7 @@ class StaleFileError(Exception):
 
 
 class EditRefusedError(ValueError):
-    """SlideMage refused the edit and wrote nothing: the user has unsaved changes in the Deck settings sheet of this
-    deck. The message says what to do ("Save or discard the changes on the other tabs first"); show it as it is."""
+    """SlideMage refused the edit because the deck has unsaved changes. Show the message to the user."""
 
 
 class AiChatError(Exception):
@@ -783,10 +782,10 @@ class Host(Protocol):
         """Create one new slide per (id_suffix, frame) (frame is the slide's LaTeX body; SlideMage adds its file
         header and version), named <new id>-<LANG>-<id_suffix> with `language` (a code of project_languages(), such
         as "en" or "fr") in capitals, and add their calls to the deck at position as one edit, in order. A language
-        the project does not have raises ValueError. Returns the new slide files. All or nothing: on any failure the new files are removed and
-        the deck is untouched (the deck is replaced atomically, and checked against deck.text at that moment).
-        Raises StaleFileError if the deck changed, EditRefusedError while the Deck settings sheet of the deck has
-        unsaved changes, OSError if a file cannot be written.
+        the project does not have raises ValueError. Returns the new slide files. Slide files, deck and ID registry
+        commit together. On failure, rollback preserves any concurrent outside edits and reports the files it kept.
+        Raises StaleFileError on a stale deck or registry, EditRefusedError for unsaved deck edits, and OSError
+        on a write failure, including an incomplete rollback.
         Takes a moment (disk); call it from a button, not from a background thread."""
         ...
 

@@ -408,8 +408,39 @@ def test_a_slide_that_is_not_in_the_deck_still_gets_its_translation(fake):
     wait_until(lambda: env.window.centre.path.name.startswith("abd") and "Translate to German" in buttons(env))
     fake.reply({"answer": GERMAN})
     click(env, "Translate to German")
-    assert "It is not complete: not added to the deck." in settled(env)
-    assert len(german_files(env)) == 1 and deck.read_text().count("\\slide") == 1
+    assert "Deck insertion is pending." in settled(env)
+    partner, = german_files(env)
+    assert deck.read_text().count("\\slide") == 1
+    deck.write_bytes(deck.read_bytes().replace(b"\\end{document}", b"\\slide{abd-EN-Second}\r\n\\end{document}"))
+    next(b for b in env.window.assistant.task_card.findChildren(Button) if b.text() == "Retry insertion").click()
+    assert german_files(env) == [partner]
+    id_slug = partner.name.removesuffix("-current.tex")
+    assert f"\\slide{{abd-EN-Second}}\n\\slide{{{id_slug}}}" in deck.read_text()
+    assert not env.window.assistant.tasks.card.insertion_problem
+
+
+def test_buffer_backlink_is_pending_if_the_buffer_changes_after_the_commit(fake, monkeypatch):
+    env = fake.env
+    env.window.set_autosave(False)
+    workspace = env.window.assistant.workspace
+    apply = workspace.apply_to_buffer
+    raw = env.path.read_bytes()
+    typed = LF + "% unsaved earlier edit\n"
+    slide_file(env).editor.replace_all_text(typed)
+
+    def type_after_commit(path, before, after):
+        partner, = german_files(env)
+        assert partner.name.removesuffix("-current.tex") in (env.root / "decks/test.tex").read_text()
+        slide_file(env).editor.replace_all_text(typed + "% newer edit\n")
+        return apply(path, before, after)
+
+    monkeypatch.setattr(workspace, "apply_to_buffer", type_after_commit)
+    fake.reply({"answer": GERMAN})
+    click(env, "Translate to German")
+    status = settled(env)
+    assert "Created " in status and "backlink in abc-EN-Hello-current.tex is pending" in status
+    assert slide_file(env).editor.text() == typed + "% newer edit\n"
+    assert env.path.read_bytes() == raw
 
 
 def test_the_german_address_and_the_glossary_reach_the_request(ctx, fake):
@@ -858,6 +889,28 @@ def test_two_tasks_run_at_once_and_each_result_is_applied_on_the_gui_thread_in_t
         "abc-EN-Hello", "abd-EN-Second", "abe-EN-Third"))
     assert len(lines(env)) == 3 and env.window.assistant.task_row.result_button.isVisibleTo(env.window.assistant)
     assert env.window.centre.path == env.path                                # no partner was opened
+
+
+def test_a_translation_batch_retries_only_insertions_into_a_previously_dirty_deck(fake, monkeypatch):
+    env = fake.env
+    window = env.window
+    deck = env.root / "decks/test.tex"
+    original = deck.read_bytes()
+    fake.reply(*({"when": "{" + word + "}", "answer": german(word)} for word in ("Hello", "Second")))
+    deck_scope(env)
+    with monkeypatch.context() as dirty:
+        dirty.setattr(window.centre, "is_dirty", lambda path: path == deck)
+        click(env, "Translate missing slides (2)")
+        assert "2 applied" in settled(env)
+    assert deck.read_bytes() == original
+    registered = sorted(german_files(env))
+    assert len(registered) == 2
+    row = window.assistant.task_row
+    assert row.retry_button.isVisibleTo(window.assistant)
+    row.retry_button.click()
+    assert sorted(german_files(env)) == registered and len(fake.calls()) == 2
+    assert all(path.name.removesuffix("-current.tex") in deck.read_text() for path in registered)
+    assert not row.retry_button.isVisibleTo(window.assistant)
 
 
 def test_a_slide_edited_before_its_turn_is_captured_as_it_is_then(fake):
