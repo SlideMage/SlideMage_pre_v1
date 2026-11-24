@@ -4600,3 +4600,100 @@ NEW: Previews of the open deck come first, also after an edit; a title's font si
 - When you switch to another deck, background previews now start with that deck's slides instead of finishing the previous deck's queue first.
 - Editing the open deck itself (its footer wording, say) now puts it at the front at once: the planner notices the changed deck file within seconds, drops the renders of the old text that were still queued and plans the deck again.
 - Slide titles such as `{\fontsize{13.7}{16.4}\selectfont My title}` appear as "My title" in the deck list and outline.
+
+v0.17.43 (2026-11-24, release of 8 changes): The slide list keeps the thumbnail of the slide you work on; Update version offers patch, minor and major directly; the preview no longer jumps; the Background previews window shows and ends Render now; archived decks leave the switcher and can be archived from Maintenance; the open deck is rendered first.
+
+New (direct request: let the running renders list in the background previews window be made taller): The deck list and the list of running renders of the status window (background_previews.StatusDialog) sit in a vertical
+QSplitter; the running list's fixed maximum height of 170 px is gone.
+
+New (direct request: close an archived deck, archive decks from the maintenance window, hide archived decks from the switcher): Archiving a deck now closes it (window.reload_decks(closing=...) and centre.decks_rescanned do not follow the archived
+deck's file any more, and the remembered last deck is skipped). The Maintenance tasks sheet has an "Archive decks"
+page with a tick list; the moves run on a worker like the unused-content archive, and the renderer forgets the decks'
+previews. The row titles of the sheet use the sheet-section heading style, and its Cleanup and Updating headings are gone.
+The deck switcher and Deck ▸ Switch deck list active decks only; Deck ▸ Archived decks… opens the switcher with the
+archived decks only (menus.build_deck_menu(..., archived=True)).
+
+New (direct request: the research theme's slide number should end on the border's right line and the footer sit closer to the bottom line): Two template hooks for the footer line: `\SMFooterRightEdge` (a distance from the page's right edge for the slide
+number's right edge; empty keeps the old rule, the logo's padding edge, so no existing template changes) and
+`\SMFooterTextRaise` (a length that raises the whole footer line from where the footer box centres it; 0 pt by
+default). Both are in the theme form's footer section (theme_fields, theme_form_model, theme_file.MACRO_LENGTHS), the
+stress and research test templates, and tests/test_research_hooks.py measures the first.
+
+New (direct request: Update version's dropdown should offer the patch, minor and major bumps directly): The caret menu of the Update version split button (source_view._set_revert_menu) lists "Update as patch · vX.Y.Z",
+"Update as minor · ..." and "Update as major · ..." (greyed out when there is nothing to freeze) below "Revert to
+vX.Y.Z…"; a pick emits version_level_requested, which centre.update_version_as turns into freeze_version() at that
+level without the question about the level. Also: the status line below the preview keeps its height, so the slide
+no longer jumps when a notice appears or goes.
+
+Fixed (direct request: an archived deck was still listed in the preview status window): Archiving a deck dropped its stored previews and its usage row, but the window then selected the archived deck again,
+and the deck-opened, slide-focused and view/language handlers of background_previews wrote a new usage row for it
+(touch_deck creates a missing row). Those handlers now skip archived decks.
+
+Fixed (direct request: fix A1 and A2 of docs/Code_Review_2026-11-24-v1.0.md, the pre-1.0 code review): A1: an update of a JSON store read it with fileio.read_json(), which returns {} for a file that is not valid JSON, and
+then wrote that back. A slide-summary save (alt_images.update_slide_notes) on an alt-text.json with git conflict
+markers rewrote it with only "version" and "slides": every image description was gone. fileio.read_json_strict() is
+the read for read-modify-write: {} only for a missing file, UnreadableFileError (a ValueError) for bad JSON, bytes
+that are not UTF-8 or the wrong JSON type. alt_images (load_store, the save paths, check_writable) and alt_archive
+read the store and the archive strictly and raise alt_images.UnreadableStoreError, a NewerStoreError and a
+ValueError, so every caller that already leaves a newer store alone leaves a damaged one alone too, with its message.
+convert_store leaves a damaged store as it is when a project opens. draft_prompts.set_custom_prompt and qr_code.create
+(checked before the code file is written) read their stores strictly; the prompt settings tab shows the error, and
+unused_content logs the store error's own message. tests/test_unreadable_stores.py.
+
+A2: slide_rename had three regexes of its own for deck calls, which missed forms the deck parser reads: "Delete
+slide" left \SMReview{\slide{...}} (SlideMage writes that wrapper itself), \slide {...} and \conditionalslide [...]
+{...} in the decks, and the renames (language, slug, id) did not rewrite \slide {...}, so the deck loaded a file
+that was gone. deck_editor.calls_in_text(), rewrite_call_references() and remove_call_references() work on the
+parser's call positions; a call alone on its line takes the line (with its wrapper and \r\n), a call sharing its line
+is removed with its wrapper, commented-out calls are rewritten but not removed. count_references and
+deck_names_referencing count the same calls. tests/test_slide_ids.py.
+
+Fixed (direct request: fix A3, A5, A6 and A8 of docs/Code_Review_2026-11-24-v1.0.md, the pre-1.0 code review): A3: library_data read library.json and its sync conflict copies with json.loads and indexed entries without a check,
+so one file that was not valid JSON (a merge conflict, a copy cut off by a sync) broke the Library page, Add slide and
+unused-content detection, and stopped a slide rename or delete after files had already moved. A conflict copy that
+cannot be read is now left out with a warning and kept on disk (only copies that were merged are retired); entries of
+the wrong shape are left out; a damaged library.json reads as empty for display and makes update() raise
+fileio.UnreadableFileError without writing. slide_rename.rename_slide_id and delete_slide_id call
+library_data.check_writable() before changing anything; Delete slide shows the error.
+
+A5: processes.is_git_tracked raised FileNotFoundError when the project has a .git folder but git is not on PATH, so
+every slide rename, delete and archive failed there. It now answers False (plain move or unlink) when git cannot run
+or takes longer than 30 s; git mv and git rm have the same timeout.
+
+A8: the user's .bib was written in place and converted from CRLF to LF, and adding an entry wrote it twice. It is now
+written with write_text_exact in its own line endings, once. The agent's write_file, sm_rename, slide_import, new
+theme templates, compile_passes.json and package source files are written through fileio (complete or not at all);
+sm_rename refuses a file that changed while it ran.
+
+A6: "Stop this job" (CancelToken.stop_current) killed the process tree, but run_streamed let go of a process whose
+pipe a missed helper kept open only after "Stop all" (2026-11-19): a single-job stop could hang the run. The token now
+remembers the processes stop_current killed, and run_streamed gives them the same grace time.
+
+Also removes two unused imports (slide_versioning, ui/workspace/maintenance). Tests: tests/test_review_fixes.py.
+
+Fixed (direct request: the active slide had no thumbnail in the slide list): Since the menu rework (v0.17.40) SourceView.buffer() returns the buffer's text, not a (text, selection) pair, but
+slide_list._thumbnail_source still took its first item: the first character of the text. Every slide open in the Source
+view was looked up with that one character, never matched its stored render, and showed no thumbnail. It passes the
+whole text on again.
+
+NEW: The slide list keeps the thumbnail of the slide you work on; Update version offers patch, minor and major directly; the preview no longer jumps; the Background previews window shows and ends Render now; archived decks leave the switcher and can be archived from Maintenance; the open deck is rendered first.
+- Drag the divider to show every render that is running; enlarging the window no longer gives all the room to the decks.
+- The Background previews window remembers its size, place and divider position (per computer, not per project).
+- In the Background previews window, every deck that is being rendered right now says "rendering", not only the first one.
+- The Background previews window says when "Render now" is on (it ignores the idle rules for an hour) and how long it still lasts; the button then reads "End Render now" and puts the normal rules back.
+- Archiving a deck closes it.
+- Project ▸ Maintenance tasks has an "Archive decks" row: tick any number of decks and archive them in one go.
+- The headings of the maintenance tasks stand out from their status lines.
+- The deck dropdown and Deck ▸ Switch deck no longer list archived decks; Deck ▸ Archived decks… shows only those.
+- Two new footer settings for themes: where the slide number ends (measured from the page's right edge) and how far the footer line is raised.
+- The arrow next to "Update version" now also offers to update as a patch, minor or major version directly, with the new version number shown.
+- The preview no longer jumps when a slide has a notice such as "Previous render" and the next one has none.
+- After archiving a deck, its previews are removed, it is no longer rendered, and viewing it does not bring it back into the preview bookkeeping.
+- When media/alt-text.json (or the alt-text archive, the draft prompts or the QR code list) cannot be read, for example after a merge conflict, SlideMage refuses to save into it and says so, instead of replacing it with only what was being saved.
+- Deleting a slide also removes its calls that are marked for review in a deck or written with a space before the brace; renaming a slide updates those calls too.
+- The Library page, Add slide and archiving keep working when the library file or one of its sync conflict copies is damaged; a damaged file is never overwritten.
+- Renaming, deleting and archiving slides works on a computer where the project is a git checkout but git is not installed.
+- A .bib file keeps its line endings when SlideMage sorts it or adds an entry.
+- Stopping a single compile job no longer hangs when a TeX helper process survives the stop.
+- The slide you are working on no longer loses its thumbnail in the slide list.
+- A slide that can only be rendered inside its deck (an agenda or contents slide) now says so when you hover over its empty thumbnail, and what to do: compile the deck once.
