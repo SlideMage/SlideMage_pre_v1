@@ -64,6 +64,8 @@ TIPS: dict[str, str] = {
     "slide:after": "Add a new slide after this one.",
     "slide:section_before": "Start a new section before this slide.",
     "slide:section_after": "Start a new section after this slide.",
+    "slide:rename": "Change the slide's descriptive slug; the id and language stay, and every deck call follows.",
+    "slide:delete": "Permanently delete the slide's files and its calls in all decks, after a check.",
     "slide:remove": "Take the selected slides out of this deck; their files stay in the project.",
     "slide:update_versions": "Give the selected changed slides a new version number.",
     "slide:clear": "Clear the selection of slides.",

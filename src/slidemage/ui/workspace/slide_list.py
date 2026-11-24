@@ -1065,6 +1065,9 @@ class SlideList(QWidget):
             self._move_to_section(targets, self._outline[int(arg)])
         elif name == "remove":
             self._remove(targets)
+        elif name in ("rename", "delete"):
+            details = self.app.centre.details
+            (details.rename_slide if name == "rename" else details.delete_slide)(target.call.id_slug)
         elif name == "clear":
             self.tree.clearSelection()
 
