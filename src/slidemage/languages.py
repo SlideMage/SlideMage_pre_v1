@@ -15,6 +15,7 @@ multilingual slides and is not a language. No Qt.
 """
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 
 from . import project
@@ -140,14 +141,29 @@ def _slides_use_german(ctx: ProjectContext) -> bool:
     return any(path.name.split("-", 2)[1:2] == ["DE"] for path in ctx.slides_dir.glob("*.tex"))
 
 
-def _decks_use_german(ctx: ProjectContext) -> bool:
+def _decks_use_german(ctx: ProjectContext, reader=None) -> bool:
+    read = reader or (lambda path: path.read_text(encoding="utf-8", errors="replace"))
     return any(match.group(1).strip().lower() == "de"
                for folder in (ctx.decks_dir, ctx.archive_dir) for path in folder.glob("*.tex")
-               for match in LANGUAGE_RE.finditer(path.read_text(encoding="utf-8", errors="replace")))
+               for match in LANGUAGE_RE.finditer(read(path)))
 
 
-def _descriptions_use_german(ctx: ProjectContext) -> bool:
-    images = read_json(ctx.media_dir / "alt-text.json").get("images")
+def _json_input(path, reader):
+    if reader is None:
+        return read_json(path)
+    try:
+        raw = reader(path)
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _descriptions_use_german(ctx: ProjectContext, reader=None) -> bool:
+    images = _json_input(ctx.media_dir / "alt-text.json", reader).get("images")
     german = ("short_de", "long_de", "source_de", "takeaway_default_de")      # version 2 of the store
 
     def uses_german(image: dict) -> bool:
@@ -163,13 +179,13 @@ def _descriptions_use_german(ctx: ProjectContext) -> bool:
                for image in (images.values() if isinstance(images, dict) else ()))
 
 
-def infer(ctx: ProjectContext) -> Languages:
+def infer(ctx: ProjectContext, *, reader=None) -> Languages:
     """The languages of a project that has not stated them, as SlideMage worked before the key existed: English
     is the main language, German the secondary one if any slide file is tagged DE, any deck sets `\\decklanguage[de]`,
     any image description has German text or the project has a German form of address; no secondary language
     otherwise. Reads the project's files."""
-    german = ("de_address" in project.read_project_json(ctx.root) or _slides_use_german(ctx)
-              or _decks_use_german(ctx) or _descriptions_use_german(ctx))
+    german = ("de_address" in _json_input(ctx.root / project.PROJECT_INFO_PATH, reader) or _slides_use_german(ctx)
+              or _decks_use_german(ctx, reader) or _descriptions_use_german(ctx, reader))
     return Languages("en", ("de",) if german else ())
 
 
@@ -178,11 +194,13 @@ def infer(ctx: ProjectContext) -> Languages:
 _cache: dict[str, tuple[tuple[int, int] | None, Languages]] = {}
 
 
-def project_languages(ctx: ProjectContext) -> Languages:
+def project_languages(ctx: ProjectContext, *, reader=None) -> Languages:
     """The project's languages, main first: the key in project.json, or what `infer` finds for a project that has
     none (nothing is written: `migrate` does that when the project is opened). Read again when project.json
     changes."""
     path = ctx.root / project.PROJECT_INFO_PATH
+    if reader is not None:
+        return _parse(_json_input(path, reader).get(KEY)) or infer(ctx, reader=reader)
     try:
         info = path.stat()
         stamp = (info.st_mtime_ns, info.st_size)

@@ -397,10 +397,11 @@ def saved(env, monkeypatch):
     the notice with that button. Settings stay in memory."""
     from slidemage import app_settings, slide_versioning
     settings = {}
+    env.saved_versions = slide_versioning.saved_versions
     monkeypatch.setattr(app_settings, "get", lambda _ctx, key, default=None: settings.get(key, default))
     monkeypatch.setattr(app_settings, "set", lambda _ctx, key, value: settings.__setitem__(key, value))
     monkeypatch.setattr(slide_versioning, "saved_versions",
-                        lambda _ctx, deck, _language: {"ijp-EN-A": "x", "mgt-EN-B": "y"} if deck is COURSE else {})
+                        lambda _ctx, deck, _language, **_kw: {"ijp-EN-A": "x", "mgt-EN-B": "y"} if deck is COURSE else {})
     env.edits, env.asked, env.logged = [], [], []
     script = env.script
     env.script = lambda job: env.edits.append(job.current_edits) or script(job)
@@ -453,34 +454,41 @@ def test_compile_with_edits_skips_the_last_versions_for_this_run_or_as_the_setti
 
 
 @pytest.mark.parametrize("updated", [False, True])
-def test_update_versions_first_compiles_only_if_every_update_succeeds(saved, monkeypatch, updated):
-    from slidemage import slide_versioning
+def test_update_versions_first_compiles_only_if_every_update_succeeds(ctx, saved, monkeypatch, updated):
+    from slidemage import deck_scan, slide_versioning
 
-    calls, warnings = [], []
-
-    def update(_project, path, slug, level):
-        calls.append((slug, level))
-        if slug == "mgt-EN-B" and not updated:
-            raise OSError("Could not freeze slide")
-        return path, (1, 0, 1), (1, 0, 0)
-
-    def choose_patch(box):
-        next(button for button in box.buttons() if button.text() == "Patch").click()
-
-    monkeypatch.setattr(slide_versioning, "update_version", update)
-    monkeypatch.setattr(QMessageBox, "exec", choose_patch)
+    ctx.decks_dir.mkdir()
+    ctx.slides_dir.mkdir()
+    slugs = ["ijp-EN-A", "mgt-EN-B"]
+    raw = r"\setSlideVersion{1-0-0+}" + "\nedited\n"
+    for slug in slugs:
+        (ctx.slides_dir / f"{slug}-current.tex").write_text(raw)
+        (ctx.slides_dir / f"{slug}-v1-0-0.tex").write_text("original")
+    deck_file = ctx.decks_dir / "course.tex"
+    deck_file.write_text(r"\documentclass{beamer}\begin{document}" + "".join(rf"\slide{{{s}}}" for s in slugs))
+    deck = deck_scan.read_deck(deck_file)
+    window = saved.window
+    renderer = window.centre.preview._renders.renderer(window.project)
+    monkeypatch.setattr(window.centre.preview._renders, "renderer", lambda _ctx: renderer)
+    monkeypatch.setattr(window, "project", ctx)
+    monkeypatch.setattr(window.state, "project", ctx)
+    monkeypatch.setattr(window, "after_version_updates", lambda paths: None)
+    monkeypatch.setattr(slide_versioning, "saved_versions", saved.saved_versions)
+    if not updated:
+        (ctx.slides_dir / "mgt-EN-B-v1-0-1.tex").write_text("already frozen")
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "exec", lambda box: next(b for b in box.buttons() if b.text() == "Patch").click())
     monkeypatch.setattr(QMessageBox, "warning", lambda _parent, _title, message: warnings.append(message))
     saved.choose("Update versions first")
-    started = compile_actions.compile_jobs(saved.window, compiler.build_jobs(COURSE, "instructor"))
+    started = compile_actions.compile_jobs(window, [compiler.CompileJob(deck, "instructor", None)])
     if started:
         saved.finished()
-    assert calls == [("ijp-EN-A", "patch"), ("mgt-EN-B", "patch")]
     assert started is updated
     assert saved.ran == (["course-instructor"] if updated else [])
-    if updated:
-        assert not warnings
-    else:
-        assert len(warnings) == 1 and "1 slide(s) updated" in warnings[0] and "mgt" in warnings[0]
+    assert (ctx.slides_dir / "ijp-EN-A-v1-0-1.tex").exists() is updated
+    if not updated:
+        assert warnings and "mgt-EN-B" in warnings[0]
+        assert all((ctx.slides_dir / f"{slug}-current.tex").read_text() == raw for slug in slugs)
 
 
 def test_cancel_compiles_nothing(saved):

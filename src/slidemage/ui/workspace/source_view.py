@@ -71,8 +71,9 @@ class SourcePane(Surface):
     saved = Signal(object)               # the Path that was saved
     render_requested = Signal()          # Ctrl+R: render the buffer
     restore_requested = Signal(object)   # Path of a frozen version to make current
-    version_requested = Signal(str)      # id_slug: Update Version of that slide
-    version_level_requested = Signal(str, str)      # id_slug, "patch" | "minor" | "major": Update Version at that level
+    revert_requested = Signal(object)   # current slide path
+    version_requested = Signal(object)      # current slide path: Update Version of that slide
+    version_level_requested = Signal(object, str)      # current slide path, "patch" | "minor" | "major": Update Version at that level
     version_state = Signal(object)       # a VersionState for the Preview's version buttons, None: none to show
     file_requested = Signal(object)      # Path of another file to show
     reference_added = Signal()           # an entry was added to SlideMage.bib
@@ -280,6 +281,10 @@ class SourcePane(Surface):
         self._files[path] = file
         self._stack.addWidget(file)
         return file
+
+    def buffer_for_edit(self, path: Path) -> SourceFile:
+        """Open a buffer without switching the visible file or flushing any editor."""
+        return self.file_for(path) or self._add_file(path)
 
     def show_path(self, path: Optional[Path], on_saved: Optional[Callable[[tuple[str, str]], None]] = None) -> None:
         """Show `path` (None: nothing). An `on_saved` given for a file that is open
@@ -511,17 +516,14 @@ class SourcePane(Surface):
         self._spell_button.set_faint(not spell_check.spell_check_on())
         self._spell_button.setToolTip(self._spell_tip(file))
         self._version_button.setVisible(has and file.is_current_slide and self._version_here)
-        changes, why_not = self._changes_since_version(file) if has and file.is_current_slide else (False, "")
-        self._version_button.setEnabled(changes and not read_only)
-        self._version_button.setToolTip(VERSION_TIP if changes else why_not)
-        if has and file.is_current_slide:
-            self._set_revert_menu(file, changes and not read_only)
-            marker = slide_versioning.parse_marker(file.editor.text())
-            base = marker[0] if marker is not None else slide_versioning.DEFAULT_BASELINE
-            self.version_state.emit(VersionState(file.id_slug, slide_versioning.format_dot(base),
-                                                 changes and not read_only, why_not))
-        else:
-            self.version_state.emit(None)
+        hint = (self.version_hint(file.path, file.id_slug, file.editor.text(), dirty=file.dirty)
+                if has and file.is_current_slide else None)
+        enabled = bool(hint and hint.changes and not read_only)
+        self._version_button.setEnabled(enabled)
+        self._version_button.setToolTip(hint.why_not if hint and not hint.changes else VERSION_TIP)
+        if hint:
+            self._set_revert_menu(file, enabled)
+        self.version_state.emit(hint if not read_only else None)
         # Formatting is for slides: a deck's source and SlideMage.bib are edited as plain text.
         self._format_row.setVisible(not has or file.is_slide)
         self._format_row.setEnabled(has and not read_only)
@@ -534,18 +536,17 @@ class SourcePane(Surface):
         self._jump_bar.setVisible(has and file.is_bib)
 
     @staticmethod
-    def _changes_since_version(file: SourceFile) -> tuple[bool, str]:
-        """(whether Update version has something to make a version of -- edits waiting for their autosave,
-        a "+", or content that differs from the frozen version --, and if not, why not for the tooltip)."""
-        if file.dirty:
-            return True, ""
-        try:
-            new, base = slide_versioning.plan_update(file.path, file.id_slug, file.editor.text(), "patch")
-        except ValueError as exc:
-            return False, str(exc)
-        if new == base:     # not frozen yet, but unchanged: the first edit freezes it by itself
-            return False, f"No changes since v{slide_versioning.format_dot(base)}."
-        return True, ""
+    def version_hint(path: Path, slug: str, text: str, *, dirty: bool) -> VersionState:
+        base = slide_versioning.parse_version(text) or slide_versioning.DEFAULT_BASELINE
+        why = ""
+        if not dirty:
+            try:
+                new, _ = slide_versioning.update_hint(path, slug, text, "patch")
+                if new == base:
+                    why = f"No changes since v{slide_versioning.format_dot(base)}."
+            except (OSError, ValueError) as exc:
+                why = str(exc)
+        return VersionState(slug, slide_versioning.format_dot(base), not why, why)
 
     def show_find(self, replace: bool = False) -> None:
         """The find bar of the file shown, with the replace field when `replace` (Edit → Find / Replace in source)."""
@@ -606,44 +607,13 @@ class SourcePane(Surface):
 
         def picked(key: str) -> None:
             if key == "revert":
-                self.revert_version()
+                if self._current is not None and self._current.is_current_slide:
+                    self.revert_requested.emit(self._current.path)
             elif key.startswith("level:") and self._current is not None and self._current.is_current_slide:
-                self.version_level_requested.emit(self._current.id_slug, key.partition(":")[2])
+                self.version_level_requested.emit(self._current.path, key.partition(":")[2])
 
         menu.triggered.connect(picked)
         self._version_button.set_menu(menu)
-
-    def revert_version(self) -> None:
-        """Give the slide shown the content of the version it was changed from, as one undoable edit of the
-        buffer (Ctrl+Z brings the changes back; the autosave writes it like any edit, without the "+").
-        With AutoSave off and unsaved edits, "Revert to saved" goes back to the file on disk instead."""
-        file = self._current
-        if file is None or not file.is_current_slide or file.editor.is_read_only():
-            return
-        text = file.editor.text()
-        try:
-            reverted, version = slide_versioning.reverted_text(file.path, file.id_slug, text)
-        except ValueError as exc:
-            QMessageBox.information(self, "Revert", str(exc))
-            return
-        name = f"v{slide_versioning.format_dot(version)}"
-        box = QMessageBox(QMessageBox.Icon.Question, "Revert",
-                          f"Revert {file.id_slug} to {name}? Your changes since then are discarded. "
-                          "Undo (Ctrl+Z) brings them back.", parent=self)
-        revert = box.addButton(f"Revert to {name}", QMessageBox.ButtonRole.AcceptRole)
-        saved = None
-        if file.dirty and not autosave_on():
-            saved = box.addButton("Revert to saved", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        if box.clickedButton() is revert:
-            file.editor.replace_all_text(reverted)
-        elif saved is not None and box.clickedButton() is saved:
-            from ... import slide_source
-            file.editor.replace_all_text(slide_source.read_slide_source(file.path)[0])
-        else:
-            return
-        self._update_toolbar()
 
     def set_version_here(self, here: bool) -> None:
         """Whether the toolbar carries the Update version button (the Source view alone); the Preview's buttons
@@ -655,7 +625,7 @@ class SourcePane(Surface):
     def update_version(self) -> None:
         file = self._current
         if file is not None and file.is_current_slide:
-            self.version_requested.emit(file.id_slug)
+            self.version_requested.emit(file.path)
 
     # -- menus -------------------------------------------------------------------------
 

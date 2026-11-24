@@ -30,7 +30,8 @@ def editor_text(raw: str) -> tuple[str, str]:
     return text, eol
 
 
-def _unique_backup_path(backup_dir: Path) -> Path:
+def backup_path(ctx: ProjectContext, path: Path) -> Path:
+    backup_dir = ctx.slide_backups_dir / path.name
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     candidate = backup_dir / f"{ts}.tex"
     n = 2
@@ -60,10 +61,10 @@ def commit_slide(ctx: ProjectContext, path: Path, edits: Edits, *, backup: bool 
     edits = edits.copy()
     del edits[path]
     backup_dir = ctx.slide_backups_dir / path.name
-    backup_path = None
+    backup_file = None
     if backup and expected_text is not None:
-        backup_path = _unique_backup_path(backup_dir)
-        edits[backup_path] = (None, expected_text)
+        backup_file = backup_path(ctx, path)
+        edits[backup_file] = (None, expected_text)
     edits[path] = (expected_text, after)
     write_texts(edits)
     if not backup and expected_text is not None and expected_text != after:
@@ -72,7 +73,7 @@ def commit_slide(ctx: ProjectContext, path: Path, edits: Edits, *, backup: bool 
             (backup_dir / SAVED_STAMP).touch()
         except OSError:
             logging.getLogger(__name__).warning("Saved %s but could not update its last-save time", path, exc_info=True)
-    return backup_path
+    return backup_file
 
 
 SAVED_STAMP = ".last-save"     # in a file's backup folder: touched by a save that keeps no backup

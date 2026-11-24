@@ -7,6 +7,7 @@ import pytest
 
 from slidemage import slide_language, slide_usage
 from slidemage.deck_scan import scan_decks
+from slidemage.fileio import write_texts
 
 
 DECK = (
@@ -63,9 +64,10 @@ def test_set_pin_pins_unpins_and_repins_only_the_calls_that_can(ctx, project):
 def test_move_to_current_unpins_and_keep_pins(ctx, project):
     choices = {project / f"{name}.tex": choice for name, choice in
                [("follows", "keep"), ("pinned", "current"), ("steps", "keep")]}
-    log = slide_usage.apply_choices(ctx, "abc-EN-Demo", choices, "1-1-0")
+    edits = slide_usage.choice_edits(slide_usage.find_usage(ctx, "abc-EN-Demo"), choices, "1-1-0")
+    write_texts(edits)
 
-    assert len(log) == 2
+    assert len(edits) == 2
     follows = (project / "follows.tex").read_text(encoding="utf-8")
     assert "\\slideversion{abc-EN-Demo}{1-1-0}" in follows
     assert "\\omitslideversion{abc-EN-Demo}{1-1-0}" in follows
@@ -78,7 +80,8 @@ def test_move_to_current_unpins_and_keep_pins(ctx, project):
 
 def test_current_leaves_followers_and_keep_leaves_pins_alone(ctx, project):
     before = (project / "follows.tex").read_bytes()
-    slide_usage.apply_choices(ctx, "abc-EN-Demo", {project / "follows.tex": "current", project / "pinned.tex": "keep"}, "1-1-0")
+    assert not slide_usage.choice_edits(slide_usage.find_usage(ctx, "abc-EN-Demo"),
+                                       {project / "follows.tex": "current", project / "pinned.tex": "keep"}, "1-1-0")
     assert (project / "follows.tex").read_bytes() == before
     assert "{1-0-0}" in (project / "pinned.tex").read_text(encoding="utf-8")
 
@@ -96,41 +99,19 @@ def test_dialog_defaults_to_moving_every_deck_to_the_current_version(ctx, projec
     assert not dialog.open_translation()
 
 
-def test_ask_and_apply_deck_versions_are_the_two_halves_of_the_save_time_question(ctx, project, monkeypatch):
-    from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
+def test_dialog_returns_choices_from_the_captured_usages_or_cancel(ctx, project, monkeypatch):
+    from PySide6.QtWidgets import QApplication, QDialog
     from slidemage.ui.dialogs import slide_usage_dialog as dialogs
 
     QApplication.instance() or QApplication([])
     # no deck calls it, no translation: nothing to ask
-    assert dialogs.ask_deck_versions(None, ctx, "zzz-EN-None", "text", (1, 1, 0), (1, 0, 0)) == dialogs.DeckVersions({}, None)
+    assert dialogs.ask_deck_versions(None, "zzz-EN-None", [], [], (1, 1, 0), (1, 0, 0)) == dialogs.DeckVersions({}, None)
     # several decks: the dialog's answer; cancelling gives None
     answers = iter([QDialog.DialogCode.Accepted, QDialog.DialogCode.Rejected])
     monkeypatch.setattr(dialogs.SlideUsageDialog, "exec", lambda self: next(answers))
-    asked = dialogs.ask_deck_versions(None, ctx, "abc-EN-Demo", "text", (1, 1, 0), (1, 0, 0))
+    asked = dialogs.ask_deck_versions(None, "abc-EN-Demo", slide_usage.find_usage(ctx, "abc-EN-Demo"), [], (1, 1, 0), (1, 0, 0))
     assert asked.choices == {project / "follows.tex": "current", project / "pinned.tex": "current"} and asked.open_translation is None
-    assert dialogs.ask_deck_versions(None, ctx, "abc-EN-Demo", "text", (1, 1, 0), (1, 0, 0)) is None
-
-    class App:
-        project = ctx
-        logged = []
-        refreshed = 0
-
-        def log(self, line):
-            self.logged.append(line)
-
-        def refresh_open_deck_editors(self):
-            self.refreshed += 1
-
-    app = App()
-    dialogs.apply_deck_versions(app, "abc-EN-Demo", {}, (1, 0, 0))
-    assert app.logged == [] and app.refreshed == 0
-    dialogs.apply_deck_versions(app, "abc-EN-Demo", {project / "follows.tex": "keep"}, (1, 0, 0))
-    assert app.refreshed == 1
-    told = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args: told.append(args[2]))
-    monkeypatch.setattr(dialogs.slide_usage, "apply_choices", lambda _ctx, *a: (_ for _ in ()).throw(ValueError("nope")))
-    dialogs.apply_deck_versions(app, "abc-EN-Demo", {project / "follows.tex": "keep"}, (1, 0, 0))
-    assert "nope" in told[0]
+    assert dialogs.ask_deck_versions(None, "abc-EN-Demo", slide_usage.find_usage(ctx, "abc-EN-Demo"), [], (1, 1, 0), (1, 0, 0)) is None
 
 
 def test_the_decks_already_scanned_are_not_scanned_again_and_one_translation_scan_serves_them_all(ctx, project, monkeypatch):
@@ -193,8 +174,10 @@ def test_block_version_asks_once_for_two_decks_and_pins_the_block(ctx, qapp, mon
         return QDialog.DialogCode.Accepted
 
     monkeypatch.setattr(dialogs.SlideUsageDialog, "exec", keep)
-    answer = dialogs.ask_deck_versions(None, ctx, "abc-EN-Demo", "", (1, 1, 0), (1, 0, 0))
+    answer = dialogs.ask_deck_versions(None, "abc-EN-Demo", usages, [], (1, 1, 0), (1, 0, 0))
     assert len(asked) == 1 and answer.choices == {block: dialogs.KEEP}
-    assert len(slide_usage.apply_choices(ctx, "abc-EN-Demo", answer.choices, "1-0-0")) == 1
+    edits = slide_usage.choice_edits(usages, answer.choices, "1-0-0")
+    assert list(edits) == [block]
+    write_texts(edits)
     assert block.read_text(encoding="utf-8") == "\\slideversion{abc-EN-Demo}{1-0-0}\n"
     assert all(d.path.read_text(encoding="utf-8") == before for d in usages[0].decks)

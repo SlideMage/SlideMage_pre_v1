@@ -47,6 +47,9 @@ class FakeApp:
     def open_slide_editor(self, path, on_saved=None, line=None, **kwargs):
         self.centre.open_file(path, on_saved, line, **kwargs)
 
+    def after_version_updates(self, _paths):
+        self.centre.refresh()
+
     def refresh_open_deck_editors(self):
         pass
 
@@ -730,7 +733,7 @@ def asked(centre, monkeypatch):
         return answer["update"], answer["stop"]
 
     monkeypatch.setattr(centre_module, "ask_update_on_leave", ask)
-    monkeypatch.setattr(centre, "update_version", updated.append)
+    monkeypatch.setattr(centre, "revise", lambda action, paths: updated.extend(paths))
     return SimpleNamespace(calls=calls, updated=updated, answer=answer)
 
 
@@ -755,7 +758,7 @@ def test_leaving_an_edited_slide_asks_about_update_version_when_the_setting_is_o
     leave_after_editing(centre)
     assert "1-1-0+" in (project / "aaa-EN-One-current.tex").read_text()
     assert asked.calls == [("aaa", (1, 1, 0))]
-    assert asked.updated == ["aaa-EN-One"]                 # the slide's own Update Version
+    assert asked.updated == [project / "aaa-EN-One-current.tex"]                 # the slide's own Update Version
     assert centre.state.focused_slide == "ccc"            # the switch itself happened
 
 
@@ -795,7 +798,7 @@ def test_closing_asks_about_the_slide_still_on_show_and_those_left_before_only_w
     centre.source.flush_all()
     asked.answer["update"] = True
     centre.offer_versions_on_close()                       # aaa is still on show, and is asked about
-    assert asked.calls == [("aaa", (1, 1, 0))] and asked.updated == ["aaa-EN-One"]
+    assert asked.calls == [("aaa", (1, 1, 0))] and asked.updated == [project / "aaa-EN-One-current.tex"]
     centre.offer_versions_on_close()                       # once per visit
     assert len(asked.calls) == 1
 
@@ -1672,7 +1675,6 @@ def test_the_edits_of_a_slide_tab_still_count_when_the_window_closes(centre, fil
 
 def test_a_frozen_version_from_details_gets_a_read_only_tab_and_restoring_shows_the_slide_tab(
         centre, files, project, monkeypatch):
-    from slidemage import slide_versioning
     frozen = project / "bbb-EN-Two-v1-0-0.tex"
     current = project / "bbb-EN-Two-current.tex"
     centre.details.open_requested.emit(frozen)
@@ -1683,7 +1685,7 @@ def test_a_frozen_version_from_details_gets_a_read_only_tab_and_restoring_shows_
     centre.source._unlock_button.click()                                     # Unlock editing works in the tab
     assert not centre.source.current.editor.is_read_only()
     monkeypatch.setattr(QMessageBox, "question", lambda *a, **k: QMessageBox.StandardButton.Yes)
-    monkeypatch.setattr(slide_versioning, "restore_version", lambda *a: (None, (1, 1, 0)))
+    current.write_text(r"\setSlideVersion{1-1-0}" + "\n" + FRAME % "Second now")
     centre.source.restore_requested.emit(frozen)                             # "Make this the current version"
     assert centre.tabs.active is centre.tabs.slide_tab and centre.path == current
     assert tab in centre.tabs.tabs and centre.tabs.tab_for(frozen) is tab    # the version's tab stays
@@ -1774,7 +1776,7 @@ def test_restoring_a_version_from_a_slide_file_tab_shows_that_files_tab(centre, 
     tab = centre.tabs.active
     centre.open_file(files.bib)
     centre.tabs.activate(tab)
-    centre.restore_version(frozen)                                             # the Versions panel's Make current
+    centre.revise("restore", [frozen])                                             # the Versions panel's Make current
     assert centre.tabs.active is tab and centre.state.focused_slide == "aaa"
     assert "Second then" in current.read_text(encoding="utf-8")
 

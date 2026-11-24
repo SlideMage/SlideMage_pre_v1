@@ -31,16 +31,17 @@ from .multi_compile import MultiCompileSheet
 
 
 def _busy(window, message: str = "A compile run is already in progress.") -> bool:
-    """Whether a run holds the compile slot (then the user is told). Every run starts with this
-    check: when the slot is free, the Source view's edits are written first, as a run reads the
-    files on disk."""
+    """Whether the compile slot is already in use."""
     if window.compile.running:
         QMessageBox.information(window, "Busy", message)
         return True
+    return False
+
+
+def _flush(window):
     centre = getattr(window, "centre", None)
     if centre is not None:
         centre.source.flush_all()
-    return False
 
 
 # -- stopping --------------------------------------------------------------------------
@@ -132,9 +133,11 @@ def compile_all_views(window) -> None:
     for job in jobs:
         job.language = window.state.language
     transcripts = [key.removeprefix("transcript:") for key in chosen if key.startswith("transcript:")]
-    if jobs:
-        compile_jobs(window, jobs)
+    if jobs and not compile_jobs(window, jobs):
+        return
     if transcripts:
+        if not jobs:
+            _flush(window)
         failures = sum(not deck_actions.generate_deck_transcript(window, deck, v, quiet=True) for v in transcripts)
         window.log(f"==== Create Transcript: {len(transcripts) - failures} of {len(transcripts)} transcript(s) generated ====")
 
@@ -181,8 +184,8 @@ def compile_several(window) -> None:
             for job in compiler.build_jobs(deck, kind)]
     transcripts = [(deck, kind.removeprefix("transcript:")) for deck, kind in chosen
                    if kind.startswith("transcript:")]
-    if jobs:
-        compile_jobs(window, jobs)
+    if jobs and not compile_jobs(window, jobs):
+        return
     if transcripts:
         failures = sum(not deck_actions.generate_deck_transcript(window, deck, version, quiet=True)
                        for deck, version in transcripts)
@@ -273,7 +276,11 @@ def compile_jobs(window, jobs: list[CompileJob]) -> bool:
             + "\n".join(f"  • {d}" for d in empty_descriptions)
             + "\n\nCompiling the rest.",
         )
-    if not _confirm_saved_versions(window, jobs):
+    try:
+        if not _confirm_saved_versions(window, jobs):
+            return False
+    except (OSError, ValueError) as exc:
+        QMessageBox.warning(window, "Cannot check versions", str(exc))
         return False
     jobs = _confirm_unchanged_jobs(window, jobs, outputs)
     if not jobs:
@@ -304,14 +311,14 @@ def _confirm_build(window, result: latex_lint.CheckResult, what: str) -> bool:
         show_in_editor=lambda issue: render_check.open_issue_in_editor(window, issue))
 
 
-def _saved_versions(ctx: ProjectContext, jobs: list[CompileJob]) -> dict[str, list[str]]:
+def _saved_versions(ctx: ProjectContext, jobs: list[CompileJob], pending) -> dict[str, list[str]]:
     """{deck name: the id-slugs it typesets from their last version} for the decks of `jobs`
     (compiler.uses_saved_versions, slide_versioning.saved_versions), in the order of the jobs."""
     from ... import deck_language
     found: dict[str, dict[str, None]] = {}
     for job in jobs:
         if compiler.uses_saved_versions(ctx, job):
-            slugs = slide_versioning.saved_versions(ctx, job.deck, deck_language.language_for_job(job))
+            slugs = slide_versioning.saved_versions(ctx, job.deck, deck_language.language_for_job(job), pending=pending)
             found.setdefault(job.deck.name, {}).update(dict.fromkeys(slugs))
     return {name: list(slugs) for name, slugs in found.items() if slugs}
 
@@ -329,10 +336,10 @@ def _confirm_saved_versions(window, jobs: list[CompileJob]) -> bool:
     RENDER_CHANGES_SETTING_KEY on, last versions keeps it off and stops asking (ASK_SAVED_VERSIONS_SETTING_KEY;
     the Log still names the slides). False when the user cancelled or a version update failed."""
     ctx = window.project
-    found = _saved_versions(ctx, jobs)
-    if not found:
-        return True
-    if not app_settings.get(ctx, slide_versioning.ASK_SAVED_VERSIONS_SETTING_KEY, True):
+    pending = {f.path: f.editor.text() for f in window.centre.source.dirty_files() if not f.unsaved}
+    found = _saved_versions(ctx, jobs, pending)
+    if not found or not app_settings.get(ctx, slide_versioning.ASK_SAVED_VERSIONS_SETTING_KEY, True):
+        _flush(window)
         _log_saved_versions(window, found)
         return True
     sheet = saved_versions_sheet.SavedVersionsSheet(
@@ -343,17 +350,19 @@ def _confirm_saved_versions(window, jobs: list[CompileJob]) -> bool:
             app_settings.set(ctx, slide_versioning.RENDER_CHANGES_SETTING_KEY, True)
         for job in jobs:
             job.current_edits = True
+        _flush(window)
         return True
     if sheet.choice == saved_versions_sheet.UPDATE:
         slugs = list(dict.fromkeys(slug for slugs in found.values() for slug in slugs))
-        if not window.centre.update_versions(slugs, "Update version of all changed slides", "before compiling"):
-            return False
-        found = _saved_versions(ctx, jobs)
+        paths = [ctx.slides_dir / slide_language.current_name(slug) for slug in slugs]
+        return window.centre.revise("compile", paths, jobs=jobs, title="Update version of all changed slides",
+                                    label="before compiling")
     elif sheet.choice == saved_versions_sheet.LAST:
         if sheet.remember:
             app_settings.set(ctx, slide_versioning.ASK_SAVED_VERSIONS_SETTING_KEY, False)
     else:
         return False
+    _flush(window)
     _log_saved_versions(window, found)
     return True
 
@@ -479,6 +488,7 @@ def start_snapshots(
     archive flow). False when nothing was started."""
     if _busy(window):
         return False
+    _flush(window)
     if not _confirm_changed_slides(window, decks, "The snapshot"):
         return False
     existing = deck_snapshot.find_snapshots([d.name for d in decks], root=window.project.root)
@@ -578,6 +588,7 @@ def export_pptx(window, deck: Deck) -> None:
     can't safely run alongside another one."""
     if _busy(window, "Can't export to PowerPoint while a compile run is in progress -- wait for it to finish first."):
         return
+    _flush(window)
     if compile_progress.count_job_slides(window.project, deck, "instructor", None) == 0:
         QMessageBox.critical(window, "Nothing to export", f"{deck.name} has no slides to typeset.")
         return
@@ -644,6 +655,7 @@ def update_previews(window) -> None:
     """Render the sweep's project-wide scope now, with progress and cancellation."""
     if _busy(window):
         return
+    _flush(window)
     renderer = window.background.renderer
     with timing.span("update_previews.needed_slides"):
         requests = batch_render.plan_project(renderer)
@@ -673,6 +685,7 @@ def rerender_deck_previews(window) -> None:
     deck = window.state.deck
     if deck is None or _busy(window):
         return
+    _flush(window)
     labels = ["All course views", "Selected course view"]
     choice, accepted = QInputDialog.getItem(window, "Refresh previews", "Views to refresh", labels, 0, False)
     if not accepted:

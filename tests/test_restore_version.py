@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Making a frozen version the current one again (slide_versioning.restore_version)."""
+"""Revision transforms, archive ordering and slide saves."""
 import pytest
 
 from slidemage import slide_versioning as sv
 from slidemage.slide_source import read_slide_source
+from slidemage.fileio import write_texts
 
 HEADER = "%% Included in decks: talk\n%%\n\n"
 
@@ -16,6 +17,20 @@ def _slide(tmp_path, current, frozen):
     for version, text in frozen.items():
         (slides / f"abc-EN-Demo-v{version}.tex").write_text(text, encoding="utf-8", newline="")
     return slides
+
+
+def restore(ctx, current, selected):
+    cap = sv.capture(ctx, "restore", [current, selected])
+    edits = sv.restore(cap, current, selected)
+    write_texts(edits)
+    return next(iter(edits)), sv.parse_version(edits[current][1])
+
+
+def update(ctx, current, level):
+    cap = sv.capture(ctx, level, [current])
+    edits = sv.patch_edits(cap, current, level, {})
+    write_texts(edits)
+    return next(iter(edits)), *cap.update(current, level)
 
 
 @pytest.mark.parametrize("text, expected", [
@@ -38,7 +53,7 @@ def test_restore_archives_current_and_bumps_the_version(ctx, tmp_path):
     slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0}\nnew text\n",
                     {"1-0-0": "%% Included in decks: stale\n%%\n\nold text\n"})
     current = slides / "abc-EN-Demo-current.tex"
-    archived, version = sv.restore_version(ctx, current, "abc-EN-Demo", slides / "abc-EN-Demo-v1-0-0.tex")
+    archived, version = restore(ctx, current, slides / "abc-EN-Demo-v1-0-0.tex")
 
     assert version == (1, 2, 0)                       # 1.1.0 is not reused
     assert archived == slides / "abc-EN-Demo-v1-1-0.tex"
@@ -55,19 +70,19 @@ def test_restore_refuses_identical_content_and_taken_archive_name(ctx, tmp_path)
                     {"1-0-0": HEADER + "same\n"})
     current = slides / "abc-EN-Demo-current.tex"
     with pytest.raises(sv.RestoreError):
-        sv.restore_version(ctx, current, "abc-EN-Demo", slides / "abc-EN-Demo-v1-0-0.tex")
+        restore(ctx, current, slides / "abc-EN-Demo-v1-0-0.tex")
 
     slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0}\nnew\n",
                     {"1-0-0": "old\n", "1-1-0": "something else\n"})
     with pytest.raises(sv.RestoreError):
-        sv.restore_version(ctx, current, "abc-EN-Demo", slides / "abc-EN-Demo-v1-0-0.tex")
+        restore(ctx, current, slides / "abc-EN-Demo-v1-0-0.tex")
     assert "new" in current.read_text(encoding="utf-8")        # nothing changed
 
 
 def test_update_version_freezes_the_changed_content_as_the_next_version(ctx, tmp_path):
     slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0+}\ntext\n", {"1-1-0": HEADER + "old\n"})
     current = slides / "abc-EN-Demo-current.tex"
-    frozen, version, base = sv.update_version(ctx, current, "abc-EN-Demo", "major")
+    frozen, version, base = update(ctx, current, "major")
 
     assert (version, base) == ((2, 0, 0), (1, 1, 0)) and frozen == slides / "abc-EN-Demo-v2-0-0.tex"
     assert "\\setSlideVersion{2-0-0}\n" in frozen.read_text(encoding="utf-8")
@@ -79,21 +94,21 @@ def test_update_version_freezes_the_changed_content_as_the_next_version(ctx, tmp
 def test_update_version_of_a_version_not_frozen_yet_freezes_it_as_it_is(ctx, tmp_path):
     slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0}\ntext\n", {})
     current = slides / "abc-EN-Demo-current.tex"
-    frozen, version, base = sv.update_version(ctx, current, "abc-EN-Demo", "major")
+    frozen, version, base = update(ctx, current, "major")
     assert version == base == (1, 1, 0) and frozen == slides / "abc-EN-Demo-v1-1-0.tex"
     with pytest.raises(ValueError, match="not changed since v1.1.0"):
-        sv.update_version(ctx, current, "abc-EN-Demo", "major")
+        update(ctx, current, "major")
 
 
 def test_update_version_treats_an_untracked_slide_as_1_0_0_and_refuses_a_taken_version(ctx, tmp_path):
     slides = _slide(tmp_path, "plain\n", {})
     current = slides / "abc-EN-Demo-current.tex"
-    assert sv.update_version(ctx, current, "abc-EN-Demo", "minor")[1] == (1, 0, 0)
+    assert update(ctx, current, "minor")[1] == (1, 0, 0)
     assert "\\setSlideVersion{1-0-0}" in current.read_text(encoding="utf-8")
     current.write_text("\\setSlideVersion{1-0-0+}\nplain, changed\n", encoding="utf-8")
     (slides / "abc-EN-Demo-v1-0-1.tex").write_text("taken", encoding="utf-8")
     with pytest.raises(ValueError, match="frozen already"):
-        sv.update_version(ctx, current, "abc-EN-Demo", "patch")
+        update(ctx, current, "patch")
 
 
 def test_save_slide_freezes_the_version_first_and_marks_the_change(ctx, tmp_path):
@@ -149,7 +164,7 @@ def test_restore_of_a_changed_slide_archives_it_as_the_next_patch(ctx, tmp_path)
     slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0+}\nnew text\n",
                     {"1-0-0": "old text\n", "1-1-0": HEADER + "\\setSlideVersion{1-1-0}\nmiddle\n"})
     current = slides / "abc-EN-Demo-current.tex"
-    archived, version = sv.restore_version(ctx, current, "abc-EN-Demo", slides / "abc-EN-Demo-v1-0-0.tex")
+    archived, version = restore(ctx, current, slides / "abc-EN-Demo-v1-0-0.tex")
     assert archived == slides / "abc-EN-Demo-v1-1-1.tex" and version == (1, 2, 0)
     assert "\\setSlideVersion{1-1-1}\nnew text" in archived.read_text(encoding="utf-8")
     assert "\\setSlideVersion{1-2-0}\nold text" in read_slide_source(current)[0]
@@ -177,7 +192,7 @@ def test_failed_current_write_preserves_the_version_and_can_start_again(ctx, tmp
         if action == "autosave":
             sv.save_slide(ctx, path, "edited\n", "\n", raw)
         else:
-            sv.overwrite_version(ctx, path, name)
+            write_texts(sv.overwrite_edits(sv.capture(ctx, "overwrite", [path]), path))
 
     replace = fileio.os.replace
     def fail(source, target):

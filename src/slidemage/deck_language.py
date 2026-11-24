@@ -11,6 +11,7 @@ earliest call into the group.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from pathlib import Path
@@ -126,13 +127,13 @@ class Resolution:
         return text_sha256(self.deck.text)
 
 
-def resolve(deck: Deck, *, strict_includes: bool = False) -> Resolution:
+def resolve(deck: Deck, *, strict_includes: bool = False, reader: Callable[[Path], str] | None = None) -> Resolution:
     """Executable calls, with placement in the deck and provenance in the physical file.
 
     An included call owns the include's span in the deck; its index distinguishes
     calls within that occurrence. `expanded` retains offsets for compile copies.
     """
-    expanded, dependencies, spans = _expand_fragments(deck, strict_includes)
+    expanded, dependencies, spans = _expand_fragments(deck, strict_includes, reader)
     calls = deck_editor.parse_slide_calls(replace(expanded, text=masked(expanded.text)))
     result = []
     span_index = 0
@@ -166,10 +167,10 @@ def deck_files(ctx: ProjectContext) -> list[Path]:
     return [p for directory in ctx.deck_folders for p in sorted(directory.glob("*.tex"))]
 
 
-def block_files(ctx: ProjectContext) -> list[Path]:
+def block_files(ctx: ProjectContext, *, reader=None) -> list[Path]:
     """Blocks with slide calls (excluding comments and verbatim)."""
-    return [p for p in sorted(ctx.blocks_dir.glob("*.tex"))
-            if deck_editor.SLIDE_CALL_RE.search(masked(p.read_text(encoding="utf-8", errors="replace")))]
+    read = reader or (lambda p: p.read_text(encoding="utf-8", errors="replace"))
+    return [p for p in sorted(ctx.blocks_dir.glob("*.tex")) if deck_editor.SLIDE_CALL_RE.search(masked(read(p)))]
 
 
 def call_files(ctx: ProjectContext) -> list[Path]:
@@ -234,7 +235,7 @@ def expand_fragments(deck: Deck, *, strict_includes: bool = False) -> tuple[Deck
     return _expand_fragments(deck, strict_includes)[:2]
 
 
-def _expand_fragments(deck: Deck, strict_includes: bool) -> tuple[Deck, list[Path], list[_SourceSpan]]:
+def _expand_fragments(deck: Deck, strict_includes: bool, reader=None) -> tuple[Deck, list[Path], list[_SourceSpan]]:
     from .deck_scan import parse_chapters
 
     root = find_upward(deck.path.parent) or deck.path.parent.parent
@@ -255,7 +256,19 @@ def _expand_fragments(deck: Deck, strict_includes: bool) -> tuple[Deck, list[Pat
             name = name if name.endswith(".tex") else name + ".tex"
             candidates = ((root / name,) if block else
                           (deck.path.parent / name, root / name, directory / name))
-            path = next((p for p in candidates if p.is_file()), None)
+            path = None
+            for candidate in dict.fromkeys(candidates):
+                if reader and ".." in candidate.parts:
+                    candidate = candidate.resolve()
+                if reader is not None and candidate.resolve().is_relative_to(root.resolve()):
+                    try:
+                        fragment = reader(candidate)
+                    except FileNotFoundError:
+                        continue
+                elif not candidate.is_file():
+                    continue
+                path = candidate
+                break
             if path is None:
                 if strict_includes:
                     raise FileNotFoundError(f"Literal deck include {name!r} from {directory} was not found.")
@@ -267,8 +280,9 @@ def _expand_fragments(deck: Deck, strict_includes: bool) -> tuple[Deck, list[Pat
             # Themes, media and slide sources keep their normal input behavior.
             if not path.resolve().is_relative_to(root.resolve()):
                 continue
-            with path.open(encoding="utf-8", errors="replace", newline="") as file:
-                fragment = file.read()
+            if reader is None:
+                with path.open(encoding="utf-8", errors="replace", newline="") as file:
+                    fragment = file.read()
             expanded, spans = expand(fragment, path, seen | {path.resolve()},
                                      placement or (match.start(), match.end()))
             if not deck_editor.SLIDE_CALL_RE.search(masked(expanded)):

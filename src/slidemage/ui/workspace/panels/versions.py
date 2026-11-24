@@ -4,11 +4,10 @@
 and the actions on them.
 
 * Open: look at a version in the Source view (a frozen one is read-only).
-* Make current: slide_versioning.restore_version() through CentreColumn.restore_version().
+* Make current: restore the selected file through CentreColumn.revise().
 * "<deck> uses": pin the open deck's calls of the slide to a version, or let them follow the
   current one again (slide_usage.set_pin(); an edit of the deck, so it can be undone).
-* Update Version: make the current content a frozen version (slide_versioning.update_version(),
-  through CentreColumn.freeze_version()), as the Source view's Update Version button does.
+* Update Version: make the current content a frozen version through the same revision handler, as the Source view's Update Version button does.
 """
 from __future__ import annotations
 
@@ -162,7 +161,7 @@ class SlideVersions(SidePanel):
     def _show_next(freeze: Button, id_slug: str, source: str, current: Path, level: str) -> None:
         """The button names the version it makes, or is off when there is no change to make one of."""
         try:
-            new, _base = slide_versioning.plan_update(current, id_slug, source, level)
+            new, _base = slide_versioning.update_hint(current, id_slug, source, level)
         except ValueError as exc:
             freeze.setText("Update version")
             freeze.setEnabled(False)
@@ -177,7 +176,7 @@ class SlideVersions(SidePanel):
         line = QHBoxLayout()
         freeze = Button("", "primary", compact=True)
         self._show_next(freeze, id_slug, source, current, self._level)
-        freeze.clicked.connect(lambda: self.actions.freeze_version(id_slug, self._level))
+        freeze.clicked.connect(lambda: self.actions.freeze_version(current, self._level))
         levels = SegmentedControl(LEVELS, current=self._level)
         levels.changed.connect(lambda level: self._on_level(level, freeze, id_slug, source, current))
         line.addWidget(freeze)

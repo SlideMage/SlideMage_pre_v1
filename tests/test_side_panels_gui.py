@@ -431,7 +431,7 @@ def test_freezing_asks_the_centre_with_the_chosen_level(column):
     levels = panel.findChildren(SegmentedControl)[0]
     levels._buttons["patch"].click()
     buttons(panel, "Update version to v1.0.1")[0].click()
-    assert window.centre.frozen == [("abc-EN-Demo", "patch")]
+    assert window.centre.frozen == [(current, "patch")]
 
 
 # -- the panels about one slide's content ------------------------------------------------------------------

@@ -1,77 +1,59 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Update version → New slide (v8.58.0, direct request: "When updating the version of a slide, offer the option to
-save this version as a new slide (that then takes the place of the old slide in the deck where it was edited, and
-maybe offers the option to switch other decks that use the slide to the new slide as well)").
-
-The edits since the slide's version become a slide of their own, with a fresh id and version history
-(slide_add.create_copy); the old slide goes back to that version, unchanged (slide_versioning.revert_to_version),
-so every deck that keeps it typesets what it did before. The decks asked for load the new slide instead
-(deck_editor.retarget_slide_calls): every call there that follows the current content, each keeping its kind,
-conditions and steps. A call pinned to a version of the old slide stays as it is, since that version exists only
-there. Nothing links the two slides; a translation of the old slide stays the old slide's.
-"""
+"""Save as new slide, from one captured revision."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from typing import Iterable
+from dataclasses import replace
+from pathlib import Path
 
-from . import deck_editor, slide_add, slide_source, slide_usage, slide_versioning
-from .project import ProjectContext
+from . import deck_editor, slide_add, slide_ids, slide_language, slide_usage, slide_versioning
 
 
-@dataclass
-class Branched:
-    created: slide_add.CreatedSlide
-    reverted_to: slide_versioning.Version             # the version the old slide is back at
-    decks: dict[str, int] = field(default_factory=dict)   # deck name -> calls now loading the new slide
-    previous_texts: dict[str, deck_editor.DeckUndo] = field(default_factory=dict)   # switched deck name -> shared Undo entry
+def capture_identity(ctx, cap: slide_versioning.Proposal, current: Path, created=None) -> slide_versioning.Proposal:
+    """Draw the library ID once, and retain it when checking the approval again."""
+    from . import fileio, slide_rename
+    try:
+        registry = fileio.read_text_exact(ctx.slide_ids_csv)
+    except FileNotFoundError:
+        registry = None
+    except UnicodeDecodeError as exc:
+        raise ValueError(f"{ctx.slide_ids_csv} is not valid UTF-8.") from exc
+    if created is None:
+        slug = current.name.removesuffix(slide_language.CURRENT_SUFFIX)
+        _, language, name = slide_rename.parse_id_slug(slug, cap.codes)
+        id_slug = f"{slide_ids.mint_slide_id(ctx)}-{language or cap.codes[0]}-{name}"
+        created = slide_add.CreatedSlide(id_slug, current.parent / slide_language.current_name(id_slug))
+    used = {s.casefold() for s in slide_ids.existing_ids_from_disk(ctx)}
+    used.update(line.strip().strip('"').casefold() for line in (registry or "").splitlines()[1:])
+    if slide_language.bare_id(created.id_slug).casefold() in used:
+        raise fileio.StaleFileError(f"The ID of {created.id_slug} is already in use.")
+    return replace(cap, created=created, inputs={**cap.inputs, ctx.slide_ids_csv: registry})
 
 
 def following_calls(usage: slide_usage.DeckUsage) -> list:
-    """The calls of a deck that load the slide's current content (not a pinned version) and may be changed."""
     return [call for call in usage.calls if call.editable and call.macro not in slide_usage.PINNED]
 
 
-def can_branch(ctx: ProjectContext, id_slug: str) -> str | None:
-    """Why the slide cannot become a new slide now, or None: it needs edits since a frozen version."""
-    current = slide_add.slide_path(ctx, id_slug)
-    text = slide_source.read_slide_source(current)[0]
-    try:
-        new, base = slide_versioning.plan_update(current, id_slug, text, "patch")
-    except ValueError as exc:
-        return str(exc)
-    if new == base or not slide_versioning.frozen_path(current, id_slug, base).exists():
-        return f"{id_slug} has no earlier version to keep: it is new since its last version."
-    return None
-
-
-def save_as_new_slide(ctx: ProjectContext, id_slug: str, slug: str, decks: Iterable[str]) -> Branched:
-    """The current content of `id_slug` as a new slide called `slug`, the old slide back at its version, and the
-    decks named in `decks` loading the new slide. Raises ValueError (and leaves nothing half done for the slides)
-    when it cannot; a deck that changed on disk meanwhile raises deck_editor.StaleFileError after the slides are
-    done, naming it."""
-    reason = can_branch(ctx, id_slug)
-    if reason:
-        raise ValueError(reason)
-    if not slide_add.SLUG_RE.match(slug):
+def branch(cap: slide_versioning.Proposal, current: Path, registry: Path, slug: str, decks) -> slide_versioning.Proposal:
+    new, base = cap.update(current, "patch")
+    if new == base or cap.base_file(current) not in cap.frozen:
+        raise ValueError(f"{current.name} has no earlier version to keep.")
+    if not slide_add.SLUG_RE.fullmatch(slug):
         raise ValueError(f"{slug!r} is not a usable name: letters and digits, joined by single hyphens.")
-    created = slide_add.create_copy(ctx, id_slug, slug)
-    try:
-        reverted = slide_versioning.revert_to_version(ctx, slide_add.slide_path(ctx, id_slug), id_slug)
-    except Exception:
-        slide_add.remove_created(ctx, created)
-        raise
-    result = Branched(created, reverted)
-    undo = deck_editor.DeckUndo("Undo switched calls", {})
-    wanted = set(decks)
-    for usage in slide_usage.find_usage(ctx, id_slug):
-        if usage.deck.name not in wanted:
-            continue
-        calls = following_calls(usage)
-        if calls:
-            after = deck_editor.retarget_slide_calls(usage.deck.path, usage.deck.text, calls, created.id_slug)
-            result.decks[usage.deck.name] = len(calls)
-            undo.edits[usage.deck.path] = (usage.deck.text, after)
-            result.previous_texts[usage.deck.name] = undo
-    return result
+    slide_id, language, _ = cap.created.id_slug.split("-", 2)
+    id_slug = f"{slide_id}-{language}-{slug}"
+    created = slide_add.CreatedSlide(id_slug, current.parent / slide_language.current_name(id_slug))
+    raw = cap.inputs[current]
+    body = slide_versioning.strip_marker(slide_ids.body_of(raw))
+    edits = {created.path: (None, slide_ids.build_new_slide_header() + body)}
+    edits.update(slide_versioning.revert_edits(cap, current))
+    for usage in cap.usages:
+        if usage.deck.name in decks and (calls := following_calls(usage)):
+            text = usage.deck.text
+            edits[usage.deck.path] = (text, deck_editor.retarget_slide_calls(text, calls, id_slug))
+    before = cap.inputs[registry]
+    prefix = '"id"\r\n' if before is None else before
+    if prefix and not prefix.endswith(("\r", "\n")):
+        prefix += "\r\n"
+    edits[registry] = (before, prefix + f'"{slide_id}"\r\n')
+    return replace(cap.with_edits(edits), created=created)

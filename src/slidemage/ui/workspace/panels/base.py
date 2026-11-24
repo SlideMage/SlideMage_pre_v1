@@ -41,7 +41,7 @@ class PanelActions(NamedTuple):
     edit_slide_text: Callable[..., bool]                  # change a slide's text through the Source view (show=True: and show it there)
     save_source: Callable[[], object]                     # Ctrl+S: write the Source view's file now and render it
     restore_version: Callable[[Path], object]
-    freeze_version: Callable[[str, str], object]
+    freeze_version: Callable[[Path, str], object]
     edit_deck: Callable[..., bool]                        # an edit of the open deck (SlideList.edit)
     add_slide: Callable[..., object]                      # SlideList.add_slide
     translate: Callable[..., object]                      # the assistant's Translate task, on its task card (a language: into that)
