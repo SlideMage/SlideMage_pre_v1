@@ -462,7 +462,9 @@ def entry_from_dict(image: str, d: dict) -> ImageEntry:
 
 
 def _entries_from_raw(raw: dict) -> dict[str, ImageEntry]:
-    images = raw.get("images", raw)  # tolerate a bare {image: {...}} shape too
+    images = raw.get("images", {})
+    if "version" not in raw and "images" not in raw:  # legacy {image: {...}} map
+        images = raw
     return {image: entry_from_dict(image, d) for image, d in images.items()}
 
 
@@ -557,8 +559,7 @@ def update_slide_notes(ctx: ProjectContext, mutate) -> bool:
         notes = _notes_from_raw(raw)
         if not mutate(notes):
             return False
-        raw["version"] = FORMAT_VERSION
-        raw["slides"] = _slides_payload(notes)
+        _replace(raw, _payload(_entries_from_raw(raw), _slides_payload(notes)))
         # No _write_compile_csv() call: the compile-time CSV mirror only holds image role/short_alt columns
         # (SlideMage_alt.lua doesn't know slide summaries exist), so a slides-only change has nothing to regenerate.
 
@@ -599,8 +600,7 @@ def _slides_payload(notes: dict[str, SlideNotes]) -> dict:
 
 def _save_slide_notes(ctx: ProjectContext, notes: dict[str, SlideNotes]) -> None:
     def change(raw: dict) -> None:
-        raw["version"] = FORMAT_VERSION
-        raw["slides"] = _slides_payload(notes)
+        _replace(raw, _payload(_entries_from_raw(raw), _slides_payload(notes)))
     _store(ctx).update(change)
 
 

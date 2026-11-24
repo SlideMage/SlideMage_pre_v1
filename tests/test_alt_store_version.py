@@ -4,6 +4,8 @@
 drop the fields it does not know."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from slidemage import alt_images
@@ -51,3 +53,39 @@ def test_the_current_version_is_written(ctx):
     alt_images.save_store(ctx, {IMG: ImageEntry(image=IMG)})
     alt_images.check_writable(ctx)
     assert IMG in alt_images.load_store(ctx)
+
+
+def test_first_summary_save_and_image_description_survive_reloads(ctx):
+    path = ctx.media_dir / "alt-text.json"
+    assert not path.exists()
+    assert alt_images.update_slide_notes(
+        ctx, lambda notes: notes.update({"s1": alt_images.SlideNotes("Summary")}) or True)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "version": alt_images.FORMAT_VERSION, "images": {}, "slides": {"s1": {"summary": "Summary"}}}
+    assert alt_images.load_store(ctx) == {}
+    assert alt_images.load_slide_notes(ctx)["s1"].summary == "Summary"
+
+    assert alt_images.update_store(
+        ctx, lambda entries: entries.update({IMG: ImageEntry(image=IMG, short="Photo description")}) or True)
+    assert alt_images.load_store(ctx)[IMG].short == "Photo description"
+    assert alt_images.load_slide_notes(ctx)["s1"].summary == "Summary"
+
+
+def test_summary_only_versioned_store_has_no_images(ctx):
+    path = ctx.media_dir / "alt-text.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"version": alt_images.FORMAT_VERSION,
+                                "slides": {"s1": {"summary": "Summary"}}}), encoding="utf-8")
+    assert alt_images.load_store(ctx) == {}
+    assert alt_images.load_slide_notes(ctx)["s1"].summary == "Summary"
+
+
+def test_legacy_image_map_survives_a_summary_save(ctx):
+    path = ctx.media_dir / "alt-text.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({IMG: {"role": "informative", "short": "Legacy description"}}), encoding="utf-8")
+    assert alt_images.load_store(ctx)[IMG].short == "Legacy description"
+    assert alt_images.update_slide_notes(
+        ctx, lambda notes: notes.update({"s1": alt_images.SlideNotes("Summary")}) or True)
+    assert alt_images.load_store(ctx)[IMG].short == "Legacy description"
+    assert alt_images.load_slide_notes(ctx)["s1"].summary == "Summary"
