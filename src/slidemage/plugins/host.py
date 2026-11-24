@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -21,7 +22,7 @@ from .. import (app_settings, deck_editor, deck_scan, diagnostics, languages, op
                slide_language, transcript)
 from ..deck_scan import Deck as CoreDeck
 from ..fileio import StaleFileError as CoreStaleFileError
-from ..fileio import JsonStore, atomic_write, read_text_exact
+from ..fileio import Edits, JsonStore, PartialWriteError, write_texts
 from ..project import ProjectContext
 from .credentials import PluginCredentials
 from .manifest import Manifest
@@ -172,37 +173,35 @@ class PluginHost(Registrar):
         if language.upper() not in codes:
             raise ValueError(f"unknown language {language!r}: one of {', '.join(code.lower() for code in codes)}")
         self._check_editable(deck)
-        self._check_fresh(deck)
+        if not slides:
+            return []
         csv = ctx.slide_ids_csv
-        csv_before = csv.read_bytes() if csv.is_file() else None
-        created: list[Path] = []
-        id_slugs: list[str] = []
+        before = slide_ids.read_registry(csv)
+        occupied = slide_ids.occupied_ids(ctx, before)
+        edits: Edits = {}
+        ids, lines = [], []
+        for id_suffix, frame in slides:
+            slide_id = slide_ids.draw_slide_id(occupied)
+            ids.append(slide_id)
+            id_slug = f"{slide_id}-{language.upper()}-{id_suffix}"
+            path = ctx.slides_dir / slide_language.current_name(id_slug)
+            edits[path] = (None, _slide_source(frame))
+            lines.append(position.indent + deck_editor.format_call("slide", id_slug))
+        created = list(edits)
+        updated = deck_editor.splice_lines(deck.text, position.insert_at, lines)
+        edits[deck.path] = (deck.text, updated)
+        edits[csv] = (before, slide_ids.append_ids(before, ids))
+        self._check_editable(deck)
         try:
-            for id_suffix, frame in slides:
-                slide_id = slide_ids.mint_slide_id(ctx)
-                id_slug = f"{slide_id}-{language.upper()}-{id_suffix}"
-                path = ctx.slides_dir / slide_language.current_name(id_slug)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                if path.exists():
-                    raise FileExistsError(f"{path.name} exists already")
-                slide_ids.append_slide_id(ctx, slide_id)        # reserved before the deck is edited
-                created.append(path)        # tracked before it is written: a failure midway removes it too
-                atomic_write(path, _slide_source(frame))         # staged beside, then renamed: never half a slide
-                id_slugs.append(id_slug)
-            try:
-                # one atomic replacement of the deck, checked against deck.text at the moment of the commit
-                updated = deck_editor.insert_slide_calls(deck.path, deck.text, position.insert_at, position.indent, id_slugs)
-            except CoreStaleFileError as e:
-                raise plugin_api.StaleFileError(str(e)) from e
-        except BaseException:
-            for path in created:
-                path.unlink(missing_ok=True)
-            if csv_before is None:
-                csv.unlink(missing_ok=True)
-            else:
-                atomic_write(csv, csv_before)
+            write_texts(edits, unused_slide_ids=(ctx.slides_dir, set(ids)))
+        except CoreStaleFileError as exc:
+            raise plugin_api.StaleFileError(str(exc)) from exc
+        except PartialWriteError as exc:
+            if len(exc.written) == len(exc.restored) and isinstance(exc.__cause__, CoreStaleFileError):
+                raise plugin_api.StaleFileError(str(exc)) from exc
             raise
-        self._edited(deck, updated, f"Inserted {len(created)} slide(s) into {deck.name} ({self.manifest.name})")
+        self._edited(deck, updated, f"Inserted {len(created)} slide(s) into {deck.name}. "
+                                    f"Undo keeps the library slides and their IDs ({self.manifest.name}).")
         return created
 
     def edit_deck_text(self, deck: plugin_api.Deck, change: Callable[[str], str]) -> str:
@@ -443,7 +442,7 @@ class PluginHost(Registrar):
     # -- helpers
 
     def _check_editable(self, deck: plugin_api.Deck) -> None:
-        """Refuse a plugin edit while the Deck settings sheet of this deck holds unsaved changes."""
+        """Refuse a plugin edit while the deck has unsaved changes."""
         blocker = getattr(self.ui, "deck_edit_blocker", None)
         reason = blocker(deck.path) if blocker is not None else None
         if reason:
@@ -459,14 +458,11 @@ class PluginHost(Registrar):
             after(deck.path, summary, deck_editor.DeckUndo("Undo", {deck.path: (deck.text, updated)}))
         except Exception:
             self._logger.exception("the window's refresh after a deck edit raised")
+            try:
+                self.show_message(f"{summary.rstrip('.')}. The edit was saved. Refresh failed.", error=True)
+            except Exception:
+                self._logger.exception("could not report the refresh failure")
 
-    def _check_fresh(self, deck: plugin_api.Deck) -> None:
-        try:
-            current = read_text_exact(deck.path)
-        except OSError as e:
-            raise plugin_api.StaleFileError(f"{deck.path.name} cannot be read: {e}") from e
-        if current != deck.text:
-            raise plugin_api.StaleFileError(f"{deck.path.name} changed on disk since it was last loaded.")
 
 
 def _theme_tokens(dark: bool) -> plugin_api.ThemeTokens:
@@ -494,6 +490,52 @@ def _slide_source(frame: str) -> str:
     """A generated LaTeX frame in the normal editable slide format: file header, version, the frame (CRLF)."""
     frame = frame.strip().replace("\r\n", "\n").replace("\r", "\n")
     return slide_ids.build_new_slide_header() + "\r\n".join([r"\setSlideVersion{1-0-0}", frame, ""])
+
+
+# -- slide references ------------------------------------------------------------------------------------------
+
+REFERENCE_CHECK_TIMEOUT_S = 30.0
+
+
+def _run_reference_check(check: Callable[[frozenset[str]], list[str]], ids: frozenset[str]) -> list[str]:
+    """check(ids), given REFERENCE_CHECK_TIMEOUT_S to answer: a check stuck on an offline share must not hang the
+    worker that replaces the slide. A late answer is dropped (its thread is a daemon and ends with the program)."""
+    outcome: dict = {}
+
+    def run() -> None:
+        try:
+            outcome["lines"] = check(ids)
+        except BaseException as exc:        # handed to the caller, which reports it
+            outcome["error"] = exc
+
+    thread = threading.Thread(target=run, daemon=True, name="slide-reference-check")
+    thread.start()
+    thread.join(REFERENCE_CHECK_TIMEOUT_S)
+    if thread.is_alive():
+        raise plugin_api.ReferenceCheckUnavailable(f"it did not answer within {REFERENCE_CHECK_TIMEOUT_S:.0f} seconds")
+    if "error" in outcome:
+        raise outcome["error"]
+    return outcome["lines"]
+
+
+def plugin_slide_references(loaded: list, ids: frozenset[str]) -> list[str]:
+    """What the loaded plugins say still refers to these slide IDs, one line each, led by the plugin's name. A
+    check that cannot tell, or raises, refuses with ReferenceCheckUnavailable naming the plugin."""
+    lines = []
+    for p in loaded:
+        if p.state != "loaded":
+            continue
+        name = p.manifest.name if p.manifest else p.id
+        for check in p.contributions.slide_reference_checks:
+            try:
+                lines.extend(f"{name}: {line}" for line in _run_reference_check(check, ids))
+            except plugin_api.ReferenceCheckUnavailable as e:
+                raise plugin_api.ReferenceCheckUnavailable(f"{name} cannot tell whether it uses these slides: {e}") from e
+            except Exception as e:
+                logging.getLogger(f"slidemage.plugins.{p.id}").exception("slide reference check raised")
+                raise plugin_api.ReferenceCheckUnavailable(
+                    f"{name} cannot tell whether it uses these slides ({type(e).__name__}: {e})") from e
+    return lines
 
 
 # -- render priority -------------------------------------------------------------------------------------------

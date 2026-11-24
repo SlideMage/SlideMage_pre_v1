@@ -58,7 +58,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Callable, Optional
 
-from .fileio import read_json, sha256_file, write_json
+from .fileio import read_json, sha256_file, write_json, write_texts
 from .progress import Progress
 from .project import ProjectContext
 
@@ -347,30 +347,18 @@ def apply_update(ctx: ProjectContext, part: Part, app_version: str,
     return backup
 
 
-def _read_ids(csv_path: Path) -> list[str]:
-    try:
-        lines = csv_path.read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return []
-    return [line.strip().strip('"') for line in lines[1:] if line.strip()]
-
-
 def _merge_slide_ids(project_root: Path, part: Part) -> None:
-    """Append the manual's slide ids the project's slide_ids.csv lacks, in
-    slide_ids.append_slide_id()'s format (quoted, CRLF)."""
-    csv_path = project_root / "slide_ids.csv"
-    have = {i.lower() for i in _read_ids(csv_path)}
-    manual_ids = {Path(rel).name.split("-", 1)[0] for rel in part.bundle_hashes
-                  if rel.startswith("slides/")}
-    missing = [i for i in _read_ids(part.source / "slide_ids.csv")
-               if i in manual_ids and i.lower() not in have]
-    if not missing:
-        return
-    if not csv_path.exists():
-        csv_path.write_text('"id"\r\n', encoding="utf-8", newline="")
-    with open(csv_path, "a", encoding="utf-8", newline="") as f:
-        for slide_id in missing:
-            f.write(f'"{slide_id}"\r\n')
+    """Append the manual's slide IDs missing from the captured project registry."""
+    from . import slide_ids
+
+    path = project_root / "slide_ids.csv"
+    before = slide_ids.read_registry(path)
+    have = {i.casefold() for i in slide_ids.ids_from_csv(before)}
+    manual_ids = {Path(rel).name.split("-", 1)[0] for rel in part.bundle_hashes if rel.startswith("slides/")}
+    bundled = slide_ids.read_registry(part.source / path.name)
+    missing = [i for i in slide_ids.ids_from_csv(bundled) if i in manual_ids and i.casefold() not in have]
+    if missing:
+        write_texts({path: (before, slide_ids.append_ids(before, missing))})
 
 
 def _merge_image_descriptions(ctx: ProjectContext, part: Part) -> None:

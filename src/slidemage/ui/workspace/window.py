@@ -144,7 +144,14 @@ class WorkspaceWindow(QMainWindow):
         if updater.can_self_update():
             updater.remove_leftover_binary(Path(sys.executable))
             if updater.install_flavour() == updater.FOLDER:
-                updater.remove_leftover_folder(Path(sys.executable).parent)
+                kept = updater.remove_leftover_folder(Path(sys.executable).parent)
+                if kept:
+                    QTimer.singleShot(0, lambda: QMessageBox.warning(
+                        self, "Projects found in the old program folder",
+                        "An earlier update moved these projects along with the old program folder:\n\n"
+                        + "\n".join(f"  {path}" for path in kept)
+                        + "\n\nThe folder was kept. Move the projects out of it and open them from there; "
+                        "SlideMage then removes the old folder at a later start."))
 
         # Open Project... relaunches the process only after the same dirty
         # editor resolution used by closeEvent. That path has already
@@ -869,7 +876,7 @@ class WorkspaceWindow(QMainWindow):
         """Shared post-edit sequence for every deck edit through the slide list
         or a dialog -- header-sync in the background, rescan (which redraws the
         list), then log a summary line and tell the list, which keeps
-        the committed edit for Undo. Import and Add-block still supply only the old text."""
+        the committed edit for Undo."""
         with timing.span("after_deck_edit", summary=summary):
             run_in_background(self._regenerate_headers_bg, self._headers_regenerated, parent=self)
             with timing.span("after_deck_edit.resync"):
@@ -1020,7 +1027,7 @@ class WorkspaceWindow(QMainWindow):
     def open_add_slide_dialog(self, deck: Deck, insert_at: int, indent: str, **start) -> None:
         """The Add slide sheet for a place in `deck`; `start`: where, source, slide, target
         (AddSlideSheet)."""
-        AddSlideSheet(self, deck, insert_at, indent, is_dirty=self.centre.unsaved, **start).exec()
+        AddSlideSheet(self, deck, insert_at, indent, is_dirty=self.centre.is_dirty, **start).exec()
 
     def _build_snapshot_banner(self) -> Optional[QLabel]:
         """A line above the tabs when the open project is a deck snapshot:

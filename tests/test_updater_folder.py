@@ -64,6 +64,50 @@ def test_a_zip_without_the_binary_or_with_unsafe_paths_is_refused(tmp_path):
     assert not (tmp_path / "app.update").exists() and not (tmp_path / "evil.exe").exists()
 
 
+def make_project(folder):
+    folder.mkdir(parents=True)
+    (folder / "slide_ids.csv").write_text("id\n", encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("where", ["SlideMage-folder/SlideMage-linux", "SlideMage-folder.old/deep/course"])
+def test_an_update_is_refused_while_a_project_lies_in_the_folders_it_replaces(tmp_path, where):
+    # Issue #85: the swap moved a project inside the program folder to "<folder>.old", and the next start deleted it.
+    install = tmp_path / "SlideMage-folder"
+    install.mkdir()
+    project = make_project(tmp_path / where)
+    zip_path = make_zip(tmp_path / "u.zip", {"app/SlideMage.exe": b"new"})
+    with pytest.raises(updater.UpdateError, match="Move the projects") as caught:
+        updater.stage_folder_update(zip_path, install, "SlideMage.exe")
+    assert str(project) in str(caught.value)
+    assert not (tmp_path / "SlideMage-folder.update").exists()
+
+
+def test_the_bundled_example_is_no_project_but_one_next_to_it_is(tmp_path):
+    # The folder build ships the example project as _internal/slidemage_template/example/slide_ids.csv.
+    install = tmp_path / "SlideMage-folder"
+    make_project(install / "_internal" / "slidemage_template" / "example")
+    zip_path = make_zip(tmp_path / "u.zip", {"app/SlideMage.exe": b"new"})
+    assert updater.stage_folder_update(zip_path, install, "SlideMage.exe") == tmp_path / "SlideMage-folder.update"
+    make_project(tmp_path / "SlideMage-folder.old" / "_internal" / "slidemage_template" / "example")
+    assert updater.remove_leftover_folder(install) == []
+    assert not (tmp_path / "SlideMage-folder.old").exists()
+    project = make_project(install / "course")
+    assert updater.projects_in(install) == [project]
+
+
+def test_the_leftover_folder_is_kept_while_it_holds_a_project(tmp_path):
+    install = tmp_path / "SlideMage-folder"
+    old = tmp_path / "SlideMage-folder.old"
+    project = make_project(old / "SlideMage-linux")
+    (project / "slides").mkdir()
+    assert updater.remove_leftover_folder(install) == [project]
+    assert (project / "slide_ids.csv").is_file() and (project / "slides").is_dir()
+    (project / "slide_ids.csv").unlink()
+    assert updater.remove_leftover_folder(install) == []
+    assert not old.exists()
+
+
 def test_the_helper_script_waits_for_the_process_swaps_and_starts_the_new_version(tmp_path):
     install, staging = tmp_path / "SlideMage-folder", tmp_path / "SlideMage-folder.update"
     name, text = updater.swap_script(install, staging, "SlideMage.exe", 4242, ["--project", "D:/p"], windows=True)

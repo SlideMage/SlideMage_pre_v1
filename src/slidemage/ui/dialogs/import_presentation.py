@@ -5,17 +5,20 @@
 a worker; the sheet is the modal, so it shows the indicator and cannot be closed until the import ends."""
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import Optional
 
 from PySide6.QtWidgets import QComboBox, QFileDialog, QHBoxLayout, QLineEdit, QMessageBox, QVBoxLayout
 
-from ... import languages, slide_import
+from ... import deck_editor, languages, slide_import
 from ...deck_scan import Deck, scan_decks
 from ...progress import Progress
 from .. import background
 from ..kit.tokens import SPACE
 from ..kit.widgets import BusyIndicator, Button, Field, ModalSheet, SegmentedControl, Surface, caption
+
+_log = logging.getLogger(__name__)
 
 DESCRIPTION = (
     "Imports each slide of a PowerPoint (.pptx) or OpenDocument Presentation (.odp) file as a new "
@@ -52,7 +55,7 @@ class ImportPresentationSheet(ModalSheet):
         self.deck_combo = QComboBox()
         for deck in self._decks:
             self.deck_combo.addItem(deck.name, deck)
-        index = self.deck_combo.findText(current.name) if current is not None else -1
+        index = next((i for i, deck in enumerate(self._decks) if current and deck.path == current.path), -1)
         self.deck_combo.setCurrentIndex(max(index, 0))
         layout.addWidget(Field("Add to deck", self.deck_combo))
         codes = languages.project_languages(self.app.project).codes
@@ -80,13 +83,21 @@ class ImportPresentationSheet(ModalSheet):
             QMessageBox.critical(self, "Import", "This project has no active decks to import into.")
             return
         source = Path(self.file_edit.text())
-        ctx, previous_text = self.app.project, deck.text
+        ctx = self.app.project
+        if self.app.centre.is_dirty(deck.path):
+            QMessageBox.critical(self, "Import", f"{deck.path.name} has unsaved edits. Save them before importing.")
+            return
+        workspace = self.app.assistant.workspace
+
+        def is_dirty(path: Path) -> bool:
+            return workspace.on_gui(lambda: self.app.centre.is_dirty(path), True)
         language = self.language.current() or languages.project_languages(ctx).codes[0]
         self._set_running(True)
         self.busy.start(f"Reading {source.name}…")
         self._worker = background.run_in_background_with_progress(
-            lambda report: slide_import.import_presentation(ctx, source, deck, language, log=report, on_progress=report),
-            self._on_progress, lambda summary, error: self._on_imported(summary, error, source, deck, previous_text),
+            lambda report: slide_import.import_presentation(
+                ctx, source, deck, language, log=report, on_progress=report, is_dirty=is_dirty),
+            self._on_progress, lambda summary, error: self._on_imported(summary, error, source, deck),
             parent=self, busy_reason="importing slides")
 
     def _set_running(self, running: bool) -> None:
@@ -100,7 +111,7 @@ class ImportPresentationSheet(ModalSheet):
         else:
             self.app.log(value)
 
-    def _on_imported(self, summary, error, source: Path, deck: Deck, previous_text: str) -> None:
+    def _on_imported(self, summary, error, source: Path, deck: Deck) -> None:
         self._worker = None
         self.busy.finish()
         self._set_running(False)
@@ -111,7 +122,20 @@ class ImportPresentationSheet(ModalSheet):
         if summary.skipped_blank:
             parts.append(f"({summary.skipped_blank} blank source slide(s) skipped)")
         self.accept()
-        self.app.after_deck_edit(deck.path, " ".join(parts), previous_text=previous_text)
+        message = " ".join(parts)
+        if summary.after is None:
+            self.app.log(message)
+            return
+        message += ". Undo keeps the library slides and their IDs."
+        entry = deck_editor.DeckUndo("Undo", {deck.path: (deck.text, summary.after)})
+        warning = summary.warning
+        try:
+            self.app.after_deck_edit(deck.path, message, previous_text=entry)
+        except Exception as exc:
+            _log.exception("Could not refresh the deck after import")
+            warning = " ".join(filter(None, (warning, f"Refresh failed: {exc}")))
+        if warning:
+            QMessageBox.warning(self.app, "Import saved", f"{message}\nWarning: {warning}")
 
     def reject(self) -> None:
         """No Cancel: a half-imported deck is worse than waiting (Escape and the close button end here too)."""

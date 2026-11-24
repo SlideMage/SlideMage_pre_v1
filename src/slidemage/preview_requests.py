@@ -90,6 +90,7 @@ class PreviewResult:
     error: str | None = None
     display_png: bytes | Path | None = None
     secondary_png: bytes | None = None
+    record: dict | None = None
     _artifact_owner: object | None = field(default=None, repr=False, compare=False)
 
     @classmethod
@@ -129,6 +130,7 @@ class RenderRequest:
         self.spec = None
         self.preview_result = None
         self._store_record = None
+        self._published_record = None
         self._artifact_owner = None
         self._delivered_artifact = None     # the fresh render before it is recorded (its PDF is in the temp folder)
         self._collector = None
@@ -140,7 +142,7 @@ class RenderRequest:
     def _result_of(self, artifact):
         result = PreviewResult.from_artifact(self.spec, artifact)
         return replace(result, status='cached' if self._store_record is not None else 'rendered',
-                       _artifact_owner=self._artifact_owner)
+                       record=self._store_record or self._published_record, _artifact_owner=self._artifact_owner)
 
     def _metrics_of(self, collector):
         metrics = collector.to_dict()
@@ -380,8 +382,9 @@ class RenderService:
                             raise RuntimeError('Render failed: the render has no pages (the slide is not typeset in this view)')
                         key = renderer.store_render(unit, pdf, pages, manifest, evidence)
                         stored = renderer.store.find(key) if key is not None else None
-                        if stored is not None:
-                            pages[-1] = renderer.store.page(stored, stored["pages"]) or pages[-1]
+                        if stored is not None and (stored_page := renderer.store.page(stored, stored["pages"])) is not None:
+                            pages[-1] = stored_page
+                            request._published_record = stored
                     except Exception as exc:
                         if background:
                             exc.preview_inputs = dependencies

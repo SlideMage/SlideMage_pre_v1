@@ -744,7 +744,7 @@ def test_the_pane_shows_the_choosers_current_and_previous_page(window, monkeypat
         QApplication.processEvents()
         time.sleep(.01)
     assert preview.model.adhoc.value is not None and preview._record is None
-    temporary = preview.model.adhoc.value[1].toImage()
+    temporary = preview._page.pixmap.toImage()
     source = target.source_path.read_text(encoding='utf-8')
     try:
         for state, count in (('current', 2), ('previous', 2), ('current', 3)):

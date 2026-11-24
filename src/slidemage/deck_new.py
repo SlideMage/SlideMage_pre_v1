@@ -7,9 +7,11 @@ Same header as the manual's deck, so it compiles from the project root or from d
 `\\graphicspath` fallbacks, see README.md, "Directory layout")."""
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from . import deck_duplicate
+from .fileio import write_texts
 from .project import ProjectContext
 
 DECK_TEXT = r"""% !TeX program = lualatex
@@ -59,7 +61,7 @@ def new_deck(ctx: ProjectContext, name: str, template: str, group: str = "") -> 
     reason = deck_duplicate.is_valid_deck_name(name, ctx.decks_dir)
     if reason is not None:
         raise ValueError(reason)
-    ctx.decks_dir.mkdir(parents=True, exist_ok=True)
     dest = ctx.decks_dir / f"{name}.tex"
-    dest.write_text(deck_text(name, template, group), encoding="utf-8")
+    text = deck_text(name, template, group).replace("\n", os.linesep)
+    write_texts({dest: (None, text)})
     return dest
