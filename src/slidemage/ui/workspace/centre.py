@@ -758,7 +758,7 @@ class CentreColumn(QFrame):
             text = slide_source.read_slide_source(current)[0]
             # Plan from the unsaved edits so Overwrite can ask before saving them.
             if open_current is not None and open_current.dirty:
-                text, _freeze_as = slide_versioning.prepare_autosave(current, id_slug, text, open_current.editor.text())
+                text = slide_versioning.autosave_text(current, id_slug, text, open_current.editor.text())
             new, base = slide_versioning.plan_update(current, id_slug, text, "patch")
         except (ValueError, OSError) as exc:
             QMessageBox.information(self.app, "Update version", str(exc))

@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 from .project import ProjectContext
-from .fileio import Edits, StaleFileError as StaleFileError, write_texts
+from .fileio import Edits, StaleFileError as StaleFileError, read_text_exact, write_texts
 from .deck_scan import DOCUMENT_BEGIN_LINE_RE, DOCUMENT_END_RE, Chapter, Deck, parse_chapters, SECTION_RE, find_decktags
 from .slide_language import FROZEN_RE, current_name, frozen_name
 from .tex_source import COMMENT_RE, INPUT_RE, is_commented
@@ -438,7 +438,10 @@ def format_call(macro: str, id_slug: str, version: Optional[str] = None, conditi
 
 
 def apply(deck_path: Path, expected_text: str, mutate) -> str:
-    """Commit a rewrite based on the caller's exact snapshot."""
+    """Commit a rewrite based on the caller's exact snapshot. A deck changed since then is refused before
+    `mutate` runs, so its offsets are never applied to other text."""
+    if read_text_exact(deck_path) != expected_text:
+        raise StaleFileError(f"{deck_path.name} changed on disk since it was last loaded -- reload the deck and retry.")
     new_text = mutate(expected_text)
     write_texts({deck_path: (expected_text, new_text)})
     return new_text
