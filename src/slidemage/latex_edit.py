@@ -19,7 +19,7 @@ import struct
 from typing import NamedTuple, Optional
 from urllib.parse import quote, urlsplit
 
-from . import slide_import
+from . import deck_editor, slide_import
 from .tex_source import COMMENT_RE, braced_argument
 
 # The editor's tab width: Settings -> General stores it under this key.
@@ -100,8 +100,7 @@ def _code_part(line: str) -> str:
 _SECTIONING = ("section", "subsection", "subsubsection")
 _DOCUMENT_END_RE = re.compile(r"^\\end\{document\}")
 _SECTIONING_RE = re.compile(r"^\\(section|subsection|subsubsection)(?![a-zA-Z@])")
-_DECK_CALL_RE = re.compile(r"^\\(?:SMReview|slide|slidefinal|slideversion|omitslide|omitslideversion|conditionalslide"
-                           r"|slidestep)(?![a-zA-Z@])")
+_DECK_CALL_RE = deck_editor.DECK_CALL_RE
 
 
 def _indent_width(line: str) -> int:
