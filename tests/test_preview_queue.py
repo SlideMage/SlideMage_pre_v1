@@ -903,7 +903,7 @@ def test_palette_force_render_resolves_current_focus_when_preview_is_hidden(pane
 # -- the display cache: a return visit shows its page at once, while validation runs ----------------------
 
 
-def test_display_cache_holds_display_size_pages_within_its_byte_budget():
+def test_display_cache_holds_display_size_pages_within_its_byte_budget(qapp):
     from PySide6.QtGui import QPixmap
     cache = preview_view.DisplayCache()
     big = cache.put(("a",), QPixmap(2560, 1440), 0, None, "")
