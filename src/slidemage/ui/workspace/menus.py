@@ -187,7 +187,7 @@ MENU_BAR = (
                 ("Review", ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")),
                 ("", ("slide:readability",)),
                 ("", (Submenu("Section", ("section:*",)),)),
-                ("", ("slide:remove",)))),
+                ("", ("slide:rename", "slide:remove", "slide:delete")))),
     ("Prese&nt", (("", ("present", "present_here")),)),
     ("&Build", (("Compile PDF", COMPILE_PDF),
                 ("Accessible transcript", TRANSCRIPTS),

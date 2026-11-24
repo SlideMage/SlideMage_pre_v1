@@ -311,6 +311,12 @@ def test_the_review_mark_is_in_the_slide_menus_review_section(qapp):
     assert review == ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")
 
 
+def test_the_slide_menu_puts_rename_before_and_delete_after_remove_from_deck(qapp):
+    slide = next(sections for title, sections in MENU_BAR if title == "&Slide")
+    last = next(entries for header, entries in slide if "slide:remove" in entries)
+    assert last == ("slide:rename", "slide:remove", "slide:delete")
+
+
 def test_only_items_under_a_heading_are_set_in(qapp):
     from slidemage.ui.workspace.menus import INDENT_PAD
 
