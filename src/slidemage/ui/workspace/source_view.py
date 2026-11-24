@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...ai import routes
+from .version_bar import VersionState
 from ... import languages, latex_edit, slide_templates, slide_versioning, theme_colors, view_themes
 from ...latex_edit import ASKS, INSERT_BLOCK_COMMANDS, INSERT_COMMANDS, INSERT_LIST_COMMANDS, Insert, multilingual_for
 from ...selection import NO_SELECTION, Selection, SelectionError, capture
@@ -71,6 +72,7 @@ class SourcePane(Surface):
     restore_requested = Signal(object)   # Path of a frozen version to make current
     version_requested = Signal(str)      # id_slug: Update Version of that slide
     version_level_requested = Signal(str, str)      # id_slug, "patch" | "minor" | "major": Update Version at that level
+    version_state = Signal(object)       # a VersionState for the Preview's version buttons, None: none to show
     file_requested = Signal(object)      # Path of another file to show
     reference_added = Signal()           # an entry was added to SlideMage.bib
 
@@ -142,6 +144,7 @@ class SourcePane(Surface):
         self._spell_button.clicked.connect(lambda: self.set_spell_check(not spell_check.spell_check_on()))
         top.addWidget(self._spell_button)
         # Update version, and in the caret's menu the way back to the last version (revert_version).
+        self._version_here = True     # False while the Preview shows the version buttons (Split and Preview views)
         self._version_button = SplitButton("Update version")
         self._version_button.clicked.connect(self.update_version)
         self._revert_label = ("", True)
@@ -508,12 +511,18 @@ class SourcePane(Surface):
         self._spell_button.set_active(spell_check.spell_check_on())
         self._spell_button.set_faint(not spell_check.spell_check_on())
         self._spell_button.setToolTip(self._spell_tip(file))
-        self._version_button.setVisible(has and file.is_current_slide)
+        self._version_button.setVisible(has and file.is_current_slide and self._version_here)
         changes, why_not = self._changes_since_version(file) if has and file.is_current_slide else (False, "")
         self._version_button.setEnabled(changes and not read_only)
         self._version_button.setToolTip(VERSION_TIP if changes else why_not)
         if has and file.is_current_slide:
             self._set_revert_menu(file, changes and not read_only)
+            marker = slide_versioning.parse_marker(file.editor.text())
+            base = marker[0] if marker is not None else slide_versioning.DEFAULT_BASELINE
+            self.version_state.emit(VersionState(file.id_slug, slide_versioning.format_dot(base),
+                                                 changes and not read_only, why_not))
+        else:
+            self.version_state.emit(None)
         # Formatting is for slides: a deck's source and SlideMage.bib are edited as plain text.
         self._format_row.setVisible(not has or file.is_slide)
         self._format_row.setEnabled(has and not read_only)
@@ -635,6 +644,13 @@ class SourcePane(Surface):
         else:
             return
         self._update_toolbar()
+
+    def set_version_here(self, here: bool) -> None:
+        """Whether the toolbar carries the Update version button (the Source view alone); the Preview's buttons
+        replace it where the Preview is on show."""
+        if here != self._version_here:
+            self._version_here = here
+            self._update_toolbar()
 
     def update_version(self) -> None:
         file = self._current

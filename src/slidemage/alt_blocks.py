@@ -307,7 +307,10 @@ def clean_frame_title(raw_title: str) -> str:
     visible text kept (`Be kind\\ldots\\only<2->{ but clear}` -> "Be kind… but
     clear"; `\\alt<2>{a}{b}` -> "a"), remaining commands and braces removed.
     (2026-10-29, direct request: the slide list showed the raw `\\only<2->{...}`.)"""
-    title = _PAUSE_RE.sub("", raw_title)
+    # a line break (two backslashes, optionally with * or [2mm]) is a space: without this its second backslash and the
+    # word after it were taken for a command and dropped ("beyond<break>general financial" -> "beyond\ financial")
+    title = re.sub(r"\\\\\*?(?:\[[^\]]*\])?", " ", raw_title)
+    title = _PAUSE_RE.sub("", title)
     while True:
         match = _OVERLAY_WRAPPER_RE.search(title)
         if not match:

@@ -56,13 +56,21 @@ from ..kit.tokens import SPACE, RADIUS_SM
 from ..kit import kit_qss as q
 from ..kit.review_mark import paint_review_mark
 from ..kit.tokens import Tokens
-from ..kit.widgets import Button, Chip, PopoverMenu, SplitButton, Surface, clear_layout
+from .version_bar import VersionBar
+from ..kit.widgets import Button, Chip, ElidedLabel, PopoverMenu, SplitButton, Surface, clear_layout
 from . import render_check
 from .menus import VIEW_LABELS
 from .reveal_bar import RevealBar, RowSpec
 from .state import VIEWS, WorkspaceState
 
 PAGE_ASPECT = 16 / 9
+PAGE_MIN_WIDTH = 320
+TITLE_MAX = 90      # characters of a slide's title shown in the footer; the rest is cut off
+
+
+def shortened(title: str) -> str:
+    """A title longer than TITLE_MAX characters, cut off with "…"."""
+    return title if len(title) <= TITLE_MAX else title[:TITLE_MAX - 1].rstrip() + "…"
 PANE_SIDE_MARGIN = SPACE.xl    # the Preview's margin left and right (chips, page, footer)
 PAGE_SIDE_INSET = 8      # the page inside its area, left and right: the shadow's room
 PROBE_MS = 1500          # idle time before the step bar counts a slide's steps in the background
@@ -324,7 +332,7 @@ class PageView(QWidget):
         self.dimmed = False     # the page of the slide shown before, kept faint while the new one loads
         self.badge = ""         # a short note drawn on the page's top-right corner
         self.review = ("", "")  # the watermark's text and note for a slide its deck marks as under review
-        self.setMinimumSize(320, 180)
+        self.setMinimumSize(PAGE_MIN_WIDTH, 180)
         self.render_button = Button("Render now", "primary", self)
         self.render_button.hide()
 
@@ -354,6 +362,8 @@ class PageView(QWidget):
 
     def _page_rect(self) -> QRectF:
         aspect = self.pixmap.width() / self.pixmap.height() if self.pixmap else PAGE_ASPECT
+        if abs(aspect / PAGE_ASPECT - 1) < 0.01:
+            aspect = PAGE_ASPECT      # a page rounded to whole pixels is still the 16:9 page: no change of size between slides
         # 8 px at the sides is room for the shadow (6 px): in a narrow Split view the width sets the page's size.
         area = QRectF(self.rect()).adjusted(PAGE_SIDE_INSET, 24, -PAGE_SIDE_INSET, -24)
         width = min(area.width(), area.height() * aspect)
@@ -428,6 +438,10 @@ class PreviewPane(Surface):
     partner_requested = Signal(object)   # the language chip: the Path of the slide's file in the other language
     compile_requested = Signal(str)      # the deck-context chip: compile the deck in this view
     slide_requested = Signal(int)        # the wheel ran past the first/last reveal step: -1 the slide before, +1 after
+    version_revert_requested = Signal(str)       # the version buttons (version_bar): id_slug
+    version_overwrite_requested = Signal(str)
+    version_level_requested = Signal(str, str)   # id_slug, level
+    version_new_slide_requested = Signal(str)
     _finished = Signal(object)    # a _Job, from the worker thread
     _batch_progressed = Signal(object)
     _batch_finished = Signal(object, str)
@@ -538,9 +552,13 @@ class PreviewPane(Surface):
         self._settle.setSingleShot(True)
         self._settle.setInterval(SETTLE_MS)
         self._settle.timeout.connect(self._settled)
+        self._version_state = None                   # the Source view's VersionState (version_bar)
         self._chips_built: Optional[list] = None     # what the chips were built from, and the menu: a poll finds
         self._menu_built: Optional[tuple] = None     # them unchanged and leaves them
 
+        # The pane's width never depends on what it shows (a long title, chip, notice or step label): an explicit minimum
+        # replaces the layout's, so the slide list beside it cannot be pushed narrower when a slide's content arrives.
+        self.setMinimumWidth(PAGE_MIN_WIDTH + 2 * PANE_SIDE_MARGIN)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(PANE_SIDE_MARGIN, SPACE.xl, PANE_SIDE_MARGIN, SPACE.xl)
         layout.setSpacing(SPACE.md)
@@ -557,9 +575,18 @@ class PreviewPane(Surface):
         notice.addWidget(library)
         self._block_notice.hide()
         layout.addWidget(self._block_notice)
+        top = QHBoxLayout()
+        top.setSpacing(SPACE.md)
         self._chips = QHBoxLayout()
         self._chips.setSpacing(SPACE.sm)
-        layout.addLayout(self._chips)
+        top.addLayout(self._chips, 1)
+        self._versions = VersionBar(lambda: self.app.theme.tokens)      # top right: Revert, Overwrite, Patch, Minor, Major
+        self._versions.revert_requested.connect(self.version_revert_requested)
+        self._versions.overwrite_requested.connect(self.version_overwrite_requested)
+        self._versions.level_requested.connect(self.version_level_requested)
+        self._versions.new_slide_requested.connect(self.version_new_slide_requested)
+        top.addWidget(self._versions)
+        layout.addLayout(top)
         self._page = PageView(lambda: self.app.theme.tokens)
         self._page.render_button.clicked.connect(self.render_now)
         self._page.wheeled.connect(self._on_wheel)
@@ -577,11 +604,11 @@ class PreviewPane(Surface):
 
         # The status line (the outdated/rendering notice, its button) keeps its height when nothing is shown, so the
         # slide above it does not jump when the next slide has a notice and the last one had none.
-        self._status_row = QWidget()
+        self._status_row = Surface()
         status = QHBoxLayout(self._status_row)
         status.setContentsMargins(0, 0, 0, 0)
         status.setSpacing(SPACE.md)
-        self._status_chip = Chip("", "muted")
+        self._status_chip = Chip("", "muted", elide=True)   # a long notice shortens, it does not widen the pane
         status.addWidget(self._status_chip)
         self._status_button = Button("Render now", "secondary", compact=True)
         self._status_button.clicked.connect(self._status_clicked)
@@ -604,7 +631,7 @@ class PreviewPane(Surface):
         footer.setSpacing(SPACE.xl)
         self._id = QLabel()
         self._id.setObjectName(q.PREVIEW_ID)
-        self._name = QLabel()
+        self._name = ElidedLabel()      # a long title (a title slide's) is cut with …, it does not widen the pane
         self._name.setObjectName(q.PREVIEW_TITLE)
         footer.addWidget(self._id)
         footer.addWidget(self._name, 1)
@@ -661,6 +688,17 @@ class PreviewPane(Surface):
         self._language = language
         self._shown_mtime = mtime
         self._refresh()
+
+    def set_version_state(self, state) -> None:
+        """The version buttons for the slide in the Source view (a VersionState), None to hide them."""
+        self._version_state = state
+        self._show_versions()
+
+    def _show_versions(self) -> None:
+        """Shown for the current file of the slide on show, not for a frozen version or another slide."""
+        state, target = self._version_state, self._target
+        shown = state is not None and target is not None and not target.version and state.id_slug == target.id_slug
+        self._versions.set_state(state if shown else None)
 
     @property
     def target_path(self) -> Optional[Path]:
@@ -1036,7 +1074,7 @@ class PreviewPane(Surface):
             for icon, text, tone, tooltip, jump, compile_view in chips:
                 # Made in the pane: a widget without a parent is briefly a window of its own, and that closes any open
                 # menu or popup.
-                chip = Chip(text, tone, icon, self, pressable=jump is not None or compile_view is not None)
+                chip = Chip(text, tone, icon, self, pressable=jump is not None or compile_view is not None, elide=True)
                 chip.setToolTip(tooltip)
                 if jump is not None:
                     chip.clicked.connect(lambda path=jump: self._show_partner(path))
@@ -1045,8 +1083,10 @@ class PreviewPane(Surface):
                 self._chips.addWidget(chip)
             self._chips.addStretch(1)
 
+        self._show_versions()
         self._id.setText(target.bare_id if target else "")
-        self._name.setText(self._title if target else "")
+        self._name.set_full_text(shortened(self._title) if target else "")
+        self._name.setToolTip(self._title if target else "")
         self._render.setVisible(target is not None)
         self._render.setEnabled(target is not None)
         hidden = target is not None and (target.hidden or (row is not None and row.hidden))
@@ -1079,7 +1119,12 @@ class PreviewPane(Surface):
                 if not busy_here:
                     self._render_context_slide(target)
             else:
-                self._page.show_image(found[0], SOURCE_CHANGED if found[2] == SOURCE_CHANGED else "")
+                if self._awaiting_step(target) and self._page.pixmap is not None:
+                    # The slide opens at a step picked before (the first, scrolled in from the one before): the stored page
+                    # is its final state, so it is not shown for the instant until the step's own page is read.
+                    self._page.keep_dimmed()
+                else:
+                    self._page.show_image(found[0], SOURCE_CHANGED if found[2] == SOURCE_CHANGED else "")
                 if found[2]:
                     status, tone, icon, can_render = found[2], "info" if found[1] else "warning", "edit_note", not found[1]
                 elif not found[1]:
@@ -1154,6 +1199,13 @@ class PreviewPane(Surface):
             while len(self._scans) > 64:
                 self._scans.pop(next(iter(self._scans)))
         return scan
+
+    def _awaiting_step(self, target: PreviewTarget) -> bool:
+        """Whether the slide is to open at a step picked before, whose page is not read yet."""
+        if self._step_choice.get(target.source_path) is None:
+            return False
+        key, _text, _draft, scan = self._current_steps(target)
+        return key not in self._step_pages and scan.may_reveal and key not in self._step_failed
 
     def _current_steps(self, target: PreviewTarget):
         """(key, text, draft, scan) of the page list that belongs to what the pane shows now."""

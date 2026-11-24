@@ -42,3 +42,11 @@ def test_the_keys_are_not_prose_but_title_and_subtitle_are():
     assert any("Research hooks" in t for t in texts)
     assert any("The test deck" in t for t in texts)
     assert not any("First University" in t or "Journal of Tests" in t for t in texts)
+
+
+def test_a_line_break_in_a_title_is_a_space_not_a_command():
+    from slidemage.alt_blocks import clean_frame_title
+    raw = r"Predicts investment behavior beyond\\general financial literacy"
+    assert clean_frame_title(raw) == "Predicts investment behavior beyond general financial literacy"
+    assert clean_frame_title(r"A\\[2mm]B\\*C") == "A B C"
+    assert clean_frame_title(r"Be kind\ldots\only<2->{ but clear}") == "Be kind… but clear"

@@ -287,3 +287,15 @@ def test_the_tab_flags_a_withdrawn_version(app, tmp_path, monkeypatch):    # noq
     assert PluginsTab(app).rows["hello"].withdrawn_label is None
     (loader.plugins_dir() / catalogue.CACHE_NAME).unlink()
     assert PluginsTab(app).rows["hello"].withdrawn_label is None            # no list: nothing known
+
+
+def test_help_check_for_updates_offers_a_plugin_update_even_when_updates_are_off(window, work_calls):
+    updater.set_update_mode("off")
+    maintenance.on_plugin_updates_done(window, maintenance.plugin_update_work("ask"), manual=True)
+    assert window.asked == [("Hello", "0.1.0", "0.2.0")] and work_calls["installed"] == []
+
+
+def test_help_check_for_updates_says_when_the_plugins_are_up_to_date(window, work_calls, monkeypatch):
+    monkeypatch.setattr(catalogue, "fetch", lambda timeout=10: parsed(entry("hello", "Hello", version="0.1.0")))
+    maintenance.on_plugin_updates_done(window, maintenance.plugin_update_work("ask"), manual=True)
+    assert window.asked == [] and any("up to date" in text for text, _ in window.toast.shown)
