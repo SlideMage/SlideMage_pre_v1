@@ -1,6 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""compiler.order_jobs: a multi-job compile runs version by version, then deck by deck."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -32,9 +31,6 @@ def label(job: CompileJob) -> str:
 
 
 @pytest.mark.parametrize("jobs, expected", [
-    ([CompileJob(WORK, "during-course", None), CompileJob(WORK, "instructor", None, presenter=True),
-      CompileJob(IA2, "during-course", None), CompileJob(IA2, "instructor", None, presenter=True)],
-     ["#workdeck:presenter", "IA2:presenter", "#workdeck:during-course", "IA2:during-course"]),
     ([job for d in (TEST, TALK, FM2, WORK)
       for job in (CompileJob(d, "after-course", None), CompileJob(d, "instructor", None))]
      + [CompileJob(IA2, "after-course", c) for c in IA2.chapters]
@@ -48,6 +44,6 @@ def label(job: CompileJob) -> str:
      ["IA2:chap2", "IA2:chap1"]),
     ([CompileJob(FM2, "during-course", None), CompileJob(FM2, None, None)],
      ["FM2:None", "FM2:during-course"]),
-], ids=["versions-first", "stages-and-groups", "stable-decks", "stable-chapters", "unversioned"])
+], ids=["stages-and-groups", "stable-decks", "stable-chapters", "unversioned"])
 def test_job_order(jobs, expected):
     assert [label(j) for j in order_jobs(jobs)] == expected

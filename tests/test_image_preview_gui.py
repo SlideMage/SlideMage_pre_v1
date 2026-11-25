@@ -1,15 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Images page's picture of a tikz illustration is rendered off the GUI thread: the page shows
-"Rendering the illustration…" at once and the picture when LaTeX is done (2026-11-16: the page hung for
-40 s and more while an illustration compiled on the GUI thread)."""
+"""Illustration rendering stays off the GUI thread and handles closed previews."""
 from __future__ import annotations
 
 import threading
 import time
 
 import pytest
-from PySide6.QtGui import QColor, QImage
+from conftest import wait_until
+from PySide6.QtGui import QImage
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QLabel
 
@@ -26,16 +25,8 @@ def pictures(widget):
     return [label for label in widget.findChildren(QLabel) if label.pixmap() is not None and not label.pixmap().isNull()]
 
 
-def wait_for(condition, seconds=5.0):
-    deadline = time.monotonic() + seconds
-    while not condition() and time.monotonic() < deadline:
-        QTest.qWait(10)
-    return condition()
-
-
 @pytest.fixture
 def renders(monkeypatch):
-    """A fresh renderer for each test, and a preview_for that waits until the test lets it go."""
     monkeypatch.setattr(image_preview, "_renders", None)
     release, threads, calls = threading.Event(), [], []
 
@@ -55,7 +46,7 @@ def renders(monkeypatch):
 def test_an_illustration_renders_in_the_background_and_then_shows(qapp, ctx, tmp_path, renders):
     png = tmp_path / "pic.png"
     image = QImage(40, 20, QImage.Format.Format_RGB32)
-    image.fill(QColor("white"))
+    image.fill(0xffffffff)
     image.save(str(png))
     renders.result = image_review.Preview(png)
     logged = []
@@ -66,14 +57,14 @@ def test_an_illustration_renders_in_the_background_and_then_shows(qapp, ctx, tmp
     assert texts(preview) == [RENDERING] and preview.rendering
     second = ImagePreview(ctx, "tikz:abc", logged.append)       # the same one asked again: one render
     renders.release.set()
-    assert wait_for(lambda: not preview.rendering and not second.rendering)
+    wait_until(lambda: not preview.rendering and not second.rendering)
     assert len(pictures(preview)) == 1 and RENDERING not in texts(preview)
     assert renders.calls == ["tikz:abc"] and renders.threads == ["illustration-renders"]
     assert "rendering tikz:abc" in logged                       # the log is written on the GUI thread
 
     again = ImagePreview(ctx, "tikz:abc", logged.append)        # rendered before: the picture at once
     assert not again.rendering and len(pictures(again)) == 1
-    assert wait_for(lambda: len(renders.calls) == 2)            # ... and checked again in the background
+    wait_until(lambda: len(renders.calls) == 2)            # ... and checked again in the background
     for widget in (preview, second, again):
         widget.deleteLater()
 
@@ -85,7 +76,7 @@ def test_a_failed_render_says_why_and_a_closed_preview_is_left_alone(qapp, ctx, 
     QTest.qWait(10)                                             # deleted before the render is done
     shown = ImagePreview(ctx, "tikz:bad", lambda line: None)
     renders.release.set()
-    assert wait_for(lambda: not shown.rendering)
+    wait_until(lambda: not shown.rendering)
     assert any("PGF Math Error" in text for text in texts(shown)) and not pictures(shown)
     shown.deleteLater()
 
@@ -93,7 +84,7 @@ def test_a_failed_render_says_why_and_a_closed_preview_is_left_alone(qapp, ctx, 
 def test_an_ordinary_image_is_shown_at_once(qapp, ctx, tmp_path, monkeypatch):
     png = tmp_path / "plain.png"
     image = QImage(10, 10, QImage.Format.Format_RGB32)
-    image.fill(QColor("white"))
+    image.fill(0xffffffff)
     image.save(str(png))
     monkeypatch.setattr(image_review, "preview_for", lambda ctx, reference, log=None: image_review.Preview(png, png))
     preview = ImagePreview(ctx, "media/plain.png", lambda line: None)
