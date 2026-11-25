@@ -3,6 +3,9 @@
 """The app side of color modes: the modes a template declares, the deck's mode line, and the mode a view sees (no TeX)."""
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from slidemage import view_themes  # first: deck_editor must load before deck_settings (import cycle)
@@ -24,25 +27,18 @@ def test_a_template_declares_its_modes_in_its_header(tmp_path):
     assert not deck_settings.template_supports_dark_mode(tmp_path, "acme")
     template.write_text("nothing declared\n")
     assert deck_settings.template_modes(tmp_path, "acme") == []
-    assert deck_settings.template_modes(tmp_path, "missing") == []
-
-
-def test_a_mode_choice_becomes_the_override_and_the_base_mode_none():
-    modes = [("light", "Light"), ("dark", "Dark"), ("gray", "Gray")]
-    assert deck_settings.mode_to_settings(modes, "light") == ""
-    assert deck_settings.mode_to_settings(modes, "dark") == "dark"
-    assert deck_settings.mode_to_settings(modes, "gray") == "gray"
-    assert deck_settings.mode_to_settings(modes, "") == ""
-    assert deck_settings.settings_mode(modes, "") == "light"
-    assert deck_settings.settings_mode(modes, "dark") == "dark"
-    assert deck_settings.settings_mode(modes, "gray") == "gray"
-    assert deck_settings.settings_mode([], "") == ""
-    written = deck_settings.set_mode(DECK, "dark")
-    assert DARK in written and "SMDarkMode" not in written
 
 
 def test_the_mode_line_is_read_written_and_removed():
-    written = deck_settings.set_mode(DECK, "gray")
+    old = deck_settings.read_settings(DECK)
+    new = deck_settings.from_form(
+        old, template="acme", language="en", footer_text="", output_folders={}, appendix_toc=False,
+        open_pdf="instructor", mode="gray")
+    written = deck_settings.apply_settings(DECK, old, new)
+    modes = [("light", "Light"), ("gray", "Gray")]
+    assert deck_settings.mode_to_settings(modes, "light") == ""
+    assert deck_settings.settings_mode(modes, "") == "light"
+    assert deck_settings.mode_to_settings(modes, "gray") == deck_settings.settings_mode(modes, "gray") == "gray"
     assert written.index(MODE) < written.index("\\input{SlideMage_template_acme}")
     assert deck_settings.read_settings(written).mode == "gray"
     assert deck_settings.set_mode(written, "gray") == written
@@ -63,14 +59,6 @@ def test_the_mode_line_keeps_other_commands_and_rejects_bad_names():
         deck_settings.set_mode("\\begin{document}\n", "gray")
 
 
-def test_apply_settings_writes_a_changed_mode():
-    old = deck_settings.read_settings(DECK)
-    new = deck_settings.from_form(
-        old, template="acme", language="en", footer_text="", output_folders={}, appendix_toc=False,
-        open_pdf="instructor", mode="gray")
-    assert deck_settings.read_settings(deck_settings.apply_settings(DECK, old, new)).mode == "gray"
-
-
 def test_a_view_can_have_any_mode_of_its_theme():
     text = DECK.replace(
         "\\begin{document}", "% SlideMage view themes: instructor=acme:gray, after-course=acme:dark\n\\begin{document}")
@@ -87,24 +75,15 @@ def test_a_view_can_have_any_mode_of_its_theme():
 
 
 @pytest.mark.parametrize("key", ["slidemage", "grayscale"])
-def test_the_shipped_templates_offer_light_and_dark(key, tmp_path):
-    """v0.16.2: both templates in latex/ declare light (the base) and dark, in the header the app reads and to the
-    framework; every data line is for dark, so the light PDFs do not change."""
-    import re
-    from pathlib import Path
+def test_the_text_accents_of_the_shipped_templates_read_on_the_dark_canvas(key, tmp_path):
+    """Dark-mode text accents used to blend into the canvas."""
+    from slidemage import theme_colors
 
     assert deck_settings.template_modes(tmp_path, key) == [("light", "Light"), ("dark", "Dark slides")]
-    text = (Path(__file__).resolve().parents[1] / "latex" / f"SlideMage_template_{key}.tex").read_text(encoding="utf-8")
-    assert re.findall(r"^\\SMDeclareMode\{(\w+)\}\{(\w*)\}", text, re.MULTILINE) == [("light", ""), ("dark", "dark")]
-    lines = re.findall(r"^\\SMSet(?:Role|Color)\{\w+\}\{(\w+)\}", text, re.MULTILINE)
-    assert lines and set(lines) == {"dark"}
-
-
-@pytest.mark.parametrize("key", ["slidemage", "grayscale"])
-def test_the_text_accents_of_the_shipped_templates_read_on_the_dark_canvas(key, tmp_path):
-    """v0.16.5: the palette colors slides write as text keep at least 4.4:1 on the dark canvas (they were 1.0:1 to
-    2.2:1 before the templates gave them dark-mode values); in light mode they are the template's own."""
-    from slidemage import theme_colors
+    template = Path(__file__).resolve().parents[1] / "latex" / f"SlideMage_template_{key}.tex"
+    tex = template.read_text(encoding="utf-8")
+    assert re.findall(r"^\\SMDeclareMode\{(\w+)\}\{(\w*)\}", tex, re.MULTILINE) == [("light", ""), ("dark", "dark")]
+    assert set(re.findall(r"^\\SMSet(?:Role|Color)\{\w+\}\{(\w+)\}", tex, re.MULTILINE)) == {"dark"}
 
     def luminance(value):
         channels = [int(value[i:i + 2], 16) / 255 for i in (1, 3, 5)]

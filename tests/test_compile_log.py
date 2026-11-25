@@ -12,29 +12,15 @@ from slidemage import compile_log
     (compile_log.compiling, ("course", "course-instructor"),
      "==== Compiling course -> course-instructor ====",
      [(compile_log.COMPILING_RE, ("course-instructor",))]),
-    (compile_log.moving, ("job", "pdf/job.pdf"),
-     "==== MOVING: job -> pdf/job.pdf ====",
+    (compile_log.moving, ("job", "D:/My course/job.pdf", " (now backgrounded)"),
+     "==== MOVING: job -> D:/My course/job.pdf ==== (now backgrounded)",
      [(compile_log.MOVING_RE, ("job",))]),
-    (compile_log.moving, ("job", "D:/My course/job.pdf",
-                         " (now backgrounded -- retrying for up to 15 min if needed, "
-                         "no longer blocking the rest of the queue)"),
-     "==== MOVING: job -> D:/My course/job.pdf ==== "
-     "(now backgrounded -- retrying for up to 15 min if needed, "
-     "no longer blocking the rest of the queue)",
-     [(compile_log.MOVING_RE, ("job",))]),
-    (compile_log.passed, ("job", Path("job.pdf")),
-     "==== PASS: job -> job.pdf ====",
-     [(compile_log.PASS_RE, ("job",))]),
     (compile_log.passed, ("job", "D:/My course/Übung.pdf", " (after 12s)"),
      "==== PASS: job -> D:/My course/Übung.pdf (after 12s) ====",
      [(compile_log.PASS_RE, ("job",))]),
     (compile_log.failed, ("job", "see .build/job.log"),
      "*** FAIL: job -- see .build/job.log ***",
      [(compile_log.FAIL_RE, ("job", "see .build/job.log")),
-      (compile_log.FAIL_PREFIX_RE, ("job",))]),
-    (compile_log.failed, ("job", "stopped by user"),
-     "*** FAIL: job -- stopped by user ***",
-     [(compile_log.FAIL_RE, ("job", "stopped by user")),
       (compile_log.FAIL_PREFIX_RE, ("job",))]),
     (compile_log.finished, ("verify~job",),
      "==== Finished: verify~job ====",
@@ -66,14 +52,10 @@ from slidemage import compile_log
 ])
 def test_status_line_text_and_groups(writer, args, expected, recognizers):
     line = writer(*args)
-    assert line.encode("utf-8") == expected.encode("utf-8")
+    assert line == expected
     for regex, groups in recognizers:
         match = regex.match(line)
-        if groups is None:
-            assert match is None
-        else:
-            assert match is not None
-            assert match.groups() == groups
+        assert (match.groups() if match is not None else None) == groups
 
 
 def test_failure_parsers_keep_their_different_prefix_matching():

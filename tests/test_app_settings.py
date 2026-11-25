@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The AI settings of this machine live in SlideMage's own folder, not in the project (v8.58.0)."""
+"""AI preferences are machine-wide, while deck preferences follow the project."""
 from __future__ import annotations
 
 from slidemage import app_settings
@@ -19,8 +19,9 @@ def _project_file(ctx):
     return read_json(ctx.settings_dir / "app_settings.json")
 
 
-def test_ai_settings_go_to_the_machine_and_the_rest_stays_in_the_project(tmp_path):
-    ctx = _project(tmp_path)
+def test_ai_settings_are_shared_across_projects_but_deck_settings_are_local(tmp_path):
+    ctx = _project(tmp_path / "one")
+    other = _project(tmp_path / "two")
     ai_profile.set_model_choice(ctx, ai_profile.OLLAMA, ai_profile.CHAT, "qwen3:8b")
     app_settings.set(ctx, app_settings.OLLAMA_HOST_SETTING_KEY, "http://gpu-box:11434")
     app_settings.set(ctx, "last_deck", "course")
@@ -28,18 +29,12 @@ def test_ai_settings_go_to_the_machine_and_the_rest_stays_in_the_project(tmp_pat
     machine = read_json(app_settings.machine_store_path())
     assert machine["ai_models"] == {"ollama": {"chat": "qwen3:8b"}} and machine["ollama_host"] == "http://gpu-box:11434"
     assert app_settings.get(ctx, "last_deck") == "course"
-    assert ai_profile.model_choice(ctx, ai_profile.OLLAMA, ai_profile.CHAT) == "qwen3:8b"
-
-
-def test_every_project_on_this_machine_sees_the_same_ai_settings(tmp_path):
-    one, two = _project(tmp_path / "one"), _project(tmp_path / "two")
-    app_settings.set(one, app_settings.OLLAMA_HOST_SETTING_KEY, "http://gpu-box:11434")
-    assert app_settings.peek_ollama_host(two) == "http://gpu-box:11434"
+    assert ai_profile.model_choice(other, ai_profile.OLLAMA, ai_profile.CHAT) == "qwen3:8b"
+    assert app_settings.peek_ollama_host(other) == "http://gpu-box:11434"
 
 
 def test_a_project_folder_that_refuses_new_files_does_not_stop_a_setting_change(tmp_path, monkeypatch, caplog):
-    """A synced folder whose client is not running refuses every new file ("[Errno 22] Invalid argument" with
-    Nextcloud's virtual files); the deck switch or window close that saved a preference raised it (2026-11-05)."""
+    """Nextcloud virtual files can reject writes with EINVAL, including during deck switches."""
     from slidemage import fileio
 
     ctx = _project(tmp_path)

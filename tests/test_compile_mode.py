@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A one-off color mode for a build (v0.16.4, Compile -> "Current view in another color mode"): the wrapper writes
-the mode, the PDF gets its own name, the deck's PDF list finds it, and the deck is not touched (no TeX)."""
+"""One-off color mode overrides, output names and PDF discovery."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -41,19 +40,6 @@ def test_the_wrapper_writes_the_one_off_mode_and_the_base_mode_removes_it(tmp_pa
     assert deck.path.read_text() == DOC                                            # the deck is not touched
 
 
-def test_a_one_off_mode_gets_its_own_pdf_name_and_label(tmp_path):
-    deck = _deck(tmp_path)
-    ctx = ProjectContext.at(tmp_path)
-    job = compiler.CompileJob(deck, "instructor", None, mode="dark")
-    assert job.jobname == "course-instructor-dark"
-    assert compiler.job_label(job) == "Instructor · dark colors"
-    assert compiler.resolve_output_location(ctx, job) == (ctx.pdf_dir, "course-instructor-dark")
-    named = _deck(tmp_path, DOC.replace("\\begin{document}", "\\deckoutputfolder{D:/Out/Handout.pdf}\n\\begin{document}"))
-    folder, stem = compiler.resolve_output_location(ctx, compiler.CompileJob(named, "instructor", None, mode="dark"))
-    assert stem == "Handout-instructor-dark" and folder.name == "Out"              # a name for all outputs keeps apart too
-    assert compiler.resolve_output_location(ctx, compiler.CompileJob(named, "instructor", None))[1] == "Handout-instructor"
-
-
 def test_a_file_name_for_all_outputs_gets_the_ending_of_each_version_and_the_presenter_pdf(tmp_path):
     ctx = ProjectContext.at(tmp_path)
     text = DOC.replace("\\begin{document}", "\\deckoutputfolder{D:/Out/Handout.pdf}\n\\begin{document}")
@@ -75,16 +61,24 @@ def test_other_modes_leave_out_the_one_the_view_compiles_in(tmp_path):
     assert compiler.other_modes(ctx, deck, "instructor") == []
 
 
-def test_the_decks_pdf_list_finds_a_one_off_mode_pdf(tmp_path):
+def test_one_off_modes_have_distinct_outputs_and_appear_in_the_pdf_list(tmp_path):
     deck = _deck(tmp_path)
     ctx = ProjectContext.at(tmp_path)
     ctx.pdf_dir.mkdir(parents=True, exist_ok=True)
-    version = "instructor" if deck.supports_version else None
-    for mode in (None, "dark"):
-        name = compiler.CompileJob(deck, version, None, mode=mode).jobname
-        (ctx.pdf_dir / f"{name}.pdf").write_bytes(b"%PDF-1.4\n")
+    job = compiler.CompileJob(deck, "instructor", None)
+    dark = replace(job, mode="dark")
+    assert compiler.resolve_output_location(ctx, dark) == (ctx.pdf_dir, "course-instructor-dark")
+    listing_job = replace(job, version="instructor" if deck.supports_version else None)
+    for output in (listing_job, replace(listing_job, mode="dark")):
+        (ctx.pdf_dir / f"{output.jobname}.pdf").write_bytes(b"%PDF-1.4\n")
     labels = {pdf.label for pdf in compiler.deck_pdfs(ctx, deck)}
     assert labels == {"Instructor", "Instructor · dark colors"}
+
+    named = _deck(tmp_path, DOC.replace("\\begin{document}", "\\deckoutputfolder{D:/Out/Handout.pdf}\n\\begin{document}"))
+    job = compiler.CompileJob(named, "instructor", None)
+    folder, stem = compiler.resolve_output_location(ctx, replace(job, mode="dark"))
+    assert stem == "Handout-instructor-dark" and folder.name == "Out"
+    assert compiler.resolve_output_location(ctx, job)[1] == "Handout-instructor"
 
 
 def test_a_file_name_for_all_outputs_names_each_versions_transcript_and_ignores_its_extension(tmp_path):

@@ -32,10 +32,11 @@ def test_a_failed_batch_falls_back_to_forced_single_renders(tmp_path, monkeypatc
     from test_background_renders import FakeTeX
 
     ctx = ProjectContext.at(tmp_path)
-    specs = tuple(make_spec(ctx, f'a{n}-EN-X', force=True) for n in range(3))
-    built, events = [], []
+    specs = tuple(make_spec(ctx, f'a{n}-EN-X', force=True) for n in range(2))
+    events = []
+
     def fail(service, batch, cancel=None, log=None):
-        built.append([key for key, spec in batch])
+        assert [key for key, _ in batch] == [1, 2]
         raise RuntimeError('Render failed')
     monkeypatch.setattr(batch_render, 'build', fail)
     service = preview_requests.RenderService()
@@ -49,11 +50,11 @@ def test_a_failed_batch_falls_back_to_forced_single_renders(tmp_path, monkeypatc
                             render_key.unit_for(target, view, language), kw['cancel']))
     try:
         results = batch_render.render_batch(service, specs, batch_size=8, progress=events.append)
-        assert built == [[1, 2, 3]] and len(tex.calls) == 3
+        assert len(tex.calls) == 2
         assert [result.request for result in results] == list(specs)
-        assert [result.status for result in results] == ['rendered'] * 3
+        assert [result.status for result in results] == ['rendered'] * 2
         assert renderer.store.failures() == []
-        assert [[e.status for e in events if e.index == i] for i in (1, 2, 3)] == [['rendering', 'rendered']] * 3
+        assert [[e.status for e in events if e.index == i] for i in (1, 2)] == [['rendering', 'rendered']] * 2
     finally:
         service.close()
 
@@ -142,8 +143,7 @@ def test_refresh_deck_previews_reports_counts_and_lists(box):
 
 
 def test_refresh_all_views_uses_saved_source_and_returns_statuses_only(box, root, monkeypatch):
-    args = {}
-    seen = fake_render(monkeypatch, root)
+    fake_render(monkeypatch, root)
     box.ws.open(root / SLIDE, 'UNSAVED')
     captures = []
     render = preview_target.render_text
@@ -153,8 +153,7 @@ def test_refresh_all_views_uses_saved_source_and_returns_statuses_only(box, root
         return render(target, text, *args, **kwargs)
 
     monkeypatch.setattr(preview_target, 'render_text', capture)
-    result = box.run('refresh_preview', **args)
+    result = box.run('refresh_preview')
     assert not result.is_error and result.images == []
-    assert sorted(row[2] for row in seen) == sorted(['instructor', 'during-course', 'after-course'])          # the views render at once, in any order
-    assert all(text == (root / SLIDE).read_text() for text in captures)
+    assert captures == [(root / SLIDE).read_text()] * 3
     assert 'saved source' in result.text and 'cached for after-course' in result.text

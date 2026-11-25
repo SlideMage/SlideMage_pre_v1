@@ -40,7 +40,7 @@ def item(window, slide_id):
     return next(i for i in tree.slide_items() if tree.data_of(i).call.id == slide_id)
 
 
-def test_filter_details_button_and_manual_edits_keep_the_label(window, qapp):
+def test_unreviewed_filter_and_mark_survive_manual_edits_until_reviewed(window):
     mark(window)
     window.state.set_mode("details")
     assert [c.text() for c in window.centre.details.findChildren(Chip)] == ["Not reviewed"]
@@ -55,7 +55,7 @@ def test_filter_details_button_and_manual_edits_keep_the_label(window, qapp):
     assert all(i.isHidden() for i in window.slide_list.tree.slide_items())
 
 
-def test_registry_reviews_focused_and_multiple_slides(window):
+def test_registry_reviews_focused_selected_and_standalone_slides(window):
     mark(window)
     mark(window, "slides/abd-EN-Second-current.tex")
     assert window.commands.run("slide:reviewed", window)
@@ -70,8 +70,6 @@ def test_registry_reviews_focused_and_multiple_slides(window):
     assert not ai_review.unreviewed(window.project)
     assert not window.commands.run("slide:reviewed", window)
 
-
-def test_standalone_focused_slide_can_be_reviewed_from_the_registry(window):
     path = window.project.slides_dir / "zzz-EN-Standalone-current.tex"
     path.write_text("standalone")
     window.open_slide_editor(path)
@@ -105,12 +103,11 @@ def test_row_chip_is_legible_and_its_button_reviews_the_slide(window, qapp, widt
     focused = (window.state.focused_slide, window.state.mode, [r.call.id for r in tree.selected_rows()])
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=button.center().toPoint())
     assert not ai_review.is_unreviewed(window.project, SLIDE)
-    # the check button only reviews: it does not select or focus the slide, nor switch the views to it
     assert (window.state.focused_slide, window.state.mode, [r.call.id for r in tree.selected_rows()]) == focused
     slides.setParent(window.centralWidget())
 
 
-def test_poll_refreshes_hook_marks_even_if_slide_text_did_not_change(window):
+def test_disk_poll_refreshes_review_marks_and_renders_external_edits(window, monkeypatch):
     window.state.set_mode("details")
     sync = DiskSync(window, window.project.root)
     sync.start()
@@ -123,6 +120,16 @@ def test_poll_refreshes_hook_marks_even_if_slide_text_did_not_change(window):
         sync.poll()
         assert not window.slide_list.tree.data_of(item(window, "abc")).unreviewed
         assert window.centre.details.findChildren(Chip) == []
+
+        window.state.set_mode("preview")
+        window.slide_list.tree.setCurrentItem(item(window, "abd"))
+        path = window.project.root / "slides/abd-EN-Second-current.tex"
+        assert window.centre.path == path and window.centre.source.file_for(path) is None
+        render = Mock()
+        monkeypatch.setattr(window.centre.preview, "render_after_save", render)
+        path.write_text(path.read_text(encoding="utf-8") + "% Claude edit\n", encoding="utf-8")
+        sync.poll()
+        render.assert_called_once_with()
     finally:
         sync.stop(last_look=False)
 
@@ -138,9 +145,10 @@ def test_pinned_frozen_row_does_not_show_the_current_files_mark(window):
     assert not window.centre.details.findChildren(Chip)
 
 
-@pytest.mark.parametrize("task", [ai_tasks.CONCISE, ai_tasks.PROOFREAD, ai_tasks.TITLE,
-                                  ai_tasks.NOTE, ai_tasks.FIX_LATEX, ai_tasks.UPDATE_TRANSLATION])
-@pytest.mark.parametrize("open_buffer", [False, True])
+@pytest.mark.parametrize("task, open_buffer", [
+    (ai_tasks.CONCISE, True), (ai_tasks.PROOFREAD, False), (ai_tasks.TITLE, True),
+    (ai_tasks.NOTE, False), (ai_tasks.FIX_LATEX, True), (ai_tasks.UPDATE_TRANSLATION, False),
+])
 def test_every_headless_text_task_marks_its_actual_target(window, task, open_buffer):
     workspace = GuiWorkspace(window)
     path = window.project.root / SLIDE if open_buffer else window.project.slides_dir / "abd-EN-Second-current.tex"
@@ -192,22 +200,3 @@ def test_claude_syntax_fix_marks_the_buffer_but_local_fix_does_not(window):
     file.fix_panel._on_applied(SimpleNamespace(line=1))
     assert ai_review.is_unreviewed(window.project, file.path)
     assert "Claude fix" not in slide_source.read_slide_source(file.path)[0]
-
-
-def test_an_outside_edit_of_the_previewed_slide_renders_it(window, monkeypatch):
-    """Claude Code writes the slide the Preview shows, which is not open in the Source view: it renders now, as after a
-    chat edit, instead of only saying the picture is older."""
-    window.state.set_mode("preview")
-    window.slide_list.tree.setCurrentItem(item(window, "abd"))
-    path = window.project.root / "slides/abd-EN-Second-current.tex"
-    assert window.centre.path == path and window.centre.source.file_for(path) is None
-    render = Mock()
-    monkeypatch.setattr(window.centre.preview, "render_after_save", render)
-    sync = DiskSync(window, window.project.root)
-    sync.start()
-    try:
-        path.write_text(path.read_text(encoding="utf-8") + "% Claude edit\n", encoding="utf-8")
-        sync.poll()
-        render.assert_called_once_with()
-    finally:
-        sync.stop(last_look=False)

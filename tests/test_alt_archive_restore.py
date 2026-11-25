@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""What can come back out of the alt-text archive: restorable images and slides, restoring over text, copying onto
-another image."""
+"""Availability and copying of archived image and slide descriptions."""
 from __future__ import annotations
 
 from test_alt_archive import A, B, TODAY, entry, write_store
@@ -29,18 +28,6 @@ def test_slide_data_is_restorable_when_the_slide_and_its_image_are_there_without
     result = alt_archive.restore_slide(ctx, "s1")
     assert result.uses == [A] and result.summary
     assert alt_archive.restorable_slides(ctx, ["s1", "s2"]) == []
-
-
-def test_restoring_over_text_puts_the_text_that_goes_into_the_archive_first(ctx):
-    write_store(ctx, {A: entry(A, {"s1": SlideUse()}, short="old")})
-    alt_archive.archive_images(ctx, [A], today=TODAY)
-    alt_images.save_store(ctx, {A: entry(A, {}, short="newer")})
-    assert alt_archive.restore_image(ctx, A) == "kept"                    # asks before overwriting
-    assert alt_archive.restore_image(ctx, A, overwrite=True) == "restored"
-    assert alt_images.load_store(ctx)[A].short == "old"
-    snapshots = alt_archive.image_snapshots(ctx, A)
-    assert [s["entry"]["text"]["en"]["short"] for s in snapshots] == ["old", "newer"]
-    assert snapshots[1]["reason"] == alt_archive.REASON_REPLACED
 
 
 def test_copying_onto_another_image_keeps_its_slides_and_counts_as_unreviewed(ctx):

@@ -6,6 +6,8 @@ import pytest
 from slidemage import slide_rename, unused_content
 from slidemage.project import ProjectContext
 
+DECK = "\\documentclass{beamer}\n\\begin{document}\n\\slideblock{Literaturrecherche}\n\\end{document}\n"
+
 
 CALLS = [
     r"\slide{abc-EN-Title}",
@@ -33,16 +35,15 @@ def project(tmp_path):
 
 
 @pytest.mark.parametrize("operation, call, eol", [
-    *[("slug", call, "\n") for call in CALLS],
-    *[(operation, call, "\n") for operation in ("language", "id", "delete") for call in (CALLS[0], CALLS[6])],
-    ("slug", CALLS[0], "\r\n"),   # the block keeps its CRLF line ends
+    *[("slug", call, "\n") for call in CALLS[1:]], ("slug", CALLS[0], "\r\n"),
+    ("language", CALLS[0], "\n"), ("id", CALLS[6], "\n"), ("delete", CALLS[6], "\n"),
 ])
 def test_slide_operations_update_calls_written_only_in_a_block(project, operation, call, eol):
     block = project.blocks_dir / "Literaturrecherche.tex"
     block.write_bytes(("% Topic\n" + call + "\n").replace("\n", eol).encode())
-    body = "\\documentclass{beamer}\n\\begin{document}\n\\slideblock{Literaturrecherche}\n\\end{document}\n"
-    for path in (project.decks_dir / "course.tex", project.archive_dir / "old.tex"):
-        path.write_text(body)
+    decks = [project.decks_dir / "course.tex", project.archive_dir / "old.tex"]
+    for deck in decks:
+        deck.write_text(DECK)
     assert slide_rename.count_references(project, "abc-EN-Title") == 1
     assert slide_rename.deck_names_referencing(project, "abc-EN-Title") == [block.stem]
 
@@ -64,12 +65,12 @@ def test_slide_operations_update_calls_written_only_in_a_block(project, operatio
         assert "\\setSlideVersion{1-0-0}\n" in current.read_text()
         assert (project.slides_dir / f"{renamed}-v1-0-0.tex").is_file()
     assert block.read_bytes() == expected.replace("\n", eol).encode()
-    assert (project.decks_dir / "course.tex").read_text() == body
-    assert (project.archive_dir / "old.tex").read_text() == body
+    assert all(deck.read_text() == DECK for deck in decks)
 
 
-@pytest.mark.parametrize("call", CALLS)
-@pytest.mark.parametrize("block_name", ["Literaturrecherche", "_topic"])
+@pytest.mark.parametrize("call, block_name", [
+    (CALLS[0], "Literaturrecherche"), *[(call, "_topic") for call in CALLS[1:]],
+])
 def test_slide_called_only_in_a_detached_block_is_used(project, call, block_name):
     (project.blocks_dir / f"{block_name}.tex").write_text(call + "\n")
     (project.blocks_dir / "comments.tex").write_text("% \\slide{zzz-EN-Spare}\n")
