@@ -36,6 +36,43 @@ def test_metadata_persists_through_user_edits_until_explicit_review(project):
     assert ai_review.is_unreviewed(project, path)
 
 
+def test_a_replaced_image_file_marks_the_live_slides_that_include_it(project):
+    media = project.root / "media"
+    media.mkdir(exist_ok=True)
+    (media / "plot.png").write_bytes(b"old")
+    (media / "other.png").write_bytes(b"old")
+    (project.slides_dir / "img-EN-Plot-current.tex").write_text("\\includegraphics{media/plot.png}\n", encoding="utf-8")
+    (project.slides_dir / "img-EN-Other-current.tex").write_text("\\includegraphics{media/other}\n", encoding="utf-8")
+    (project.slides_dir / "img-EN-Plot-v1-0-0.tex").write_text("\\includegraphics{media/plot.png}\n", encoding="utf-8")
+    before = ai_review.media_snapshot(project)
+    assert ai_review.mark_media_changes(project, before, "terminal") == []        # nothing changed: nothing marked
+    (media / "plot.png").write_bytes(b"new, and longer")
+    marked = ai_review.mark_media_changes(project, before, "Claude Code terminal: Bash")
+    assert [path.name for path in marked] == ["img-EN-Plot-current.tex"]         # not the other image, not frozen
+    entry = ai_review.unreviewed(project)["slides/img-EN-Plot-current.tex"]
+    assert entry["kind"] == "edit" and entry["source"] == "Claude Code terminal: Bash: media/plot.png"
+    (media / "other.png").unlink()                                                # a removed image counts too
+    ai_review.mark_media_changes(project, ai_review.media_snapshot(project) | {"media/other.png": [1, 1]}, "terminal")
+    assert "slides/img-EN-Other-current.tex" in ai_review.unreviewed(project)
+
+
+def test_an_image_change_keeps_the_kind_of_a_slide_already_marked(project):
+    (project.root / "media").mkdir(exist_ok=True)
+    (project.slides_dir / "img-EN-Plot-current.tex").write_text("\\includegraphics{media/plot.png}\n", encoding="utf-8")
+    ai_review.mark(project, project.slides_dir / "img-EN-Plot-current.tex", "draft", "add_slide")
+    ai_review.mark_media_changes(project, {}, "terminal")                         # an image appeared that was not there
+    (project.root / "media" / "plot.png").write_bytes(b"x")
+    ai_review.mark_media_changes(project, {}, "terminal")
+    assert ai_review.unreviewed(project)["slides/img-EN-Plot-current.tex"]["kind"] == "draft"
+
+
+def test_the_image_scan_skips_hidden_folders_and_built_pdfs(project):
+    for folder in (".build", "pdf", "media"):
+        (project.root / folder).mkdir(exist_ok=True)
+        (project.root / folder / "x.png").write_bytes(b"x")
+    assert set(ai_review.media_snapshot(project)) == {"media/x.png"}
+
+
 def test_non_slides_frozen_missing_and_outside_paths_are_never_marked(project, tmp_path):
     outside = tmp_path / "abc-EN-Outside-current.tex"
     outside.write_text("x")

@@ -49,6 +49,12 @@ class HookContext:
     def mark_review(self, path: Path, kind: str, source: str, *, before: str | None = None) -> None:
         ai_review.mark(self._ctx, path, kind, source, before=before)
 
+    def media_snapshot(self) -> dict[str, list[int]]:
+        return ai_review.media_snapshot(self._ctx)
+
+    def mark_media_changes(self, before: dict[str, list[int]], source: str) -> list[Path]:
+        return ai_review.mark_media_changes(self._ctx, before, source)
+
     def record_inserted_slides(self, path: Path, before: str, after: str, source: str) -> None:
         ai_review.inserted_slides(self._ctx, path, before, after, source)
 
