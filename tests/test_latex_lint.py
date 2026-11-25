@@ -34,6 +34,7 @@ def test_heading_text_above_a_list(ctx):
     ("\\begin{SMTable}{lc}\n\\end{SMTable}\n", True),
     ("\\begin{SMTable}[gap=12pt]{lcc}\n\\end{SMTable}\n", False),
     ("\\begin{SMTable}{@{}l<{\\hspace{12pt}}c@{}}\n\\end{SMTable}\n", False),
+    ("\\begin{SMTable}{@{\\hspace{2bp}}lc@{}}\n\\end{SMTable}\n", False),
     ("% \\begin{SMTable}{lcc}\n", False),
 ])
 def test_table_edges_warns_only_for_live_tables_without_gap_or_flush_edges(ctx, text, expected):
@@ -343,3 +344,7 @@ def test_lint_reports_forbidden_block_content(ctx, extra):
 def test_the_journal_and_no_doi_citation_commands_count_as_citations():
     text = "\\parenciteplusjournal{a2020} \\textciteplusjournal[p.~2]{b2021} \\fullcitenodoi{c2022}\n"
     assert latex_lint.cited_keys(text) == ["a2020", "b2021", "c2022"]
+
+
+def test_a_hash_in_a_deck_output_folder_is_not_an_error(ctx):
+    assert "hash" not in codes(ctx, "\\deckoutputfolder{U:/#Work/Talks}\n")
