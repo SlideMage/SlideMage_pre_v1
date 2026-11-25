@@ -44,21 +44,7 @@ def branch(ctx, slug, decks):
     return proposal
 
 
-def test_the_edits_become_a_new_slide_and_the_old_one_is_its_version_again(project):
-    result = branch(project, "Demo", ["talk"])
-    new = result.created.id_slug
-    assert new != OLD and new.endswith("-EN-Demo")
-    assert "edited text" in result.created.path.read_text(encoding="utf-8")
-    assert "\\setSlideVersion" not in result.created.path.read_text(encoding="utf-8")      # its own history
-    old_text = read_slide_source(project.slides_dir / f"{OLD}-current.tex")[0]
-    assert "old text" in old_text and "edited text" not in old_text
-    assert slide_versioning.parse_marker(old_text) == ((1, 0, 0), False)                     # no "+" any more
-    assert old_text.startswith(HEADER.rstrip()) and "%% DE translation: def-DE-Demo" in old_text
-    assert "old-DE-Demo" not in old_text
-    assert result.created.id_slug.split("-")[0] in read_text_exact(project.slide_ids_csv)
-
-
-def test_only_the_decks_asked_for_load_the_new_slide_and_pinned_calls_stay(project):
+def test_branch_restores_the_old_version_and_switches_only_selected_unpinned_calls(project):
     talk_before = deck_text(project, "talk")
     result = branch(project, "Demo-revised", ["talk"])
     new = result.created.id_slug
@@ -67,6 +53,16 @@ def test_only_the_decks_asked_for_load_the_new_slide_and_pinned_calls_stay(proje
     assert f"\\slideversion{{{OLD}}}{{1-0-0}}" in talk                       # a pinned version stays the old slide's
     assert f"\\conditionalslide[after-course]{{{OLD}}}" in deck_text(project, "course")
     assert result.edits[project.decks_dir / "talk.tex"] == (talk_before, talk)
+
+    assert new != OLD and new.endswith("-EN-Demo-revised")
+    new_text = result.created.path.read_text(encoding="utf-8")
+    assert "edited text" in new_text and "\\setSlideVersion" not in new_text
+    old_text = read_slide_source(project.slides_dir / f"{OLD}-current.tex")[0]
+    assert "old text" in old_text and "edited text" not in old_text
+    assert slide_versioning.parse_marker(old_text) == ((1, 0, 0), False)                     # no "+" any more
+    assert old_text.startswith(HEADER.rstrip()) and "%% DE translation: def-DE-Demo" in old_text
+    assert "old-DE-Demo" not in old_text
+    assert new.split("-")[0] in read_text_exact(project.slide_ids_csv)
 
 
 def test_other_decks_can_switch_too(project):

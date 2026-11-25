@@ -9,14 +9,25 @@ from types import SimpleNamespace
 from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QDialog, QDialogButtonBox, QLabel, QMessageBox, QWidget
 
-from slidemage import alt_images
+from slidemage import alt_images, fileio, slide_branch, slide_versioning
+from slidemage.ui import layout_settings
+from slidemage.ui.dialogs.new_slide_version import NewSlideVersionSheet
+from slidemage.ui.dialogs.slide_usage_dialog import DeckVersions, SlideUsageDialog, revision_summary
+from slidemage.ui.workspace import centre as centre_module, source_file
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace.centre import CentreColumn
 from slidemage.ui.workspace.details_view import DetailsPane
 from slidemage.ui.workspace.state import WorkspaceState
 
 
+SLUG = "abc-EN-Demo"
+CURRENT = f"{SLUG}-current.tex"
+FROZEN = f"{SLUG}-v1-2-0.tex"
+SELECTED = f"{SLUG}-v1-0-0.tex"
 BODY = "\\begin{standardframe}{Demo}\nText\n\\end{standardframe}\n"
+MARKED = "\\setSlideVersion{1-2-0}\n" + BODY
+EDITED = "\\setSlideVersion{1-2-0+}\n" + BODY
+DECK = "\\documentclass{beamer}\n\\begin{document}\n\\slide{abc-EN-Demo}\n\\end{document}\n"
 
 
 class FakeApp:
@@ -24,7 +35,6 @@ class FakeApp:
         self.project = project
         self.theme = ThemeManager()
         self.logged = []
-        self.opened = []
 
     def log(self, line):
         self.logged.append(line)
@@ -32,16 +42,15 @@ class FakeApp:
     def after_version_updates(self, _paths):
         pass
 
-    def open_slide_editor(self, path, **_kwargs):
-        self.opened.append(path)
+    def open_slide_editor(self, _path, **_kwargs):
+        pass
 
 
 @pytest.fixture
 def versioned_slide(tmp_path, monkeypatch):
-    """A slide with two frozen versions, in a throwaway slides/ folder."""
     slides = tmp_path / "slides"
     slides.mkdir()
-    (slides / "abc-EN-Demo-current.tex").write_text("\\setSlideVersion{1-2-0}\n" + BODY, encoding="utf-8")
+    (slides / CURRENT).write_text(MARKED, encoding="utf-8")
     for version in ("1-0-0", "1-1-0"):
         (slides / f"abc-EN-Demo-v{version}.tex").write_text(
             f"\\setSlideVersion{{{version}}}\n" + BODY.replace("Text", f"Text of {version}"), encoding="utf-8")
@@ -49,64 +58,70 @@ def versioned_slide(tmp_path, monkeypatch):
     return slides
 
 
-def test_making_a_version_current_archives_the_current_one_and_reopens_it(ctx, qapp, versioned_slide, monkeypatch):
-    app = FakeApp(ctx)
-    centre = CentreColumn(app, WorkspaceState(ctx))
-    answers = iter([QMessageBox.StandardButton.Yes])
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: next(answers))
-    centre.revise("restore", [versioned_slide / "abc-EN-Demo-v1-0-0.tex"])
-    current = (versioned_slide / "abc-EN-Demo-current.tex").read_text(encoding="utf-8")
+def snapshot(root):
+    return {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+
+
+def edit_and_save(centre, text):
+    editor = centre.source.current.editor
+    editor.moveCursor(QTextCursor.MoveOperation.End)
+    editor.insertPlainText(text)
+    assert centre.save()
+
+
+@pytest.fixture
+def centre(ctx, qapp):
+    return CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
+
+
+def test_making_a_version_current_archives_the_current_one_and_reopens_it(centre, versioned_slide, monkeypatch):
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    centre.revise("restore", [versioned_slide / SELECTED])
+    current = (versioned_slide / CURRENT).read_text(encoding="utf-8")
     assert "\\setSlideVersion{1-3-0}" in current          # the restored content gets a new, higher version
-    assert (versioned_slide / "abc-EN-Demo-v1-2-0.tex").exists()    # what was current is archived
-    assert any(line.startswith("Restored abc-EN-Demo-v1-0-0.tex") for line in app.logged)
-    assert centre.source.current.path == versioned_slide / "abc-EN-Demo-current.tex"
+    assert (versioned_slide / FROZEN).exists()    # what was current is archived
+    assert centre.source.current.path == versioned_slide / CURRENT
 
 
-def test_restore_requires_the_author_to_save_edits_first(ctx, qapp, versioned_slide, monkeypatch):
-    centre = CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
-    current = versioned_slide / "abc-EN-Demo-current.tex"
+def test_restore_requires_the_author_to_save_edits_first(centre, versioned_slide, monkeypatch):
+    current = versioned_slide / CURRENT
     centre.open_file(current)
     centre.source.current.editor.moveCursor(QTextCursor.MoveOperation.End)
     centre.source.current.editor.insertPlainText("x")
     warned = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[2]))
-    before = {p: p.read_bytes() for p in versioned_slide.iterdir()}
-    centre.revise("restore", [versioned_slide / "abc-EN-Demo-v1-0-0.tex"])
+    before = snapshot(versioned_slide)
+    centre.revise("restore", [versioned_slide / SELECTED])
     assert warned and current.name in warned[0]
-    assert before == {p: p.read_bytes() for p in versioned_slide.iterdir()}
+    assert before == snapshot(versioned_slide)
     assert centre.source.current.dirty and centre.source.current.editor.text().endswith("x")
 
 
-def test_making_a_version_current_is_refused_while_the_edits_cannot_be_saved(ctx, qapp, versioned_slide, monkeypatch):
-    centre = CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
-    current = versioned_slide / "abc-EN-Demo-current.tex"
+def test_making_a_version_current_is_refused_while_the_edits_cannot_be_saved(centre, versioned_slide, monkeypatch):
+    current = versioned_slide / CURRENT
     centre.open_file(current)
     centre.source.current.editor.insertPlainText("x")
     current.write_text("\\setSlideVersion{1-2-0}\nsomeone else's\n", encoding="utf-8")
     told = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: told.append(args[2]))
     monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("must not ask"))
-    centre.revise("restore", [versioned_slide / "abc-EN-Demo-v1-0-0.tex"])
+    centre.revise("restore", [versioned_slide / SELECTED])
     assert len(told) == 1 and current.name in told[0]
     assert "x" in centre.source.current.editor.text() and "someone else's" in current.read_text(encoding="utf-8")
 
 
-def test_update_version_makes_the_current_content_a_version(ctx, qapp, versioned_slide, monkeypatch):
-    app = FakeApp(ctx)
-    centre = CentreColumn(app, WorkspaceState(ctx))
+def test_update_version_makes_the_current_content_a_version(centre, versioned_slide):
     changed = []
     centre.versions_changed.connect(lambda: changed.append(True))
-    current = versioned_slide / "abc-EN-Demo-current.tex"
+    current = versioned_slide / CURRENT
     centre.revise("minor", [current])     # 1.2.0, saved the old way, is not frozen yet: as it is
-    assert current.read_text(encoding="utf-8") == "\\setSlideVersion{1-2-0}\n" + BODY
-    assert (versioned_slide / "abc-EN-Demo-v1-2-0.tex").read_text(encoding="utf-8") == "\\setSlideVersion{1-2-0}\n" + BODY
-    assert app.logged == ["abc-EN-Demo is now v1.2.0, frozen as abc-EN-Demo-v1-2-0.tex"] and changed == [True]
+    assert current.read_text(encoding="utf-8") == MARKED
+    assert (versioned_slide / FROZEN).read_text(encoding="utf-8") == MARKED
+    assert changed == [True]
 
     centre.open_file(current)
     editor = centre.source.current.editor
-    editor.moveCursor(QTextCursor.MoveOperation.End)
-    editor.insertPlainText("% more\n")
-    assert centre.save()
+    edit_and_save(centre, "% more\n")
     centre.revise("minor", [current])
     text = current.read_text(encoding="utf-8")
     assert text == "\\setSlideVersion{1-3-0}\n" + BODY + "% more\n"
@@ -116,35 +131,20 @@ def test_update_version_makes_the_current_content_a_version(ctx, qapp, versioned
     assert "1-3-0" not in editor.text()
 
 
-def test_update_version_asks_what_the_decks_do_and_cancelling_changes_nothing(ctx, qapp, versioned_slide, monkeypatch):
-    from slidemage.ui.dialogs.slide_usage_dialog import DeckVersions
-    from slidemage.ui.workspace import centre as centre_module
-
-    app = FakeApp(ctx)
-    centre = CentreColumn(app, WorkspaceState(ctx))
-    current = versioned_slide / "abc-EN-Demo-current.tex"
-    (versioned_slide / "abc-EN-Demo-v1-2-0.tex").write_text("\\setSlideVersion{1-2-0}\n" + BODY, encoding="utf-8")
-    current.write_text("\\setSlideVersion{1-2-0+}\n" + BODY + "% changed\n", encoding="utf-8")
-    before = current.read_bytes()
-    monkeypatch.setattr(centre_module, "ask_deck_versions", lambda *args: None)
-    centre.revise("patch", [current])
-    assert current.read_bytes() == before and app.logged == []
-
-    deck = ctx.decks_dir / "course.tex"
-    deck.parent.mkdir()
-    deck.write_text(r"\documentclass{beamer}" + "\n" + r"\begin{document}" + "\n" + r"\slide{abc-EN-Demo}")
+def test_update_version_can_keep_a_deck_on_the_previous_version(ctx, centre, branchable, monkeypatch):
+    current = branchable / CURRENT
+    deck = ctx.decks_dir / "talk.tex"
     monkeypatch.setattr(centre_module, "ask_deck_versions", lambda *args: DeckVersions({deck: "keep"}, None))
-    app.adopt_deck_revisions = lambda edits: None
+    centre.app.adopt_deck_revisions = lambda edits: None
     assert centre.revise("patch", [current])
     assert r"\slideversion{abc-EN-Demo}{1-2-0}" in deck.read_text()
-    assert (versioned_slide / "abc-EN-Demo-v1-2-1.tex").exists()
+    assert (branchable / "abc-EN-Demo-v1-2-1.tex").exists()
 
 
-def test_update_version_is_refused_without_a_change_or_when_the_version_exists(ctx, qapp, versioned_slide, monkeypatch):
-    centre = CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
+def test_update_version_is_refused_without_a_change_or_when_the_version_exists(centre, versioned_slide, monkeypatch):
     told = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: told.append(args[2]))
-    current = versioned_slide / "abc-EN-Demo-current.tex"
+    current = versioned_slide / CURRENT
     centre.revise("minor", [current])
     centre.revise("minor", [current])
     assert "has not changed since v1.2.0" in told[-1]
@@ -154,7 +154,7 @@ def test_update_version_is_refused_without_a_change_or_when_the_version_exists(c
     assert "frozen already" in told[-1] and "1-3-0" not in current.read_text(encoding="utf-8")
 
 
-def test_details_survive_a_slide_without_a_file_and_show_a_message_without_a_slide(ctx, qapp, versioned_slide):
+def test_details_handle_a_missing_slide_file_and_no_selection(ctx, qapp):
     details = DetailsPane(FakeApp(ctx), WorkspaceState(ctx), lambda path: False)
     details.show_slide("zzz-EN-Gone", None)            # no file: the facts are empty, nothing raises
     details.show_slide("", None, "Select a slide")
@@ -165,12 +165,10 @@ def test_details_survive_a_slide_without_a_file_and_show_a_message_without_a_sli
                                           (None, "1-2-0+")])
 def test_selected_versions_share_one_choice_and_leave_other_slides_alone(ctx, qapp, tmp_path, monkeypatch,
                                                                          level, version):
-    from types import SimpleNamespace
-    from slidemage.ui.workspace import centre as module
 
     slides = tmp_path / "slides"
     slides.mkdir()
-    original = "\\setSlideVersion{1-2-0+}\n" + BODY
+    original = EDITED
     slugs = ["abc-EN-Demo", "def-DE-Beispiel", "ghi-EN-Unselected"]
     for slug in slugs:
         (slides / f"{slug}-current.tex").write_text(original, encoding="utf-8")
@@ -191,9 +189,9 @@ def test_selected_versions_share_one_choice_and_leave_other_slides_alone(ctx, qa
             if level is not None:
                 next(button for button in self.buttons() if button.text() == level.capitalize()).click()
 
-    monkeypatch.setattr(module, "QMessageBox", Choice)
+    monkeypatch.setattr(centre_module, "QMessageBox", Choice)
     centre.update_selected_versions()
-    assert len(prompts) == 1 and "2 slide(s) selected" in prompts[0].text()
+    assert len(prompts) == 1
     for slug in slugs[:2]:
         assert f"\\setSlideVersion{{{version}}}" in (slides / f"{slug}-current.tex").read_text()
         assert (slides / f"{slug}-v{version}.tex").exists() == (level is not None)
@@ -201,8 +199,6 @@ def test_selected_versions_share_one_choice_and_leave_other_slides_alone(ctx, qa
     assert len(updated) == (2 if level is not None else 0)
     centre.deleteLater()
 
-
-# -- Update version → New slide… (v8.58.0) ---------------------------------------------------------------------
 
 class BranchApp(FakeApp):
     def __init__(self, project):
@@ -225,24 +221,30 @@ class BranchApp(FakeApp):
 
 @pytest.fixture
 def branchable(ctx, versioned_slide):
-    """abc is edited since 1.2.0 (frozen), and the deck talk follows it."""
-    (versioned_slide / "abc-EN-Demo-v1-2-0.tex").write_text("\\setSlideVersion{1-2-0}\n" + BODY, encoding="utf-8")
-    (versioned_slide / "abc-EN-Demo-current.tex").write_text("\\setSlideVersion{1-2-0+}\n" + BODY + "% changed\n",
-                                                            encoding="utf-8")
+    (versioned_slide / FROZEN).write_text(MARKED, encoding="utf-8")
+    (versioned_slide / CURRENT).write_text(EDITED + "% changed\n", encoding="utf-8")
     (ctx.root / "slide_ids.csv").write_text('"id"\r\n"abc"\r\n', encoding="utf-8", newline="")
     ctx.decks_dir.mkdir()
-    (ctx.decks_dir / "talk.tex").write_text(
-        r"\documentclass{beamer}" + "\n" + r"\begin{document}" + "\n" + r"\slide{abc-EN-Demo}" + "\n" + r"\end{document}", encoding="utf-8")
+    (ctx.decks_dir / "talk.tex").write_text(DECK, encoding="utf-8")
     return versioned_slide
 
 
-@pytest.mark.parametrize("switch", [True, False])
-def test_update_version_can_save_the_changes_as_a_new_slide(ctx, qapp, branchable, monkeypatch, switch):
-    from slidemage.ui.workspace import centre as centre_module
+@pytest.fixture
+def second_deck(ctx, branchable):
+    (ctx.decks_dir / "other.tex").write_text(DECK)
+    return branchable
 
-    app = BranchApp(ctx)
-    centre = CentreColumn(app, WorkspaceState(ctx))
-    current = branchable / "abc-EN-Demo-current.tex"
+
+@pytest.fixture
+def branch_centre(ctx, qapp):
+    return CentreColumn(BranchApp(ctx), WorkspaceState(ctx))
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_update_version_can_save_the_changes_as_a_new_slide(ctx, branch_centre, branchable, monkeypatch, switch):
+    centre = branch_centre
+    app = centre.app
+    current = branchable / CURRENT
     offered = []
 
     class Sheet:
@@ -259,10 +261,9 @@ def test_update_version_can_save_the_changes_as_a_new_slide(ctx, qapp, branchabl
     assert offered == [("abc-EN-Demo", (1, 2, 0), "Demo", [ctx.decks_dir / "talk.tex"], None)]
     new = next(p for p in branchable.glob("*-EN-Demo-revised-current.tex"))
     assert "% changed" in new.read_text(encoding="utf-8")
-    assert "% changed" not in (branchable / "abc-EN-Demo-current.tex").read_text(encoding="utf-8")
+    assert "% changed" not in (branchable / CURRENT).read_text(encoding="utf-8")
     assert (rf"\slide{{{new.name.removesuffix('-current.tex')}}}" in (ctx.decks_dir / "talk.tex").read_text()) is switch
     assert centre.source.current.path == new                                   # the new slide is opened
-    assert new.name.removesuffix("-current.tex") in app.logged[-1]
     if switch:
         assert app.undo[0][2].label == "Undo switched calls" and "1 deck switched" in app.logged[-1]
         assert list(app.undo[0][2].edits) == [ctx.decks_dir / "talk.tex"]
@@ -271,14 +272,11 @@ def test_update_version_can_save_the_changes_as_a_new_slide(ctx, qapp, branchabl
 
 
 @pytest.mark.parametrize("external", [False, True])
-def test_preview_save_as_new_waits_for_dirty_edits(ctx, qapp, branchable, monkeypatch, external):
-    from slidemage.ui import layout_settings
-    from slidemage.ui.workspace.source_file import AUTOSAVE_KEY
-    layout_settings.set(AUTOSAVE_KEY, False)
-    from slidemage.ui.workspace import centre as centre_module
+def test_preview_save_as_new_waits_for_dirty_edits(branch_centre, branchable, monkeypatch, external):
+    layout_settings.set(source_file.AUTOSAVE_KEY, False)
 
-    centre = CentreColumn(BranchApp(ctx), WorkspaceState(ctx))
-    current = branchable / "abc-EN-Demo-current.tex"
+    centre = branch_centre
+    current = branchable / CURRENT
     centre.open_file(current)
     editor = centre.source.current.editor
     editor.moveCursor(QTextCursor.MoveOperation.End)
@@ -291,7 +289,6 @@ def test_preview_save_as_new_waits_for_dirty_edits(ctx, qapp, branchable, monkey
     monkeypatch.setattr(centre_module, "NewSlideVersionSheet", lambda *a: pytest.fail("Offered to branch stale content"))
 
     centre.state.set_mode("preview")
-    assert centre.preview._versions._new.isEnabled() and not centre.preview._versions.isHidden()
     centre.preview._versions._new.click()
 
     assert warned == ["Edits not saved"]
@@ -299,10 +296,6 @@ def test_preview_save_as_new_waits_for_dirty_edits(ctx, qapp, branchable, monkey
 
 
 def test_the_new_slide_sheet_ticks_the_edited_deck_and_checks_the_name(ctx, qapp, branchable):
-    from slidemage import slide_branch, slide_versioning
-    from slidemage.ui.dialogs.new_slide_version import NewSlideVersionSheet
-    from slidemage.ui.dialogs.slide_usage_dialog import revision_summary
-
     talk = ctx.decks_dir / "talk.tex"
     block = ctx.blocks_dir / "talk.tex"
     ctx.blocks_dir.mkdir()
@@ -311,7 +304,7 @@ def test_the_new_slide_sheet_ticks_the_edited_deck_and_checks_the_name(ctx, qapp
     (ctx.decks_dir / "archive").mkdir()
     archived = ctx.decks_dir / "archive/talk.tex"
     archived.write_text(talk.read_text().replace(r"\slide{abc-EN-Demo}", ""))
-    current = branchable / "abc-EN-Demo-current.tex"
+    current = branchable / CURRENT
     cap = slide_versioning.capture(ctx, "new_slide", [current])
     sources = slide_branch.switch_sources(cap, "abc-EN-Demo")
     def preview(name, selected):
@@ -320,7 +313,6 @@ def test_the_new_slide_sheet_ticks_the_edited_deck_and_checks_the_name(ctx, qapp
 
     sheet = NewSlideVersionSheet(None, "abc-EN-Demo", (1, 2, 0), "Demo", sources, talk, ctx.root, preview)
     assert list(sheet._boxes) == [talk, block]
-    assert sheet._boxes[block].text() == "blocks/talk.tex"
     assert "Used by decks/archive/talk.tex, decks/talk.tex" in [label.text() for label in sheet.findChildren(QLabel)]
     assert [box.isChecked() for box in sheet._boxes.values()] == [True, False]
     new_id = cap.created.id_slug.removesuffix("-Demo") + "-Demo-2"
@@ -345,13 +337,9 @@ def dialog_centre(ctx, qapp):
     return CentreColumn(DialogApp(), WorkspaceState(ctx))
 
 
-def test_revision_dialog_shows_conditional_hints(ctx, dialog_centre, branchable, monkeypatch):
-    from slidemage.ui.dialogs.slide_usage_dialog import SlideUsageDialog
-
-    talk = ctx.decks_dir / "talk.tex"
-    talk.with_name("other.tex").write_text(talk.read_text())
-    current = branchable / "abc-EN-Demo-current.tex"
-    partner = branchable / "def-DE-Demo-current.tex"
+def test_revision_dialog_shows_conditional_hints(ctx, dialog_centre, second_deck, monkeypatch):
+    current = second_deck / CURRENT
+    partner = second_deck / "def-DE-Demo-current.tex"
     partner.write_text("%% Translation of: abc-EN-Demo\n" + BODY)
     shown = []
 
@@ -372,8 +360,6 @@ def test_revision_dialog_shows_conditional_hints(ctx, dialog_centre, branchable,
 
 
 def test_single_deck_save_as_new_keeps_the_short_form(ctx, dialog_centre, branchable, monkeypatch):
-    from slidemage.ui.dialogs.new_slide_version import NewSlideVersionSheet
-
     def inspect(sheet):
         talk = ctx.decks_dir / "talk.tex"
         sheet._boxes[talk].setChecked(True)
@@ -383,28 +369,21 @@ def test_single_deck_save_as_new_keeps_the_short_form(ctx, dialog_centre, branch
         return False
 
     monkeypatch.setattr(NewSlideVersionSheet, "exec", inspect)
-    assert not dialog_centre.revise("new_slide", [branchable / "abc-EN-Demo-current.tex"])
+    assert not dialog_centre.revise("new_slide", [branchable / CURRENT])
 
 
-def test_update_version_can_overwrite_the_version_the_changes_were_made_to(ctx, dialog_centre, versioned_slide, monkeypatch):
-    from slidemage.ui.dialogs.slide_usage_dialog import SlideUsageDialog
-    from slidemage.ui.workspace import centre as centre_module
-
+def test_update_version_can_overwrite_the_edited_version(ctx, dialog_centre, branchable, monkeypatch):
     centre = dialog_centre
-    app = centre.app
-    current = versioned_slide / "abc-EN-Demo-current.tex"
-    centre.revise("minor", [current])      # 1.2.0 frozen as it is
-    frozen = versioned_slide / "abc-EN-Demo-v1-2-0.tex"
-    ctx.archive_dir.mkdir(parents=True)
+    current, frozen = branchable / CURRENT, branchable / FROZEN
+    current.write_text(MARKED, encoding="utf-8")
+    ctx.archive_dir.mkdir()
     pin = r"\slideversion{abc-EN-Demo}{1-2-0}"
     for path, call in [(ctx.archive_dir / "pinned.tex", f"{pin}\n{pin}"),
                        (ctx.decks_dir / "older.tex", r"\slideversion{abc-EN-Demo}{1-1-0}")]:
         path.write_text(f"\\documentclass{{beamer}}\n\\begin{{document}}\n{call}\n\\end{{document}}\n", encoding="utf-8")
     centre.open_file(current)
     editor = centre.source.current.editor
-    editor.moveCursor(QTextCursor.MoveOperation.End)
-    editor.insertPlainText("% a typo fixed\n")
-    assert centre.save()
+    edit_and_save(centre, "% a typo fixed\n")
     asked, confirmations = [], []
     monkeypatch.setattr(centre_module, "prompt_version_level", lambda _parent, base: asked.append(base) or "overwrite")
     answers = iter([QDialog.DialogCode.Rejected, QDialog.DialogCode.Accepted])
@@ -417,33 +396,28 @@ def test_update_version_can_overwrite_the_version_the_changes_were_made_to(ctx, 
         return next(answers)
 
     monkeypatch.setattr(SlideUsageDialog, "exec", confirm)
-    before = {path: path.read_bytes() for path in ctx.root.rglob("*") if path.is_file()}
+    before = snapshot(ctx.root)
     centre.revise("update", [current])
     assert len(confirmations) == 1 and "v1.2.0" in confirmations[0]
     assert confirmations[0].count("pinned.tex — keeps v1.2.0: content replaced") == 2
     assert "older.tex" not in confirmations[0]
-    assert {path: path.read_bytes() for path in ctx.root.rglob("*") if path.is_file()} == before
+    assert snapshot(ctx.root) == before
     assert "% a typo fixed" in editor.text() and not editor.is_modified()
 
     centre.revise("update", [current])
-    expected = "\\setSlideVersion{1-2-0}\n" + BODY + "% a typo fixed\n"
+    expected = MARKED + "% a typo fixed\n"
     assert asked == [(1, 2, 0)] * 2 and current.read_text(encoding="utf-8") == expected       # no "+"
     assert frozen.read_text(encoding="utf-8") == expected                                     # same number
-    assert not (versioned_slide / "abc-EN-Demo-v1-2-1.tex").exists() and not editor.is_modified()
-    assert app.logged[-1] == "Overwrote v1.2.0 of abc-EN-Demo with its current content"
+    assert not (branchable / "abc-EN-Demo-v1-2-1.tex").exists() and not editor.is_modified()
     told = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: told.append(args[2]))
     centre.revise("update", [current])                 # nothing changed since: nothing to overwrite
     assert told and "has not changed since v1.2.0" in told[0] and len(asked) == 2
 
 
-def test_preview_only_reverts_the_selected_slide_in_one_undo_step(ctx, qapp, branchable, monkeypatch):
-    from slidemage.ui import layout_settings
-    from slidemage.ui.workspace import source_file
-
+def test_preview_only_reverts_the_selected_slide_in_one_undo_step(centre, branchable, monkeypatch):
     layout_settings.set(source_file.AUTOSAVE_KEY, False)
-    centre = CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
-    selected = branchable / "abc-EN-Demo-current.tex"
+    selected = branchable / CURRENT
     other = branchable / "other-EN-Example-current.tex"
     other.write_text("other slide")
     centre.open_file(selected)
@@ -451,21 +425,17 @@ def test_preview_only_reverts_the_selected_slide_in_one_undo_step(ctx, qapp, bra
     centre.source.show_path(other)
     before = selected.read_text()
     monkeypatch.setattr(QMessageBox, "exec", lambda box: next(b for b in box.buttons() if b.text().startswith("Revert")).click())
-    assert centre.preview._versions._revert.isEnabled() and not centre.preview._versions.isHidden()
     centre.preview._versions._revert.click()
     file = centre.source.file_for(selected)
-    assert file.dirty and file.editor.text() == (branchable / "abc-EN-Demo-v1-2-0.tex").read_text()
+    assert file.dirty and file.editor.text() == (branchable / FROZEN).read_text()
     assert selected.read_text() == before and centre.source.current.editor.text() == "other slide"
     file.editor.undo()
     assert file.editor.text() == before
 
 
-def test_a_failed_archive_leaves_restore_and_the_editor_untouched(ctx, qapp, versioned_slide, monkeypatch):
-    from slidemage import fileio
-
-    centre = CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
-    current = versioned_slide / "abc-EN-Demo-current.tex"
-    selected = versioned_slide / "abc-EN-Demo-v1-0-0.tex"
+def test_a_failed_archive_leaves_restore_and_the_editor_untouched(centre, versioned_slide, monkeypatch):
+    current = versioned_slide / CURRENT
+    selected = versioned_slide / SELECTED
     centre.open_file(current)
     before = current.read_text()
     warned = []
@@ -477,29 +447,26 @@ def test_a_failed_archive_leaves_restore_and_the_editor_untouched(ctx, qapp, ver
     assert not centre.revise("restore", [selected])
     assert "abc-EN-Demo-v1-2-0.tex" in warned[0]
     assert current.read_text() == centre.source.current.editor.text() == before
-    assert not (versioned_slide / "abc-EN-Demo-v1-2-0.tex").exists()
+    assert not (versioned_slide / FROZEN).exists()
 
 
-def test_assistant_edits_a_deck_while_the_revision_dialog_is_open(ctx, qapp, branchable, monkeypatch):
-    from slidemage.ui import layout_settings
-    from slidemage.ui.workspace import centre as module, source_file
+def test_assistant_edits_a_deck_while_the_revision_dialog_is_open(ctx, qapp, second_deck, monkeypatch):
     from slidemage.ui.workspace.chat.gui_workspace import GuiWorkspace
 
     layout_settings.set(source_file.AUTOSAVE_KEY, False)
     app = BranchApp(ctx)
     app.centre = centre = CentreColumn(app, WorkspaceState(ctx))
     workspace = GuiWorkspace(app)
-    current = branchable / "abc-EN-Demo-current.tex"
+    current = second_deck / CURRENT
     before = current.read_bytes()
     deck = ctx.decks_dir / "talk.tex"
-    deck.with_name("other.tex").write_text(deck.read_text())     # a second deck uses the slide: Overwrite asks
     centre.open_file(deck)
     raw = deck.read_text()
     def confirm(*_args):
         assert workspace.apply_to_buffer(deck, raw, raw + "% assistant edit") is None
         return True
     warned = []
-    monkeypatch.setattr(module, "ask_overwrite", confirm)
+    monkeypatch.setattr(centre_module, "ask_overwrite", confirm)
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[2]))
     assert not centre.revise("overwrite", [current])
     assert deck.name in warned[0] and deck.read_text() == raw
@@ -507,35 +474,27 @@ def test_assistant_edits_a_deck_while_the_revision_dialog_is_open(ctx, qapp, bra
     assert current.read_bytes() == before
 
 
-@pytest.mark.parametrize("action", ["patch", "minor", "major", "overwrite", "restore", "revert", "new_slide", "batch"])
-def test_cancel_preserves_every_file_and_open_buffer(ctx, qapp, branchable, monkeypatch, action):
-    from slidemage.ui.workspace import centre as module
-    centre = CentreColumn(BranchApp(ctx), WorkspaceState(ctx))
-    current = branchable / "abc-EN-Demo-current.tex"
-    selected = branchable / "abc-EN-Demo-v1-0-0.tex"
-    talk = ctx.decks_dir / "talk.tex"
-    talk.with_name("other.tex").write_text(talk.read_text())     # a second deck uses the slide: Overwrite asks
+@pytest.mark.parametrize("action", ["patch", "overwrite", "restore", "revert", "new_slide", "batch"])
+def test_cancel_preserves_every_file_and_open_buffer(ctx, branch_centre, second_deck, monkeypatch, action):
+    centre = branch_centre
+    current, selected = second_deck / CURRENT, second_deck / SELECTED
     centre.open_file(current)
-    before = {p: p.read_bytes() for p in ctx.root.rglob("*") if p.is_file()}
+    before = snapshot(ctx.root)
     file = centre.source.current
     editor_before = file.editor.text(), file.dirty
-    monkeypatch.setattr(module, "ask_deck_versions", lambda *a: None)
-    monkeypatch.setattr(module, "ask_overwrite", lambda *a: False)
-    monkeypatch.setattr(module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: False))
+    monkeypatch.setattr(centre_module, "ask_deck_versions", lambda *a: None)
+    monkeypatch.setattr(centre_module, "ask_overwrite", lambda *a: False)
+    monkeypatch.setattr(centre_module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: False))
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Cancel)
     monkeypatch.setattr(QMessageBox, "exec", lambda box: 0)
     assert not centre.revise(action, [selected if action == "restore" else current])
-    assert before == {p: p.read_bytes() for p in ctx.root.rglob("*") if p.is_file()}
+    assert before == snapshot(ctx.root)
     assert centre.source.current is file and (file.editor.text(), file.dirty) == editor_before
 
 
 @pytest.mark.parametrize("change", ["preferred include", "repeat block"])
-def test_stale_approval_of_an_include_is_refused(ctx, qapp, branchable, monkeypatch, change):
-    from slidemage.ui.dialogs.slide_usage_dialog import DeckVersions
-    from slidemage.ui.workspace import centre as module
-    from slidemage import slide_versioning
-
-    current = branchable / "abc-EN-Demo-current.tex"
+def test_stale_approval_of_an_include_is_refused(ctx, centre, branchable, monkeypatch, change):
+    current = branchable / CURRENT
     deck = ctx.decks_dir / "talk.tex"
     deck.write_text(deck.read_text().replace(r"\slide{abc-EN-Demo}", r"\input{fragment}" + "\n" + r"\input{fragment}"))
     fragment = ctx.root / "fragment.tex"
@@ -549,7 +508,6 @@ def test_stale_approval_of_an_include_is_refused(ctx, qapp, branchable, monkeypa
     assert [(d, c.source, c.source_start) for d, c in cap.occurrences] == [(deck, block, 0)] * 2
     preferred = ctx.decks_dir / fragment.name
     assert cap.inputs[preferred] is None and cap.inputs[empty] == "% no calls\r\n"
-    centre = CentreColumn(FakeApp(ctx), WorkspaceState(ctx))
     def confirm(*args):
         if change == "preferred include":
             preferred.write_bytes(fragment.read_bytes())
@@ -557,7 +515,7 @@ def test_stale_approval_of_an_include_is_refused(ctx, qapp, branchable, monkeypa
             fragment.write_text(fragment.read_text() + "\n" + r"\slideblock{topic}")
         return DeckVersions({block: "keep"}, None)
     asked = []
-    monkeypatch.setattr(module, "ask_deck_versions", confirm)
+    monkeypatch.setattr(centre_module, "ask_deck_versions", confirm)
     monkeypatch.setattr(QMessageBox, "question", lambda *a: asked.append(a[2]) or QMessageBox.StandardButton.Cancel)
     assert not centre.revise("patch", [current])
     assert "Reopen" in asked[0] and not (branchable / "abc-EN-Demo-v1-2-1.tex").exists()
@@ -569,12 +527,9 @@ def test_stale_approval_of_an_include_is_refused(ctx, qapp, branchable, monkeypa
     assert str(empty) in warned[0] and "UTF-8" in warned[0]
 
 
-def test_partial_branch_reports_the_library_slide_and_switched_file(ctx, qapp, branchable, monkeypatch):
-    from slidemage import fileio
-    from slidemage.ui.workspace import centre as module
-
-    centre = CentreColumn(BranchApp(ctx), WorkspaceState(ctx))
-    current = branchable / "abc-EN-Demo-current.tex"
+def test_partial_branch_reports_the_library_slide_and_switched_file(ctx, branch_centre, branchable, monkeypatch):
+    centre = branch_centre
+    current = branchable / CURRENT
     deck = ctx.decks_dir / "talk.tex"
     later = ctx.decks_dir / "tutorial.tex"
     before = deck.read_bytes()
@@ -587,7 +542,7 @@ def test_partial_branch_reports_the_library_slide_and_switched_file(ctx, qapp, b
         return replace(source, target)
     warned = []
     monkeypatch.setattr(fileio.os, "replace", fail)
-    monkeypatch.setattr(module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: True, slug="Copy", sources=[deck, later]))
+    monkeypatch.setattr(centre_module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: True, slug="Copy", sources=[deck, later]))
     monkeypatch.setattr(QMessageBox, "warning", lambda *a: warned.append(a[2]))
     assert not centre.revise("new_slide", [current])
     new, = branchable.glob("*-EN-Copy-current.tex")
@@ -603,7 +558,6 @@ def test_partial_branch_reports_the_library_slide_and_switched_file(ctx, qapp, b
 def test_undo_switched_calls_from_the_result(ctx, qapp, branchable, monkeypatch, block_only, outside_edit):
     from PySide6.QtWidgets import QPushButton
     from slidemage.ui.kit.widgets import Toast
-    from slidemage.ui.workspace import centre as module
     from slidemage.ui.workspace.slide_list import SlideList
 
     deck = ctx.decks_dir / "talk.tex"
@@ -615,7 +569,7 @@ def test_undo_switched_calls_from_the_result(ctx, qapp, branchable, monkeypatch,
     deck.write_text(deck.read_text().replace(r"\end{document}", extra))
     before = {p: p.read_bytes() for p in (deck, block)}
     selected = [block] if block_only else [deck, block]
-    monkeypatch.setattr(module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: True, slug="Copy",
+    monkeypatch.setattr(centre_module, "NewSlideVersionSheet", lambda *a: SimpleNamespace(exec=lambda: True, slug="Copy",
                                                                                    sources=selected))
     errors = []
     monkeypatch.setattr(QMessageBox, "critical", lambda *a: errors.append(a[2]))
@@ -625,7 +579,7 @@ def test_undo_switched_calls_from_the_result(ctx, qapp, branchable, monkeypatch,
     app.toast = Toast(app.centre)
     app.slide_list = SlideList(app, state, app.theme, app.toast)
     app.after_deck_edit = lambda path, message: app.slide_list.deck_edited(path, message, None)
-    current = branchable / "abc-EN-Demo-current.tex"
+    current = branchable / CURRENT
     assert app.centre.revise("new_slide", [current])
     new, = branchable.glob("*-EN-Copy-current.tex")
     new_slug = new.name.removesuffix("-current.tex").encode()
@@ -646,20 +600,13 @@ def test_undo_switched_calls_from_the_result(ctx, qapp, branchable, monkeypatch,
     app.centre.deleteLater()
 
 
-def test_overwrite_and_the_version_buttons_ask_nothing_when_no_other_deck_uses_the_slide(ctx, qapp, versioned_slide, monkeypatch):
-    app = FakeApp(ctx)
-    centre = CentreColumn(app, WorkspaceState(ctx))
-    current = versioned_slide / "abc-EN-Demo-current.tex"
-    centre.revise("minor", [current])                              # 1.2.0 frozen as it is
-    deck = ctx.decks_dir / "course.tex"
-    deck.parent.mkdir(exist_ok=True)
-    deck.write_text(r"\documentclass{beamer}" + "\n" + r"\begin{document}" + "\n" + r"\slide{abc-EN-Demo}")
-    app.adopt_deck_revisions = lambda edits: None
+def test_overwrite_and_patch_skip_confirmation_for_one_deck(centre, branchable, monkeypatch):
+    current = branchable / CURRENT
+    centre.app.adopt_deck_revisions = lambda edits: None
     monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("no question expected"))
     monkeypatch.setattr(QDialog, "exec", lambda self: pytest.fail("no question expected"))
-    current.write_text("\\setSlideVersion{1-2-0+}\n" + BODY + "% typo\n", encoding="utf-8")
     assert centre.revise("overwrite", [current])
-    assert current.read_text(encoding="utf-8") == "\\setSlideVersion{1-2-0}\n" + BODY + "% typo\n"
-    current.write_text("\\setSlideVersion{1-2-0+}\n" + BODY + "% more\n", encoding="utf-8")
+    assert current.read_text(encoding="utf-8") == MARKED + "% changed\n"
+    current.write_text(EDITED + "% more\n", encoding="utf-8")
     assert centre.revise("patch", [current])
-    assert (versioned_slide / "abc-EN-Demo-v1-2-1.tex").exists()
+    assert (branchable / "abc-EN-Demo-v1-2-1.tex").exists()

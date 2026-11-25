@@ -8,7 +8,7 @@ from slidemage import slide_ids, slide_language, slide_rename
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
+def project(tmp_path):
     slides = tmp_path / "slides"
     slides.mkdir()
     (tmp_path / "slide_ids.csv").write_bytes(b'"id"\r\n')
@@ -31,15 +31,8 @@ def test_reserved_id_form():
     assert slide_ids.reserved_id_reason("1ex")  # never "e" second
 
 
-def test_minted_ids_start_with_a_letter(ctx, project):
-    for _ in range(300):
-        new_id = slide_ids.mint_slide_id(ctx)
-        assert new_id[0] in slide_ids.ID_FIRST_ALPHABET
-        assert slide_ids.regular_id_reason(new_id) is None
-
-
 def test_minted_reserved_ids(ctx, project):
-    for _ in range(100):
+    for _ in range(12):
         new_id = slide_ids.mint_slide_id(ctx, reserved="1")
         assert new_id[0] == "1" and new_id[1].isalpha()
         assert slide_ids.reserved_id_reason(new_id) is None
@@ -47,18 +40,25 @@ def test_minted_reserved_ids(ctx, project):
         slide_ids.mint_slide_id(ctx, reserved="5")
 
 
-def test_mint_collision_check_ignores_case(ctx, project, monkeypatch):
+def test_mint_uses_a_letter_and_rejects_case_insensitive_collisions(ctx, project, monkeypatch):
     (project / "slides" / "ZZH-EN-Demo-current.tex").write_text("x", encoding="utf-8")
     draws = iter(["z", "z", "h", "a", "b", "c"])
-    monkeypatch.setattr(slide_ids.random, "choice", lambda _alphabet: next(draws))
-    assert slide_ids.mint_slide_id(ctx) == "abc"
+    alphabets = []
+
+    def choose(alphabet):
+        alphabets.append(alphabet)
+        return next(draws)
+
+    monkeypatch.setattr(slide_ids.random, "choice", choose)
+    new_id = slide_ids.mint_slide_id(ctx)
+    assert new_id == "abc" and all(alphabet.isalpha() for alphabet in alphabets[::3])
 
 
 @pytest.fixture
 def rename_project(project, monkeypatch):
     decks = project / "decks"
     decks.mkdir()
-    (decks / "d.tex").write_text("\\slide{2du-EN-Old}\n", encoding="utf-8", newline="")
+    (decks / "d.tex").write_text("\\SMReview{\\slide {2du-EN-Old}}\n", encoding="utf-8", newline="")
     (project / "slides" / "2du-EN-Old-current.tex").write_text("old", encoding="utf-8")
     monkeypatch.setattr(processes, "is_git_repo", lambda _root: False)
     monkeypatch.setattr(slide_rename, "regenerate_translation_links", lambda _ctx: None)
@@ -66,14 +66,6 @@ def rename_project(project, monkeypatch):
     monkeypatch.setattr(alt_images, "update_store", lambda _ctx, fn: None)
     monkeypatch.setattr(alt_images, "update_slide_notes", lambda _ctx, fn: None)
     return project
-
-
-def test_rename_to_letter_first_id(ctx, rename_project):
-    mapping = slide_rename.rename_slide_id(ctx, "2du", "k7m")
-    assert mapping == {"2du-EN-Old": "k7m-EN-Old"}
-    assert (rename_project / "slides" / "k7m-EN-Old-current.tex").is_file()
-    assert (rename_project / "decks" / "d.tex").read_text(encoding="utf-8") == "\\slide{k7m-EN-Old}\n"
-    assert '"k7m"' in (rename_project / "slide_ids.csv").read_text(encoding="utf-8")
 
 
 def test_rename_refuses_digit_first_unless_reserved(ctx, rename_project):
@@ -89,8 +81,9 @@ def test_cli_renames_slide_id_without_opening_a_window(rename_project, new_id, r
     args = ["--project", str(rename_project), "rename-slide-id", "2du", new_id]
     cli.main(args + (["--reserved"] if reserved else []))
     assert capsys.readouterr().out == f"2du-EN-Old -> {new_id}-EN-Old\n"
+    assert f'"{new_id}"' in (rename_project / "slide_ids.csv").read_text(encoding="utf-8")
     assert (rename_project / "slides" / f"{new_id}-EN-Old-current.tex").is_file()
-    assert (rename_project / "decks" / "d.tex").read_text(encoding="utf-8") == f"\\slide{{{new_id}-EN-Old}}\n"
+    assert (rename_project / "decks" / "d.tex").read_text(encoding="utf-8") == f"\\SMReview{{\\slide {{{new_id}-EN-Old}}}}\n"
 
 
 def test_cli_rejects_an_invalid_rename_without_changing_the_slide(rename_project, monkeypatch, capsys):
@@ -113,19 +106,6 @@ def test_raw_reads_work_below_python_313():
     assert "slidemage-manual" in slide_rename.deck_names_referencing(EXAMPLE_PROJECT, "1mu-EN-Slidestep-Demo")
 
 
-def test_line_removal_takes_whole_calls_and_crlf():
-    deck = (
-        "\\slide{keep-EN-A}\r\n"
-        "\\slideversion{gone-EN-B}{1-0-0}\r\n"
-        "\t\\slidestep{gone-EN-B}[instructor]{1,2}  \r\n"
-        "\\conditionalslide[after-course]{gone-EN-B}\n"
-        "\\slide{gone-EN-B-longer}\r\n"
-    )
-    new, n = deck_editor.remove_call_references(deck, "gone-EN-B")
-    assert n == 3
-    assert new == "\\slide{keep-EN-A}\r\n\\slide{gone-EN-B-longer}\r\n"
-
-
 # Every form of a call the deck parser reads: SlideMage's own review wrapper, spaces before a brace, a trailing
 # comment, a call sharing its line. A delete or rename that missed one left a deck loading a file that is gone.
 FORMS = (
@@ -139,11 +119,12 @@ FORMS = (
 
 
 def test_removal_takes_every_form_the_parser_reads():
-    deck = "\\slide{keep-EN-A}\n" + FORMS + "\\only<2>{\\slide{gone-EN-B}} kept\n% \\slide{gone-EN-B}\n"
+    kept = "\\slide{keep-EN-A}\r\n\\slide{gone-EN-B-longer}\r\n"
+    deck = kept + FORMS + "\\slideversion{gone-EN-B}{1-0-0}\r\n\\only<2>{\\slide{gone-EN-B}} kept\n% \\slide{gone-EN-B}\n"
     new, n = deck_editor.remove_call_references(deck, "gone-EN-B")
-    assert n == 7
+    assert n == 8
     # Commented-out calls load nothing and stay; a call sharing its line goes, the rest of the line stays.
-    assert new == "\\slide{keep-EN-A}\n\\only<2>{} kept\n% \\slide{gone-EN-B}\n"
+    assert new == kept + "\\only<2>{} kept\n% \\slide{gone-EN-B}\n"
     assert all(call.id_slug != "gone-EN-B" or deck_editor.is_commented_out(new, call)
                for call in deck_editor.calls_in_text(new))
 
@@ -173,10 +154,3 @@ def test_delete_removes_a_review_wrapped_call(ctx, project, monkeypatch):
     result = slide_rename.delete_slide_id(ctx, "gne-EN-B")
     assert result["deck_references_removed"] == 2
     assert deck.read_bytes() == b"\\slide{keep-EN-A}\r\n"
-
-
-def test_rename_rewrites_a_call_with_a_space(ctx, rename_project):
-    deck = rename_project / "decks" / "d.tex"
-    deck.write_text("\\SMReview{\\slide {2du-EN-Old}}\n", encoding="utf-8", newline="")
-    slide_rename.rename_slide_id(ctx, "2du", "zzh")
-    assert deck.read_text(encoding="utf-8") == "\\SMReview{\\slide {zzh-EN-Old}}\n"

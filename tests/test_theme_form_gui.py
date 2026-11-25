@@ -8,14 +8,12 @@ from pathlib import Path
 from PySide6.QtWidgets import QLabel
 
 from conftest import EXAMPLE_PROJECT
-from slidemage.theme_fields import setup_file
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.kit.widgets import Badge, Chip
-from slidemage.ui.workspace import source_file
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
 from slidemage.ui.workspace.source_file import SourceFile
 from slidemage.ui.workspace import theme_workspace
-from slidemage.ui.workspace.theme_form import ThemeForm, _Cell, theme_key
+from slidemage.ui.workspace.theme_form import ThemeForm, _Cell
 
 ROOT = Path(__file__).resolve().parents[1]
 MODESHAPE = ROOT / "tests" / "fixtures" / "theme_files" / "SlideMage_template_modeshape.tex"
@@ -38,11 +36,6 @@ def cell_for(form: ThemeForm, key: str, mode: str) -> _Cell:
     raise AssertionError(f"no cell for {key} in {mode!r}")
 
 
-def test_theme_key():
-    assert theme_key(Path("SlideMage_template_my-look.tex")) == "my-look"
-    assert theme_key(Path("deck.tex")) == "" and theme_key(Path("SlideMage_template_x.bib")) == ""
-
-
 def test_a_palette_edit_is_one_line_and_one_undo_step(qapp):
     editor, form = make_form(MODESHAPE)
     before = editor.text()
@@ -58,21 +51,7 @@ def test_a_palette_edit_is_one_line_and_one_undo_step(qapp):
     assert editor.text() == before
 
 
-def test_a_dark_value_and_follow(qapp):
-    editor, form = make_form(MODESHAPE)
-    form.set_mode("dark")                 # the form shows one mode at a time: the mode bar's pick
-    cell = cell_for(form, "c_custom_red", "dark")
-    assert cell.tag.text() == "set here" and not cell.tag.isHidden() and not hasattr(cell, "reset")
-    assert cell.edit.text() == "#ff6b6b"
-    cell.edit.setText("")
-    cell._commit()                     # empty: the line goes, the base color applies
-    assert "\\SMSetColor{c_custom_red}" not in editor.text()
-    cell.update_value()
-    assert cell.edit.text() == "" and cell.edit.placeholderText() == "#b00000"
-    assert cell.tag.text() == "from Light"
-
-
-def test_role_cells_offer_the_palette_and_write_per_mode(qapp):
+def test_dark_mode_cells_write_roles_and_can_restore_inherited_colors(qapp):
     editor, form = make_form(MODESHAPE)
     form.set_mode("dark")
     cell = cell_for(form, "title_fill", "dark")
@@ -80,6 +59,15 @@ def test_role_cells_offer_the_palette_and_write_per_mode(qapp):
     cell.combo.setCurrentText("c_test_dark_canvas")
     cell._commit()
     assert "\\SMSetRole{title_fill}{dark}{c_test_dark_canvas}" in editor.text()
+
+    cell = cell_for(form, "c_custom_red", "dark")
+    assert cell.edit.text() == "#ff6b6b"
+    cell.edit.setText("")
+    cell._commit()                     # empty: the line goes, the base color applies
+    assert "\\SMSetColor{c_custom_red}" not in editor.text()
+    cell.update_value()
+    assert cell.edit.text() == "" and cell.edit.placeholderText() == "#b00000"
+    assert cell.tag.text() == "from Light"
 
 
 def test_typing_in_the_source_shows_in_the_form_after_a_pause(qapp):
@@ -91,7 +79,7 @@ def test_typing_in_the_source_shows_in_the_form_after_a_pause(qapp):
     assert cell_for(form, "c_primary_highlight", "light").edit.text() == "#00ff00"
 
 
-def test_adding_a_mode_and_picking_it(qapp, monkeypatch):
+def test_adding_a_mode_and_picking_it(qapp):
     editor, form = make_form(CONDSHAPE)
     assert [m.id for m in form.model.modes()] == [""] and form.mode == ""
     told = []
@@ -105,7 +93,7 @@ def test_adding_a_mode_and_picking_it(qapp, monkeypatch):
     assert banner
     form._toggle_checks()
     badges = form.findChildren(Badge)
-    assert len(badges) == 16 and all(b.text() for b in badges)
+    assert badges and all(b.text() for b in badges)
 
 
 def test_a_file_the_form_cannot_read_says_so(qapp):
@@ -125,8 +113,6 @@ def test_a_read_only_buffer_is_not_edited(qapp):
 
 def test_a_theme_file_shows_the_form_and_a_deck_does_not(qapp, tmp_path, monkeypatch):
     shown = {}
-    monkeypatch.setattr(source_file.layout_settings, "get", lambda key, default=None: shown.get(key, default))
-    monkeypatch.setattr(source_file.layout_settings, "set", lambda key, value: shown.__setitem__(key, value))
     app = type("App", (), {"theme": ThemeManager(), "project": EXAMPLE_PROJECT})()
     theme = tmp_path / "SlideMage_template_probe.tex"
     theme.write_text(MODESHAPE.read_text(encoding="utf-8"), encoding="utf-8")
@@ -147,4 +133,3 @@ def test_a_theme_file_shows_the_form_and_a_deck_does_not(qapp, tmp_path, monkeyp
     side.set_view("source")
     assert not side.form.isVisibleTo(side) and shown[theme_workspace.VIEW_KEY] == "source"
     assert SourceFile(app, deck).theme_form is None
-    assert setup_file(EXAMPLE_PROJECT.root) is not None

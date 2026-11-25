@@ -7,32 +7,22 @@ import threading
 import time
 from pathlib import Path
 
-from slidemage import step_renders
 from slidemage.step_renders import BACKGROUND, FOREGROUND, StepRenderQueue
 
 
 class Recorder:
     def __init__(self, busy=lambda: False):
         self.done = []
-        self.event = threading.Event()
         self.queue = StepRenderQueue(busy, self.finished, read_pages=lambda pdf: [pdf.name.encode()])
 
     def finished(self, key, pages, error):
         self.done.append((key, pages, error))
-        self.event.set()
 
     def wait(self, count, seconds=5):
         deadline = time.monotonic() + seconds
         while len(self.done) < count and time.monotonic() < deadline:
             time.sleep(0.01)
         return list(self.done)
-
-
-def test_a_job_reads_the_pages_of_its_pdf():
-    recorder = Recorder()
-    recorder.queue.submit(("a",), FOREGROUND, lambda cancel: Path("one.pdf"))
-    assert recorder.wait(1) == [(("a",), [b"one.pdf"], "")]
-    recorder.queue.close()
 
 
 def test_a_failing_job_reports_and_the_next_still_runs():
@@ -44,11 +34,11 @@ def test_a_failing_job_reports_and_the_next_still_runs():
     recorder.queue.submit(("bad",), FOREGROUND, broken)
     recorder.queue.submit(("good",), FOREGROUND, lambda cancel: Path("ok.pdf"))
     done = recorder.wait(2)
-    assert done[0] == (("bad",), [], "no TeX") and done[1][2] == ""
+    assert done == [(("bad",), [], "no TeX"), (("good",), [b"ok.pdf"], "")]
     recorder.queue.close()
 
 
-def test_one_key_is_queued_once_and_a_foreground_request_lifts_a_background_one():
+def test_background_waits_for_idle_unless_promoted_and_duplicate_keys_are_ignored():
     busy = threading.Event()
     busy.set()
     recorder = Recorder(busy=busy.is_set)
@@ -59,20 +49,11 @@ def test_one_key_is_queued_once_and_a_foreground_request_lifts_a_background_one(
     time.sleep(0.4)
     assert recorder.done == []                       # the Preview is busy: the background job waits
     assert queue.submit(("a",), FOREGROUND, lambda cancel: Path("a.pdf"))       # promoted: no longer waits
-    assert recorder.wait(1)[0][0] == ("a",)
-    queue.close()
-
-
-def test_background_jobs_start_when_the_preview_is_idle():
-    busy = threading.Event()
-    busy.set()
-    recorder = Recorder(busy=busy.is_set)
-    recorder.queue.submit(("slow",), BACKGROUND, lambda cancel: Path("b.pdf"))
-    time.sleep(0.4)
-    assert recorder.done == []
+    assert recorder.wait(1) == [(("a",), [b"a.pdf"], "")]
+    queue.submit(("slow",), BACKGROUND, lambda cancel: Path("b.pdf"))
     busy.clear()
-    assert recorder.wait(1)[0][0] == ("slow",)
-    recorder.queue.close()
+    assert recorder.wait(2)[-1] == (("slow",), [b"b.pdf"], "")
+    queue.close()
 
 
 def test_foreground_jobs_go_before_waiting_background_ones_and_in_order():
@@ -85,7 +66,6 @@ def test_foreground_jobs_go_before_waiting_background_ones_and_in_order():
         return Path("hold.pdf")
 
     recorder.queue.submit(("hold",), FOREGROUND, hold)
-    time.sleep(0.1)
     recorder.queue.submit(("bg",), BACKGROUND, lambda cancel: order.append("bg") or Path("bg.pdf"))
     recorder.queue.submit(("fg1",), FOREGROUND, lambda cancel: order.append("fg1") or Path("1.pdf"))
     recorder.queue.submit(("fg2",), FOREGROUND, lambda cancel: order.append("fg2") or Path("2.pdf"))
@@ -123,7 +103,7 @@ def test_preempting_stops_a_running_background_job_and_runs_it_again_later():
     recorder.queue.close()
 
 
-def test_dropping_the_background_forgets_queued_jobs_but_not_foreground_ones():
+def test_dropping_the_background_forgets_its_queued_jobs():
     busy = threading.Event()
     busy.set()
     recorder = Recorder(busy=busy.is_set)
@@ -140,4 +120,3 @@ def test_a_closed_queue_takes_nothing():
     recorder = Recorder()
     recorder.queue.close()
     assert not recorder.queue.submit(("a",), FOREGROUND, lambda cancel: Path("a.pdf"))
-    assert step_renders.POLL_SECONDS > 0

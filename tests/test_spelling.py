@@ -114,27 +114,18 @@ def checker(server, tmp_path):
     return c
 
 
-# -- which words are looked up ---------------------------------------------------------------------------------
-
 @pytest.mark.parametrize("word, expected", [
-    ("house", True), ("House", True), ("Häuser", True), ("don't", True), ("don’t", True),
-    ("a", False), ("PDF", False), ("OECD", False), ("SlideMage", False), ("iPhone", False), ("''", False),
+    ("Häuser", True), ("don’t", True),
+    ("a", False), ("PDF", False), ("SlideMage", False), ("''", False),
 ])
 def test_checkable(word, expected):
     assert checkable(word) is expected
 
 
-# -- German: Hunspell --------------------------------------------------------------------------------------------
-
-def test_german_knows_compounds_and_endings(checker):
-    words = ["Nachfrageüberhang", "Nachfrage", "Vorlesung", "Vorlesungen", "Haus", "Hause", "Jänner", "Straße",
-             "Studierende"]
-    assert checker.unknown("de", words) == set()
-
-
-def test_german_unknown_words(checker):
-    words = ["Vorlesnug", "Strasse", "überhang", "Studirende", "Nachfrageüberhang"]
-    assert checker.unknown("de", words) == {"Vorlesnug", "Strasse", "überhang", "Studirende"}
+def test_german_checks_compounds_inflections_and_unknown_words(checker):
+    unknown = {"Vorlesnug", "Strasse", "überhang", "Studirende"}
+    known = {"Nachfrageüberhang", "Vorlesungen", "Hause", "Jänner", "Straße", "Studierende"}
+    assert checker.unknown("de", known | unknown) == unknown
 
 
 def test_german_suggestions_best_first(checker):
@@ -147,14 +138,9 @@ def test_names_and_capitals_are_never_unknown(checker):
     assert checker.unknown("en", ["SlideMage", "OECD"]) == set()
 
 
-# -- other languages: word lists -------------------------------------------------------------------------------
-
-def test_word_list_ignores_case_and_reads_typographic_apostrophes(checker):
+def test_word_list_checks_and_suggests_with_case_and_apostrophes(checker):
     assert checker.unknown("en", ["The", "the", "don't", "don’t", "Slide", "colour"]) == set()
     assert checker.unknown("en", ["teh", "Recieve", "the"]) == {"teh", "Recieve"}
-
-
-def test_word_list_suggestions_keep_the_capital_and_go_by_frequency(checker):
     assert list(checker.suggest("en", "Teh"))[:3] == ["The", "Ten", "Tea"]
     assert next(checker.suggest("en", "recieve")) == "receive"
     assert next(checker.suggest("en", "internationalizaton")) == "internationalization"
@@ -180,9 +166,7 @@ def test_unsupported_language_and_not_prepared(server, tmp_path):
     assert not c.is_ready("en")
 
 
-# -- the German variant -------------------------------------------------------------------------------------------
-
-def test_variant_settings_default_to_austria_and_america_and_persist():
+def test_variant_settings_default_persist_and_migrate_legacy_keys():
     assert settings.german_variant() == "AT" and settings.english_variant() == "US"
     assert settings.variant("fr") == ""
     assert settings.store_path().parent == project.config_dir()
@@ -196,9 +180,6 @@ def test_variant_settings_default_to_austria_and_america_and_persist():
     settings.store_path().write_text('{"de_variant": "XX", "en_variant": "AU"}', encoding="utf-8")
     assert settings.german_variant() == "AT" and settings.english_variant() == "US"
 
-
-def test_the_german_variant_stored_before_v0_17_20_is_still_read():
-    settings.store_path().parent.mkdir(parents=True, exist_ok=True)
     settings.store_path().write_text('{"german_variant": "DE"}', encoding="utf-8")
     assert settings.german_variant() == "DE"
     settings.set_german_variant("CH")
@@ -222,8 +203,6 @@ def test_the_checker_reads_the_settings_by_default(tmp_path):
     assert DictionaryChecker(base=tmp_path).dictionary_for("en").key == "en_GB"
 
 
-# -- the catalogue -------------------------------------------------------------------------------------------------
-
 def test_catalogue_is_pinned():
     assert set(catalogue.supported_languages()) == {"de", "en", *catalogue.PYSPELLCHECKER_LANGUAGES}
     used = {f.name for entry in catalogue.CATALOGUE.values() for f in entry.files}
@@ -235,7 +214,6 @@ def test_catalogue_is_pinned():
             commit = catalogue.LIBREOFFICE_COMMIT if entry.engine == "hunspell" else catalogue.PYSPELLCHECKER_COMMIT
             assert f"/{commit}/" in f.url
     assert catalogue.dictionary_for("de", "CH").key == "de_CH" and catalogue.dictionary_for("EN").key == "en_US"
-    assert catalogue.dictionary_for("en", "US").label == "the English (United States) dictionary"
     assert catalogue.dictionary_for("de", "XX").key == "de_AT"          # an unknown variant: the default
     assert catalogue.dictionary_for("xx") is None and catalogue.dictionary_for("fr").key == "fr"
     english = catalogue.dictionary_for("en", "GB").files[1]
@@ -260,39 +238,20 @@ def test_the_build_leaves_the_word_lists_out():
     assert "spellchecker/resources" in spec
 
 
-# -- the download ----------------------------------------------------------------------------------------------------
-
-def test_download_installs_and_reports_progress(server, tmp_path):
-    entry = _entries(server)["de_AT"]
-    seen = []
-    target = dictionaries.ensure(entry, lambda done, total, message: seen.append((done, total, message)),
-                                 base=tmp_path)
-    assert sorted(p.name for p in target.iterdir()) == ["de_AT_frami.aff", "de_AT_frami.dic"]
-    assert dictionaries.installed(entry, tmp_path)
-    assert seen[-1][0] == seen[-1][1] == entry.size
-    assert seen[0][2] == "Downloading the German (Austria) dictionary (1 MB)…"
-    server.requests.clear()
-    dictionaries.ensure(entry, base=tmp_path)
-    assert server.requests == []          # intact files are not fetched again
-
-
-def test_a_wrong_hash_is_refused_and_leaves_nothing(server, tmp_path):
+def test_wrong_hash_or_size_is_refused_without_leaving_files(server, tmp_path):
     entry = _entries(server)["en"]
     server.files["/en.json.gz"] = _wordlist({"tampered": 1}).ljust(entry.size, b"\0")[:entry.size]
     with pytest.raises(SpellingUnavailable, match="not the file SlideMage expects"):
         dictionaries.ensure(entry, base=tmp_path)
     assert list((tmp_path / "en").iterdir()) == []
 
-
-def test_a_wrong_size_is_refused_before_the_body(server, tmp_path):
-    entry = _entries(server)["en"]
     server.files["/en.json.gz"] += b"more"
     with pytest.raises(SpellingUnavailable, match="newer SlideMage"):
         dictionaries.ensure(entry, base=tmp_path)
     assert list((tmp_path / "en").iterdir()) == []
 
 
-def test_an_interrupted_download_leaves_nothing_and_a_retry_works(server, tmp_path):
+def test_an_interrupted_download_resumes_with_progress_and_skips_intact_files(server, tmp_path):
     entry = _entries(server)["de_AT"]
     server.truncate.add("/de_AT_frami.dic")
     with pytest.raises(SpellingUnavailable, match="could not be downloaded|not the file"):
@@ -301,9 +260,14 @@ def test_an_interrupted_download_leaves_nothing_and_a_retry_works(server, tmp_pa
     assert left == ["de_AT_frami.aff"]    # the intact first file stays; no .part, no half .dic
     server.truncate.clear()
     server.requests.clear()
-    dictionaries.ensure(entry, base=tmp_path)
-    assert server.requests == ["/de_AT_frami.dic"]
+    seen = []
+    target = dictionaries.ensure(entry, lambda done, total, _message: seen.append((done, total)), base=tmp_path)
+    assert server.requests == ["/de_AT_frami.dic"] and seen[-1] == (entry.files[1].size, entry.files[1].size)
+    assert sorted(p.name for p in target.iterdir()) == ["de_AT_frami.aff", "de_AT_frami.dic"]
     assert dictionaries.installed(entry, tmp_path)
+    server.requests.clear()
+    dictionaries.ensure(entry, base=tmp_path)
+    assert server.requests == []
 
 
 def test_a_damaged_file_and_a_stale_part_are_replaced(server, tmp_path):

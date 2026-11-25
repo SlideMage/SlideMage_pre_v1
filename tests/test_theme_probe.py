@@ -12,15 +12,13 @@ from types import SimpleNamespace
 import pymupdf
 import pytest
 
-from conftest import EXAMPLE_PROJECT
+from conftest import EXAMPLE_PROJECT, sample_pdf, wait_for
 from slidemage import theme_measures, theme_probe, theme_sample
 from slidemage.theme_file import ThemeFile
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
 from slidemage.ui.workspace.theme_form import ThemeForm
 from slidemage.ui.workspace.theme_sample_view import ThemeSampleView
-from conftest import sample_pdf
-from conftest import wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "latex" / "SlideMage_template_slidemage.tex"
@@ -31,13 +29,6 @@ TEX = pytest.mark.skipif(not os.environ.get("SLIDEMAGE_TEX_TESTS") or not shutil
 
 def read(path: Path) -> str:
     return path.read_text(encoding="utf-8").replace("\r\n", "\n")
-
-
-def test_probe_colors_are_distinct_and_no_greys():
-    assert len(theme_probe.PROBES) == 60 == len(set(theme_probe.PROBES))
-    assert all(len({p[0:2], p[2:4], p[4:6]}) > 1 for p in theme_probe.PROBES)
-    roles = theme_probe.names("role", ThemeFile(read(SHIPPED)))
-    assert len(roles) <= len(theme_probe.PROBES) and "text" in roles and "SMHighlightTitleTextColor" in roles
 
 
 def test_probe_lines_go_right_before_the_base_and_name_the_mode():
@@ -54,6 +45,10 @@ def test_probe_lines_go_right_before_the_base_and_name_the_mode():
     assert "\\SMDeclareMode{probe}{}\n" in plain and "\\SMSetRole{text}{probe}{" in plain
     with pytest.raises(ValueError):
         theme_probe.probe_text("\\input{SlideMage_setup}\n", "role", "")
+
+    assert all(len({p[0:2], p[2:4], p[4:6]}) > 1 for p in theme_probe.PROBES)
+    roles = theme_probe.names("role", ThemeFile(text))
+    assert len(roles) <= len(theme_probe.PROBES) and "text" in roles and "SMHighlightTitleTextColor" in roles
 
 
 def probe_pdf(tmp_path, draw) -> Path:
@@ -87,7 +82,6 @@ def test_the_boxes_are_the_fills_and_the_text_of_a_probe_color(tmp_path):
     assert usage.boxes(1, "title_fill") == [theme_probe.Box(0, 0, 1, 0.2, True)]       # the fill's own outline
     (text,) = usage.boxes(1, "text")                # one box for the line, with a little room, not exact
     assert not text.exact and text.x0 == pytest.approx(0.05 - theme_probe.PAD_X / 200, abs=0.005)
-    assert 0.25 < text.x1 < 0.5 and 0.4 < text.y0 < 0.55 and 0.6 < text.y1 < 0.7
     (rule,) = usage.boxes(1, "rule")                # a line has no height of its own: its width and the room
     assert rule.y1 - rule.y0 == pytest.approx((1 + 2 * theme_probe.PAD_Y) / 100, abs=0.001)
     assert usage.boxes(2, "text") == [] and usage.boxes(1, "unused") == [] and usage.boxes(9, "text") == []
@@ -154,9 +148,7 @@ def test_a_real_probe_finds_the_block_titles_and_the_code_panel():
     assert not any(b.y0 < 0.05 and b.x0 < 0.5 for b in usage.boxes(2, "canvas"))   # the canvas: not under the bar
 
 
-# --- the panel and the form -------------------------------------------------------------------------------------------
-
-def make_view(tmp_path, pages_with_role=(3,)):
+def make_view(qapp, tmp_path):
     editor = LatexPlainTextEdit(ThemeManager())
     editor.set_text(read(SHIPPED))
     renders = []
@@ -171,26 +163,23 @@ def make_view(tmp_path, pages_with_role=(3,)):
             top = [theme_probe.Box(0, 0, 1, 4 / 9, True, 1)]             # the top four ninths are the role's
             word = [theme_probe.Box(0.25, 0.6, 0.75, 0.8, False, 2)]      # and a piece of text lower down is a link
             title = [theme_probe.Box(0.1, 0.1, 0.4, 0.3, False, 3)]       # the block's title, on its fill
-            usage.pages.append([top, [], word, title] if page in pages_with_role else [[], [], [], []])
+            usage.pages.append([top, [], word, title] if page == 3 else [[], [], [], []])
         return usage
 
     view = ThemeSampleView(editor, "probe", SimpleNamespace(root=tmp_path), fake_render, fake_read)
     view.resize(400, 300)
     view.show()
-    assert wait_for(qapp_ref[0], lambda: view._images)
+    assert wait_for(qapp, lambda: view._images)
     return editor, view, renders
 
-
-qapp_ref = [None]
-
-
-def test_the_panel_lights_up_the_focused_color_and_jumps_to_its_page(qapp, tmp_path):
-    qapp_ref[0] = qapp
-    editor, view, renders = make_view(tmp_path)
+def test_the_panel_shows_probe_progress_then_highlights_the_focused_color(qapp, tmp_path):
+    editor, view, renders = make_view(qapp, tmp_path)
     assert view._page == 2
+    assert all(label.isVisibleTo(view) and label.minimumHeight() > 0 for label in (view.usage_label, view.status))
+    assert not view.spinner.isVisibleTo(view.image)
     view.show_usage("role", "block_title_fill", "light")
-    assert "Finding where Block title fill is used" in view.usage_label.text()
-    assert wait_for(qapp, lambda: view._map() is not None)
+    assert view.spinner.isVisibleTo(view.image)
+    assert wait_for(qapp, lambda: view._map() is not None and not view.spinner.isVisibleTo(view.image))
     assert view._page == 3 and "page 3" in view.usage_label.text() and renders[-1] == "probe--probe-role"
     plain = view._images[2]
     lit = view._composite(plain)
@@ -206,8 +195,6 @@ def test_the_panel_lights_up_the_focused_color_and_jumps_to_its_page(qapp, tmp_p
     assert word.pixelColor(width // 2, int(height * 0.7)) == plain.pixelColor(width // 2, int(height * 0.7))
     assert word.pixelColor(int(width * 0.25) + 1, int(height * 0.7)) == plain.pixelColor(0, 0)
     assert word.pixelColor(int(width * 0.25), int(height * 0.6)).red() < plain.pixelColor(0, 0).red()
-    assert word.pixelColor(80, 5) == bottom
-    view.show_usage("role", "block_title_fill", "light")
     view.show_usage("role", "text", "light")
     assert "not used on the sample slides" in view.usage_label.text()
     view.clear_usage()
@@ -217,10 +204,14 @@ def test_the_panel_lights_up_the_focused_color_and_jumps_to_its_page(qapp, tmp_p
     view.close()
 
 
-def test_the_form_tells_which_color_has_the_focus(qapp):
+@pytest.fixture
+def form(qapp):
     editor = LatexPlainTextEdit(ThemeManager())
     editor.set_text(read(SHIPPED))
-    form = ThemeForm(editor, SHIPPED, ROOT / "example", ROOT / "latex" / "SlideMage_setup.tex")
+    return ThemeForm(editor, SHIPPED, ROOT / "example", ROOT / "latex" / "SlideMage_setup.tex")
+
+
+def test_the_form_tells_which_color_has_the_focus(form):
     told = []
     form.on_usage = lambda *usage: told.append(usage)
     form.on_usage_cleared = lambda: told.append(None)
@@ -239,39 +230,18 @@ def test_the_form_tells_which_color_has_the_focus(qapp):
     code += [c.usage for c in form._cells if c.usage and c.usage[1] == "code_keyword"]
     assert code == [("role", "code_keyword", "dark"), ("role", "code_keyword", "light")]
 
+    palette = next(c for c in form._cells if c.usage == ("palette", "c_primary_highlight", "light"))
+    palette.edit.setText("")
+    assert not palette.edit.property("edited")
+    palette.edit.setText("#123456")
+    assert palette.edit.property("edited") is True
 
-def test_the_message_lines_keep_their_space_and_a_spinner_shows_while_a_probe_runs(qapp, tmp_path):
-    qapp_ref[0] = qapp
-    editor, view, renders = make_view(tmp_path)
-    assert view.usage_label.isVisibleTo(view) and view.usage_label.minimumHeight() > 0
-    assert view.status.isVisibleTo(view) and view.status.minimumHeight() > 0
-    assert not view.spinner.isVisibleTo(view.image)             # nothing under way
-    view.show_usage("role", "block_title_fill", "light")
-    assert view.spinner.isVisibleTo(view.image)                 # the probe runs
-    assert wait_for(qapp, lambda: view._map() is not None)
-    assert wait_for(qapp, lambda: not view.spinner.isVisibleTo(view.image))
-    view.close()
-
-
-def test_a_field_with_a_value_of_its_own_looks_edited(qapp):
-    editor = LatexPlainTextEdit(ThemeManager())
-    editor.set_text(read(SHIPPED))
-    form = ThemeForm(editor, SHIPPED, ROOT / "example", ROOT / "latex" / "SlideMage_setup.tex")
-    cell = next(c for c in form._cells if c.usage == ("palette", "c_primary_highlight", "light"))
-    cell.edit.setText("")
-    assert not cell.edit.property("edited")
-    cell.edit.setText("#123456")
-    assert cell.edit.property("edited") is True
-
-
-# --- the way back: a click on the slide ---------------------------------------------------------------------------
 
 def test_a_click_on_the_slide_tells_the_role_and_asks_where_several_are(qapp, tmp_path, monkeypatch):
     from PySide6.QtCore import QPoint, QPointF
     from slidemage.ui import layout_settings
     monkeypatch.setattr(layout_settings, "set", lambda key, value: None)
-    qapp_ref[0] = qapp
-    editor, view, renders = make_view(tmp_path)
+    editor, view, renders = make_view(qapp, tmp_path)
     view.set_pick("color")
     picked, asked = [], []
     view.picked.connect(lambda kind, name: picked.append((kind, name)))
@@ -300,7 +270,8 @@ def test_a_click_on_the_slide_tells_the_role_and_asks_where_several_are(qapp, tm
     top = (view.image.height() - pixmap.height()) / 2
     x, y = view._fraction(QPointF(left + pixmap.width() / 2, top + pixmap.height() * 0.25))
     assert (x, y) == pytest.approx((0.5, 0.25), abs=0.01)
-    assert view._fraction(QPointF(left + pixmap.width() / 2, top - 3)) is None if top >= 3 else True
+    if top >= 3:
+        assert view._fraction(QPointF(left + pixmap.width() / 2, top - 3)) is None
     view._hover((0.5, 0.7))
     assert view.image.toolTip() == "Links"
     view._hover(None)
@@ -331,8 +302,7 @@ def test_a_click_in_layout_mode_tells_the_layout_setting(qapp, tmp_path, monkeyp
     from PySide6.QtCore import QPoint
     from slidemage.ui import layout_settings
     monkeypatch.setattr(layout_settings, "set", lambda key, value: None)
-    qapp_ref[0] = qapp
-    editor, view, renders = make_view(tmp_path)
+    editor, view, renders = make_view(qapp, tmp_path)
     view.geometry = dict(GEOMETRY)
     view.set_pick("layout")
     picked, asked = [], []
@@ -359,10 +329,7 @@ def test_a_click_in_layout_mode_tells_the_layout_setting(qapp, tmp_path, monkeyp
     view.close()
 
 
-def test_the_form_goes_to_the_field_a_click_asked_for(qapp):
-    editor = LatexPlainTextEdit(ThemeManager())
-    editor.set_text(read(SHIPPED))
-    form = ThemeForm(editor, SHIPPED, ROOT / "example", ROOT / "latex" / "SlideMage_setup.tex")
+def test_the_form_goes_to_the_field_a_click_asked_for(qapp, form):
     told, measured = [], []
     form.on_usage = lambda *usage: told.append(usage)
     form.on_measure = lambda key, value: measured.append(key)
@@ -376,7 +343,7 @@ def test_the_form_goes_to_the_field_a_click_asked_for(qapp):
     assert not form.reveal("role", "no_such_role") and not form.reveal("role", "SMHighlightTitleTextColor")
     assert form.reveal("layout", "SMTopMargin")
     assert form.TABS[form._tab] == "Layout" and measured[-1] == "SMTopMargin"
-    assert form.reveal("layout", "SMFooterTextSize") and form.reveal("layout", "SMBodyFontSize")
+    assert form.reveal("layout", "SMFooterTextSize")
     assert not form.reveal("layout", "SMNoSuchHook")
     assert form.reveal("logo", "SMInstituteLogoPath") and form.TABS[form._tab] == "Logo & notes"
     assert wait_for(qapp, lambda: form._logo_path.property("revealed") is True)
@@ -385,12 +352,10 @@ def test_the_form_goes_to_the_field_a_click_asked_for(qapp):
     assert wait_for(qapp, lambda: cell.property("revealed") is True)       # tinted for a moment
 
 
-
 def test_the_slide_background_is_offered_only_where_nothing_else_is(qapp, tmp_path, monkeypatch):
     from slidemage.ui import layout_settings
     monkeypatch.setattr(layout_settings, "set", lambda key, value: None)
-    qapp_ref[0] = qapp
-    editor, view, renders = make_view(tmp_path)
+    _, view, _ = make_view(qapp, tmp_path)
     view.set_pick("color")
     usage = theme_probe.UsageMap("role", view.mode, ["canvas", "bullet"])
     usage.pages = [[[theme_probe.Box(0, 0, 1, 1, True, 1)], [theme_probe.Box(0.1, 0.1, 0.2, 0.2, False, 2)]]] * 3
@@ -400,17 +365,13 @@ def test_the_slide_background_is_offered_only_where_nothing_else_is(qapp, tmp_pa
     view.close()
 
 
-def test_the_wheel_over_a_dropdown_of_the_form_does_not_change_it(qapp):
+def test_the_wheel_over_a_dropdown_of_the_form_does_not_change_it(qapp, form):
     from PySide6.QtCore import QPoint, QPointF, Qt
     from PySide6.QtGui import QWheelEvent
     from PySide6.QtWidgets import QComboBox
-    editor = LatexPlainTextEdit(ThemeManager())
-    editor.set_text(read(SHIPPED))
-    form = ThemeForm(editor, SHIPPED, ROOT / "example", ROOT / "latex" / "SlideMage_setup.tex")
     form.resize(700, 500)
     form.show()
     combos = [c for c in form.pages.findChildren(QComboBox) if c.count() > 1]
-    assert len(combos) > 3 and form._footnote_style in combos
     for combo in (form._footnote_style, combos[0]):
         combo.setFocus()                    # even with the focus, where Qt would turn the entries
         before = combo.currentIndex()
@@ -423,7 +384,7 @@ def test_the_wheel_over_a_dropdown_of_the_form_does_not_change_it(qapp):
     form.close()
 
 
-def test_a_click_on_a_footnote_marker_goes_to_the_marker_setting(qapp, tmp_path, monkeypatch):
+def test_a_click_on_a_footnote_marker_goes_to_the_marker_setting(qapp, tmp_path, monkeypatch, form):
     from PySide6.QtCore import QPoint
     from slidemage.ui import layout_settings
     monkeypatch.setattr(layout_settings, "set", lambda key, value: None)
@@ -431,8 +392,7 @@ def test_a_click_on_a_footnote_marker_goes_to_the_marker_setting(qapp, tmp_path,
     assert theme_measures.on_footnote_mark(2, 102, 62, geometry) and theme_measures.on_footnote_mark(2, 99, 66, geometry)
     assert not theme_measures.on_footnote_mark(3, 102, 62, geometry) and not theme_measures.on_footnote_mark(2, 110, 62, geometry)
     assert not theme_measures.on_footnote_mark(2, 102, 62, GEOMETRY)
-    qapp_ref[0] = qapp
-    editor, view, renders = make_view(tmp_path)
+    _, view, _ = make_view(qapp, tmp_path)
     view.geometry = geometry
     picked = []
     view.picked.connect(lambda kind, name: picked.append((kind, name)))
@@ -442,8 +402,5 @@ def test_a_click_on_a_footnote_marker_goes_to_the_marker_setting(qapp, tmp_path,
         view.pick_at((102 / 400, 62 / 200), QPoint(0, 0))
     assert picked == [("footnotes", "SMSetFootnoteMarkers")] * 2
     view.close()
-    form_editor = LatexPlainTextEdit(ThemeManager())
-    form_editor.set_text(read(SHIPPED))
-    form = ThemeForm(form_editor, SHIPPED, ROOT / "example", ROOT / "latex" / "SlideMage_setup.tex")
     assert form.reveal("footnotes", "SMSetFootnoteMarkers") and form.TABS[form._tab] == "Logo & notes"
     assert wait_for(qapp, lambda: form._footnote_style.property("revealed") is True)

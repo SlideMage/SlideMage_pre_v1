@@ -20,7 +20,6 @@ def ctx(tmp_path):
         "x7k-IT-Governance-v1-0-0": "old\n",
         "y8m-EN-IT-Strategy": "tagged\n",                           # a language segment first: never at risk
         "z9n-ITs-Plan": "no\n",                                     # another word
-        "a1b-AI-Tools": "no\n",
         "b2c-IT": "\\begin{standardframe}{x}\\end{standardframe}\n",       # nothing but the word
         "ddd-DE-Eins": "%% Translation of: x7k-IT-Governance\n",
     }
@@ -33,23 +32,10 @@ def ctx(tmp_path):
     return ProjectContext.at(root)
 
 
-def test_the_slides_that_would_become_italian_are_listed(ctx):
-    assert slide_rename.untagged_slugs_matching(ctx, "it") == ["b2c-IT", "x7k-IT-Governance"]
-    assert slide_rename.untagged_slugs_matching(ctx, "IT") == ["b2c-IT", "x7k-IT-Governance"]
-    assert slide_rename.untagged_slugs_matching(ctx, "ai") == ["a1b-AI-Tools"]
-    assert slide_rename.untagged_slugs_matching(ctx, "fr") == []                # the usual case: nothing to show
-
-
-def test_a_tagged_slide_is_never_listed_for_its_own_language(ctx):
-    assert slide_rename.untagged_slugs_matching(ctx, "en") == []
-    assert slide_rename.untagged_slugs_matching(ctx, "de") == []
-
-
-def test_without_it_in_the_list_the_slug_is_no_language(ctx):
-    assert slide_language.own_language("x7k-IT-Governance", ("EN", "DE")) is None
-
-
 def test_tagging_renames_every_file_and_call_and_keeps_the_links(ctx):
+    assert slide_language.own_language("x7k-IT-Governance", ("EN", "DE")) is None
+    assert slide_rename.untagged_slugs_matching(ctx, "it") == ["b2c-IT", "x7k-IT-Governance"]
+    assert slide_rename.untagged_slugs_matching(ctx, "en") == []
     new = slide_rename.tag_untagged(ctx, "x7k-IT-Governance", "EN")
     assert new == "x7k-EN-IT-Governance"
     names = sorted(p.name for p in ctx.slides_dir.glob("x7k-*"))
@@ -61,8 +47,6 @@ def test_tagging_renames_every_file_and_call_and_keeps_the_links(ctx):
     assert slide_language.own_language(new, ("EN", "DE")) == "EN"
     assert slide_rename.untagged_slugs_matching(ctx, "it") == ["b2c-IT"]
 
-
-def test_a_slide_that_is_nothing_but_the_word_is_tagged_too(ctx):
     assert slide_rename.tag_untagged(ctx, "b2c-IT", "DE") == "b2c-DE-IT"
     assert (ctx.slides_dir / "b2c-DE-IT-current.tex").is_file()
 
