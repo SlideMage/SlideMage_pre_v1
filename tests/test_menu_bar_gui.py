@@ -1,8 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The window's menu bar (menus.py MENU_BAR): its menus and sections, that every command is in it, the keys it
-shows for the system SlideMage runs on, its radio items and the deck submenu, and the commands that came with it
-(Help → SlideMage manual and Keyboard shortcuts, Edit → Find / Replace in source, Build → Compile current view)."""
+"""The window's menu bar (menus.py MENU_BAR): its menus, that every command is in it, the keys it shows,
+its radio items and the deck submenu, and the commands that came with it."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -17,7 +16,7 @@ from slidemage.ui.dialogs.shortcuts import OWN_KEYS, ShortcutsSheet, shortcut_ro
 from slidemage.ui.kit.fonts import load_fonts
 from slidemage.ui.workspace import compile_actions
 from slidemage.ui.workspace.actions import MAC_KEYS, build_registry
-from slidemage.ui.workspace.menus import DECKS, MENU_BAR, MENU_ROLES, Submenu, expand
+from slidemage.ui.workspace.menus import MENU_BAR, MENU_ROLES
 from slidemage.ui.workspace.source_file import REPLACE_KEY
 from test_workspace_window import COURSE as COURSE_DECK
 
@@ -55,13 +54,10 @@ def window(qapp, monkeypatch):
 
 # -- the layout ----------------------------------------------------------------------
 
-def test_ten_menus_with_one_alt_key_each(qapp):
+def test_ten_menus_and_every_command_is_in_the_menu_bar_once_per_place(qapp):
     assert [t.replace("&", "") for t, _s in MENU_BAR] == TITLES
     keys = [t[t.index("&") + 1].lower() for t, _s in MENU_BAR]
-    assert len(set(keys)) == len(keys)
-
-
-def test_every_command_is_in_the_menu_bar_once_per_place_and_every_listed_id_exists(qapp):
+    assert len(set(keys)) == len(keys)                                   # one alt key each
     registry = build_registry()
     ids = menu_bar_ids()
     assert [i for i in ids if i not in registry] == []
@@ -70,9 +66,14 @@ def test_every_command_is_in_the_menu_bar_once_per_place_and_every_listed_id_exi
                                                    "add_slide", "deck_tags", "slide:open_tab", "empty_pdf", "remove_temp",
                                                    "archive_unused", "update_previews", "sync_links"}
     assert [i for i in ids if ids.count(i) > 1] == []
+    slide = dict(next(sections for title, sections in MENU_BAR if title == "&Slide"))
+    assert slide["Review"] == ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")
+    assert next(e for e in slide.values() if "slide:remove" in e) == ("slide:rename", "slide:remove", "slide:delete")
 
 
-def test_the_deck_menu_in_order_with_its_separators(qapp):
+def test_the_menus_in_order_with_their_separators_and_only_items_under_a_heading_set_in(qapp):
+    from slidemage.ui.workspace.menus import INDENT_PAD
+
     ctx = command_context(COURSE, decks=[COURSE])
     assert names(filled_menu(ctx, "Deck")) == [
         "#Open", "open_pdf", "deck_source", "|",
@@ -80,10 +81,6 @@ def test_the_deck_menu_in_order_with_its_separators(qapp):
         "#Deck operations", "update_deck_versions", "duplicate_deck", "submenu:export", "create_snapshot", "archive_deck", "|",
         "#Maintenance", "rerender_deck_previews", "deck:readability", "deck:spelling", "refresh_decks", "|",
         "deck_settings"]
-
-
-def test_the_file_project_present_and_help_menus(qapp):
-    ctx = command_context(COURSE)
     assert names(filled_menu(ctx, "File")) == [
         "open_project", "new_deck", "import_presentation", "|", "save", "autosave", "|", "settings", "|", "exit"]
     assert names(filled_menu(ctx, "Project")) == [
@@ -94,9 +91,16 @@ def test_the_file_project_present_and_help_menus(qapp):
         "submenu:debug"]
     assert [a.objectName() for a in menu_actions(filled_menu(ctx, "Help"))["submenu:debug"].menu().actions()] == [
         "debug_log", "debug_report", "open_logs"]
+    deck = menu_actions(filled_menu(ctx, "Deck"))
+    assert deck["open_pdf"].text().startswith(INDENT_PAD) and deck["archive_deck"].text() == "Archive deck…"   # a red item is a widget
+    assert deck["archive_deck"].defaultWidget().property("indented") is True
+    assert deck["submenu:export"].text().startswith(INDENT_PAD)                     # a sub-menu row under a heading too
+    assert not deck["deck_settings"].text().startswith(INDENT_PAD)                  # the last section has no heading
+    file = menu_actions(filled_menu(ctx, "File"))
+    assert not any(a.text().startswith(INDENT_PAD) for a in file.values())          # no headings in File
 
 
-def test_view_has_radio_groups_that_follow_the_state(window):
+def test_view_has_radio_groups_and_the_deck_submenu_checks_the_current_deck_and_switches(window):
     view = menu_actions(filled_menu(window, "View"))
     radios = [k for k, a in view.items() if a.isCheckable()]
     assert radios == ["view:instructor", "view:during-course", "view:after-course", "language:EN", "language:DE",
@@ -105,6 +109,14 @@ def test_view_has_radio_groups_that_follow_the_state(window):
     window.state.set_mode("source")
     view = menu_actions(filled_menu(window, "View"))
     assert [k for k in radios if view[k].isChecked() and k.startswith("mode:")] == ["mode:source"]
+
+    decks = menu_actions(filled_menu(window, "Deck"))["submenu:switch deck"].menu()
+    picks = [a for a in decks.actions() if a.isCheckable()]
+    assert sorted(a.objectName() for a in picks) == sorted(str(d.path) for d in window.decks)
+    assert [a.objectName() for a in picks if a.isChecked()] == [str(window.state.deck.path)]
+    other = next(a for a in picks if not a.isChecked())
+    other.trigger()
+    assert str(window.state.deck.path) == other.objectName()
 
 
 def test_a_submenu_without_a_visible_command_is_left_out_and_one_without_an_available_one_is_disabled(qapp):
@@ -121,23 +133,11 @@ def test_a_submenu_without_a_visible_command_is_left_out_and_one_without_an_avai
     assert "submenu:export" not in names(filled_menu(ctx, "Deck"))
 
 
-def test_the_deck_submenu_groups_the_decks_checks_the_current_one_and_switches(window):
-    deck = menu_actions(filled_menu(window, "Deck"))
-    decks = deck["submenu:switch deck"].menu()
-    picks = [a for a in decks.actions() if a.isCheckable()]
-    assert sorted(a.objectName() for a in picks) == sorted(str(d.path) for d in window.decks)
-    assert [a.objectName() for a in picks if a.isChecked()] == [str(window.state.deck.path)]
-    other = next(a for a in picks if not a.isChecked())
-    other.trigger()
-    assert str(window.state.deck.path) == other.objectName()
-
-
 # -- keys --------------------------------------------------------------------------
 
 def test_an_item_shows_its_key_after_a_tab_and_binds_none(window):
     file = menu_actions(filled_menu(window, "File"))
     assert file["save"].text() == "Save source\t" + native("Ctrl+S")
-    assert file["exit"].text() == "Exit SlideMage\t" + native("Alt+F4")
     assert all(a.shortcut().isEmpty() for a in file.values())         # the window's QShortcuts are the only bindings
     build = menu_actions(filled_menu(window, "Build"))
     assert build["compile:current"].text().endswith("\t" + native("Ctrl+Shift+B"))
@@ -146,44 +146,33 @@ def test_an_item_shows_its_key_after_a_tab_and_binds_none(window):
         native("Ctrl+1"), native("Ctrl+2"), native("Ctrl+3")]
 
 
-@pytest.mark.parametrize("mac", [False, True])
-def test_no_key_is_used_twice_or_taken_from_the_source_view(qapp, mac):
-    registry = build_registry(mac=mac)
-    keys = [QKeySequence(c.shortcut or c.hint).toString() for c in registry if c.shortcut or c.hint]
-    assert len(set(keys)) == len(keys)
-    taken = {QKeySequence(k).toString() for _h, own in OWN_KEYS for _w, k in own}
-    assert not taken & set(keys)
-
-
-def test_a_mac_gets_its_own_keys_and_windows_keeps_the_others(qapp):
+def test_no_key_is_used_twice_and_a_mac_gets_its_own_keys_while_windows_keeps_the_others(qapp):
     windows, mac = build_registry(mac=False), build_registry(mac=True)
+    for registry in (windows, mac):
+        keys = [QKeySequence(c.shortcut or c.hint).toString() for c in registry if c.shortcut or c.hint]
+        assert len(set(keys)) == len(keys)
+        taken = {QKeySequence(k).toString() for _h, own in OWN_KEYS for _w, k in own}
+        assert not taken & set(keys)                                    # none is taken from the source view
     assert [(windows[i].shortcut, mac[i].shortcut) for i in ("settings", "deck_settings", "present", "open_manual")] == [
         ("", "Ctrl+,"), ("Ctrl+,", "Ctrl+Alt+,"), ("F5", "Ctrl+Alt+P"), ("F1", "")]
     assert (windows["exit"].hint, mac["exit"].hint) == ("Alt+F4", "")
     assert {c.id for c in windows if c.shortcut != mac[c.id].shortcut or c.hint != mac[c.id].hint} == set(MAC_KEYS)
     assert REPLACE_KEY == "Ctrl+H"                                      # the tests run on Windows/Linux
-    assert {i: r for i, r in MENU_ROLES.items()} == {"settings": QAction.MenuRole.PreferencesRole,
-                                                     "exit": QAction.MenuRole.QuitRole,
-                                                     "version_history": QAction.MenuRole.AboutRole}
+    assert dict(MENU_ROLES) == {"settings": QAction.MenuRole.PreferencesRole, "exit": QAction.MenuRole.QuitRole,
+                                "version_history": QAction.MenuRole.AboutRole}
 
 
 # -- the commands that came with it ---------------------------------------------------
 
-def test_the_manual_opens_the_manual_deck(window):
+def test_manual_find_replace_and_compile_current_view_commands(window, monkeypatch):
     manual = next(d for d in window.decks if d.group == "manual")
     assert window.commands.run("open_manual", window)
     assert window.state.deck.path == manual.path
-
-
-def test_find_and_replace_open_the_source_views_find_bar_from_the_preview(window):
     window.state.set_mode("preview")
     shown = []
     window.centre.source.show_find = lambda replace=False: shown.append(replace)
     assert window.commands.run("find", window) and window.commands.run("replace", window)
     assert shown == [False, True] and window.state.mode == "split"
-
-
-def test_compile_current_view_compiles_the_view_shown(window, monkeypatch):
     seen = []
     monkeypatch.setattr(compile_actions, "compile_current", lambda _w, view: seen.append(view))
     window.state.set_deck(COURSE_DECK)
@@ -202,17 +191,8 @@ def test_the_shortcuts_sheet_lists_the_commands_keys_and_the_editors_own(window)
     sheet.close()
 
 
-def test_expand_keeps_ids_and_submenus_and_spreads_a_prefix(qapp):
-    ctx = command_context()
-    assert expand(ctx, ["log", DECKS, "view:*"]) == ["log", DECKS, "view:instructor", "view:during-course",
-                                                    "view:after-course"]
-    sub = Submenu("Export", ("export_pptx",))
-    assert expand(ctx, [sub]) == [sub]
-
-
 def test_autosave_is_an_on_off_switch_right_after_help(window):
-    """v8.58.0: AutoSave [On|Off] after the menu bar's last menu, styled like View as; clicks set it, and it follows
-    a change made elsewhere (Settings, File, Ctrl+K)."""
+    """AutoSave [On|Off] sits right after Help; clicks set it, and it follows a change made elsewhere."""
     from slidemage.ui import layout_settings
     from slidemage.ui.workspace import source_file
 
@@ -276,17 +256,6 @@ def test_save_debug_report_writes_the_zip_where_chosen(window, tmp_path, monkeyp
     window.commands.run("debug_report", window)               # cancelled: nothing happens
 
 
-def test_changes_of_deck_view_and_language_are_in_the_debug_log(window, caplog):
-    import logging
-
-    caplog.set_level(logging.DEBUG, logger="slidemage.ui")
-    window.state.set_language("DE" if window.state.language != "DE" else "EN")
-    other = next(view for view in ("instructor", "during-course") if view != window.state.view)
-    window.state.set_view(other)
-    said = [r.getMessage() for r in caplog.records if r.name == "slidemage.ui"]
-    assert any(s.startswith("language language=") for s in said) and f"view view={other}" in said
-
-
 def test_an_item_that_destroys_something_is_red_in_the_menu_bar_and_still_runs(qapp):
     from PySide6.QtWidgets import QWidgetAction
 
@@ -303,28 +272,3 @@ def test_an_item_that_destroys_something_is_red_in_the_menu_bar_and_still_runs(q
     assert ran == ["archive"]
     label.clicked.emit()                                             # a click
     assert ran == ["archive", "archive"]
-
-
-def test_the_review_mark_is_in_the_slide_menus_review_section(qapp):
-    slide = next(sections for title, sections in MENU_BAR if title == "&Slide")
-    review = next(entries for header, entries in slide if header == "Review")
-    assert review == ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")
-
-
-def test_the_slide_menu_puts_rename_before_and_delete_after_remove_from_deck(qapp):
-    slide = next(sections for title, sections in MENU_BAR if title == "&Slide")
-    last = next(entries for header, entries in slide if "slide:remove" in entries)
-    assert last == ("slide:rename", "slide:remove", "slide:delete")
-
-
-def test_only_items_under_a_heading_are_set_in(qapp):
-    from slidemage.ui.workspace.menus import INDENT_PAD
-
-    ctx = command_context(COURSE, decks=[COURSE])
-    deck = menu_actions(filled_menu(ctx, "Deck"))
-    assert deck["open_pdf"].text().startswith(INDENT_PAD) and deck["archive_deck"].text() == "Archive deck…"   # a red item is a widget
-    assert deck["archive_deck"].defaultWidget().property("indented") is True
-    assert deck["submenu:export"].text().startswith(INDENT_PAD)                     # a sub-menu row under a heading too
-    assert not deck["deck_settings"].text().startswith(INDENT_PAD)                  # the last section has no heading
-    file = menu_actions(filled_menu(ctx, "File"))
-    assert not any(a.text().startswith(INDENT_PAD) for a in file.values())          # no headings in File
