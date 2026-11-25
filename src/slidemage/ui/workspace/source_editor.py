@@ -761,7 +761,8 @@ class FindBar(QWidget):
         find_row.addWidget(following)
         close = IconButton("close", "Close (Esc)")
         close.clicked.connect(self.hide_bar)
-        close.setVisible(not permanent)
+        if permanent:          # setVisible(True) on a widget without a parent yet would show it as a window
+            close.hide()
         find_row.addWidget(close)
         layout.addLayout(find_row)
 
