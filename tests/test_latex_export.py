@@ -36,8 +36,7 @@ SLIDES = {
 }
 
 
-@pytest.fixture
-def project(tmp_path: Path) -> ProjectContext:
+def make_project(tmp_path: Path) -> ProjectContext:
     root = tmp_path / "example"
     shutil.copytree(EXAMPLE, root, ignore=_ignore_template_build_output)
     for folder in ("decks", "slides", "snippets", "media"):
@@ -59,11 +58,19 @@ def project(tmp_path: Path) -> ProjectContext:
     return ProjectContext.at(root)
 
 
+@pytest.fixture
+def project(tmp_path):
+    return make_project(tmp_path)
+
+
+def deck_of(ctx: ProjectContext, name: str):
+    return next(d for d in deck_scan.scan_decks(ctx) if d.name == name)
+
+
 def export(project, name="acme", dest=None, **kwargs):
     dest = dest or project.root.parent / "out"
     dest.mkdir(exist_ok=True)
-    deck = next(d for d in deck_scan.scan_decks(project) if d.name == name)
-    return latex_export.export_deck(project, deck, dest, **kwargs)
+    return latex_export.export_deck(project, deck_of(project, name), dest, **kwargs)
 
 
 def test_export_copies_only_the_decks_dependencies_and_reports_progress(project):
