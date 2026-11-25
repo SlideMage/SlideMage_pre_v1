@@ -5019,3 +5019,25 @@ NEW:
 - The preview keeps showing the latest page, marked "Source changed", until the next one is ready.
 - The box that asks which steps to show opens with all steps (1-) and explains what you can type.
 - A row of a \slidestep shows the page of its last step, once the slide has been rendered in that view.
+
+v0.18.3 (2026-11-25, release of 3 changes): This release has 1 new, 2 fixed changes.
+
+New (direct request: the version dialog of Compile's "Update versions first" had no Overwrite): The dialog that asks how significant the changes of several slides are (Update versions first before a compile, Update
+version of all changed slides) offered Major, Minor and Patch only. It now has Overwrite too: each slide replaces the
+frozen version it is based on, as Overwrite does for a single slide, instead of becoming a new version.
+slide_versioning.batch_edits takes the level "overwrite". Test in test_restore_version.py.
+
+Fixed (direct request: with "Deck steps only" on, scrolling to a slide showed its first step even when the version leaves it out): Moving on from the last step of a slide opens the next one at step 1 (going back, at its last step), whatever the
+version includes. The bar then offered only the deck's steps, but the preview showed step 1 all the same, e.g. going from
+cu8 to sq7 in the Waseda deck. PreviewView._update_reveal now moves such an opening step to the nearest included one
+(reveal_steps.snap_to_stops): forward the first included step, back the last one. Only the two opening steps are moved,
+so a step you pick yourself stays. Test in test_reveal_steps.py.
+
+Fixed (direct request: an output folder such as U:/#CurrentWork/... could not be set because of the "#"): The deck settings refused a "#" in an output folder or file path. LaTeX never sees it: \deckoutputfolder discards its
+argument unexpanded and SlideMage reads the path from the deck text. Only { } and % (a comment) can break the line, so
+only those are refused now. Test in test_deck_settings.py.
+
+NEW:
+- Overwrite replaces the version each changed slide is based on, instead of freezing a new one.
+- Going forward, a slide opens at its first included step; going back, at its last included one.
+- A path such as U:/#CurrentWork/Presentations can now be set in the deck settings.
