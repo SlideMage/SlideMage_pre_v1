@@ -4,7 +4,8 @@
 
 A request is a dict with an existing ``resolver`` and ``unit``, and optionally a captured
 PreviewRequest (``spec``) and a shared ValidationPass (``validation``). Omitting ``spec``
-asks about the saved unit. Selection reads no artifacts; RenderStore supplies the readers.
+asks about the saved unit. A spec that is not complete (a \\slidestep that lists steps) finds nothing, unless
+``whole_slide`` is true: the stored render of such a unit has every step as a page, and the caller picks the page. Selection reads no artifacts; RenderStore supplies the readers.
 ``state_only`` returns the sweep's Lookup, including numbering and failure state, without selecting fallbacks.
 """
 from __future__ import annotations
@@ -20,8 +21,8 @@ def select(request: dict, *, strict=False) -> tuple[str, dict | None] | Lookup:
     if spec is not None:
         if spec.target.hidden:
             return "hidden", None
-        if not spec.complete:
-            return "missing", None
+        if not spec.complete and not request.get("whole_slide"):
+            return "missing", None       # `whole_slide`: the caller reads one page of the stored all-steps render
     validation = request.get("validation") or render_evidence.ValidationPass()
     if request.get("state_only"):
         return resolver.lookup(unit, strict=strict, validation=validation)
