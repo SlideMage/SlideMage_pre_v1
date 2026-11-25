@@ -1,79 +1,50 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-from __future__ import annotations
-
 import json
+import os
 import threading
+from pathlib import Path
 
 import pytest
-from slidemage.project import ProjectContext
+
+from slidemage import alt_images, unused_content
+from slidemage.alt_images import ImageEntry
 
 
-def test_housekeeping_keeps_accessibility_metadata(tmp_path, monkeypatch):
-    from slidemage import unused_content
-
-    media_dir = tmp_path / "media"
-    slides_dir = tmp_path / "slides"
-    decks_dir = tmp_path / "decks"
-    media_dir.mkdir()
-    slides_dir.mkdir()
-    decks_dir.mkdir()
-    (decks_dir / "deck.tex").write_text(r"\slide{abc-EN-Used}", encoding="utf-8")
-    (slides_dir / "abc-EN-Used-current.tex").write_text(
-        r"\includegraphics{media/chart.png}", encoding="utf-8"
-    )
-    (media_dir / "chart.png").write_bytes(b"image")
-    authored = media_dir / "alt-text.json"
-    authored.write_text('{"images": {"media/chart.png": {"long": "authored"}}}')
-    generated = media_dir / "alt-text.csv"
-    generated.write_text("image,role\n")
-    atomic_write = media_dir / ".alt-text.json.pending.tmp"
-    atomic_write.write_text('{"images": {}}')
-    unused = media_dir / "unused.bin"
-    unused.write_bytes(b"unused")
-
-    ctx = ProjectContext.at(tmp_path)
-
-    assert unused_content.find_unused_media(ctx) == [unused]
-    assert authored.is_file()
-    assert generated.is_file()
-    assert atomic_write.is_file()
-
-
-def test_archive_takes_the_images_of_archived_slides_in_one_run(tmp_path, monkeypatch):
-    # Direct report (v5.14.2): a second click on "Archive unused content"
-    # found an image that only a slide archived by the first click had used.
-    from slidemage import unused_content
-
-    media_dir = tmp_path / "media"
-    slides_dir = tmp_path / "slides"
-    decks_dir = tmp_path / "decks"
-    for directory in (media_dir, slides_dir, decks_dir):
+def test_archive_takes_unused_images_in_one_run_and_keeps_accessibility_metadata(ctx, tmp_path):
+    media, slides, decks = (tmp_path / name for name in ("media", "slides", "decks"))
+    for directory in (media, slides, decks):
         directory.mkdir()
-    (decks_dir / "deck.tex").write_text(r"\slide{abc-EN-Kept}", encoding="utf-8")
-    (slides_dir / "abc-EN-Kept-current.tex").write_text(
-        r"\includegraphics{media/kept.png}", encoding="utf-8")
-    (slides_dir / "abd-EN-Gone-current.tex").write_text(
-        r"\includegraphics{media/gone.png}", encoding="utf-8")
-    (slides_dir / "abc-EN-Kept-v1-0-0.tex").write_text(
-        r"\includegraphics{media/old.png}", encoding="utf-8")
-    for name in ("kept.png", "gone.png", "old.png"):
-        (media_dir / name).write_bytes(b"image")
+    (decks / "deck.tex").write_text(r"\slide{abc-EN-Kept}", encoding="utf-8")
+    for filename, image in (
+        ("abc-EN-Kept-current.tex", "kept.png"),
+        ("abc-EN-Kept-v1-0-0.tex", "old.png"),
+        ("abd-EN-Gone-current.tex", "gone.png"),
+    ):
+        (slides / filename).write_text(rf"\includegraphics{{media/{image}}}", encoding="utf-8")
+        (media / image).write_bytes(b"image")
+    metadata = {
+        "alt-text.json": '{"images": {"media/kept.png": {"long": "authored"}}}',
+        "alt-text.csv": "image,role\n",
+        ".alt-text.json.pending.tmp": '{"images": {}}',
+    }
+    for name, content in metadata.items():
+        (media / name).write_text(content, encoding="utf-8")
 
-    ctx = ProjectContext.at(tmp_path)
-
-    assert [p.name for p in unused_content.find_unused_media(ctx)] == ["gone.png", "old.png"]
-    assert unused_content.archive_files(ctx, 
-        unused_content.find_unused_media(ctx), unused_content.find_unused_slides(ctx), lambda _line: None) == (2, 2)
-    # a second run has nothing left to do
+    unused = unused_content.find_unused_media(ctx)
+    assert [path.name for path in unused] == ["gone.png", "old.png"]
+    # v5.14.2 needed a second run to archive images used only by an archived slide.
+    assert unused_content.archive_files(
+        ctx, unused, unused_content.find_unused_slides(ctx), lambda _line: None,
+    ) == (2, 2)
     assert unused_content.find_unused_media(ctx) == []
     assert unused_content.find_unused_slides(ctx) == []
-    assert (media_dir / "kept.png").is_file()
+    assert (media / "kept.png").is_file()
+    for name, content in metadata.items():
+        assert (media / name).read_text(encoding="utf-8") == content
 
 
-@pytest.mark.parametrize("collision", [True, False])
-def test_init_project_preserves_existing_files(tmp_path, monkeypatch, collision):
-    """Code-review regression: preflight collisions and preserve unrelated files/assets."""
+def test_init_project_preserves_existing_files(tmp_path, monkeypatch):
     from slidemage import project
 
     template = tmp_path / "template"
@@ -96,108 +67,75 @@ def test_init_project_preserves_existing_files(tmp_path, monkeypatch, collision)
     (target / "decks").mkdir(parents=True)
     note = target / "keep.txt"
     note.write_text("my notes")
-    if collision:
-        user_file = target / "decks" / "demo.tex"
-        user_file.write_text("user data")
-        with pytest.raises(project.ProjectCreationError) as error:
-            project.init_project(target, copy_example=True)
-        assert user_file.read_text() == "user data"
-        assert not (target / "slides" / "new.tex").exists()
-        assert str(user_file) in str(error.value)
-    else:
+    user_file = target / "decks" / "demo.tex"
+    user_file.write_text("user data")
+    with pytest.raises(project.ProjectCreationError) as error:
         project.init_project(target, copy_example=True)
-        assert (target / "decks" / "demo.tex").read_text() == "template"
-        assert all(not (target / "decks" / name).exists() for name in generated)
-        assert (target / "decks" / "_kept" / "_nested.tex").read_text() == "nested asset"
-        assert (target / "_kept.tex").read_text() == "root asset"
+    assert str(user_file) in str(error.value) and user_file.read_text() == "user data"
+    assert not (target / "slides" / "new.tex").exists()
+    assert note.read_text() == "my notes"
+
+    user_file.unlink()
+    project.init_project(target, copy_example=True)
+    assert user_file.read_text() == "template"
+    assert all(not (target / "decks" / name).exists() for name in generated)
+    assert (target / "decks" / "_kept" / "_nested.tex").read_text() == "nested asset"
+    assert (target / "_kept.tex").read_text() == "root asset"
     assert note.read_text() == "my notes"
 
 
-def _temporary_store(monkeypatch, tmp_path):
-    from slidemage import alt_images
-
+@pytest.fixture
+def store_path(ctx, tmp_path):
     media_dir = tmp_path / "media"
     media_dir.mkdir()
-    store_path = media_dir / "alt-text.json"
-    return alt_images, store_path
+    alt_images.save_store(ctx, {"media/existing.png": ImageEntry(image="media/existing.png", long="before")})
+    return media_dir / "alt-text.json"
 
 
-def test_sync_store_serializes_scan_with_background_save(ctx, tmp_path, monkeypatch):
-    from slidemage.alt_images import ImageEntry
+def _change_description(entries):
+    entries["media/existing.png"].long = "completed batch draft"
+    return True
 
-    alt_images, store_path = _temporary_store(monkeypatch, tmp_path)
-    alt_images.save_store(ctx, {
-        "media/existing.png": ImageEntry(
-            image="media/existing.png", long="before"
-        ),
-    })
 
-    scan_started = threading.Event()
-    continue_scan = threading.Event()
-    update_started = threading.Event()
-    mutation_entered = threading.Event()
-    sync_done = threading.Event()
-    update_done = threading.Event()
-    errors: list[BaseException] = []
+def test_sync_store_serializes_scan_with_background_save(ctx, store_path, monkeypatch):
+    scan_started, continue_scan, update_started = (threading.Event() for _ in range(3))
+    errors = []
 
     def gated_scan(_ctx):
         scan_started.set()
-        if not continue_scan.wait(5):
-            raise AssertionError("test did not release the scan")
+        assert continue_scan.wait(5), "test did not release the scan"
         return ["media/new.png"]
+
+    def update():
+        update_started.set()
+        alt_images.update_store(ctx, _change_description)
+
+    def run(work):
+        try:
+            work()
+        except BaseException as exc:
+            errors.append(exc)
 
     monkeypatch.setattr(alt_images, "scan_images", gated_scan)
     monkeypatch.setattr(alt_images.alt_blocks, "scan_slides_raw", lambda _ctx: [])
-
-    def sync_worker():
-        try:
-            alt_images.sync_store(ctx)
-        except BaseException as exc:  # propagate worker failures to the test
-            errors.append(exc)
-        finally:
-            sync_done.set()
-
-    def update_worker():
-        update_started.set()
-
-        def mutate(entries):
-            mutation_entered.set()
-            entries["media/existing.png"].long = "completed batch draft"
-            return True
-
-        try:
-            alt_images.update_store(ctx, mutate)
-        except BaseException as exc:
-            errors.append(exc)
-        finally:
-            update_done.set()
-
-    sync_thread = threading.Thread(target=sync_worker)
-    sync_thread.start()
-    update_thread = None
+    scan = threading.Thread(target=run, args=(lambda: alt_images.sync_store(ctx),))
+    save = threading.Thread(target=run, args=(update,))
+    scan.start()
     try:
         assert scan_started.wait(5)
-        # The scan must hold the shared writer lock for its whole lifetime.
-        # A nonblocking probe makes this assertion deterministic.
-        probe_acquired = alt_images._store_lock.acquire(blocking=False)
-        if probe_acquired:
+        # Probe the writer lock without timing the save thread.
+        if alt_images._store_lock.acquire(blocking=False):
             alt_images._store_lock.release()
-        assert not probe_acquired
-
-        update_thread = threading.Thread(target=update_worker)
-        update_thread.start()
+            pytest.fail("the scan did not hold the writer lock")
+        save.start()
         assert update_started.wait(5)
     finally:
         continue_scan.set()
-        sync_thread.join(5)
-        if update_thread is not None:
-            update_thread.join(5)
+        scan.join(5)
+        if save.ident is not None:
+            save.join(5)
 
-    assert sync_done.is_set()
-    assert update_done.is_set()
-    assert mutation_entered.is_set()
-    assert not sync_thread.is_alive()
-    assert not update_thread.is_alive()
+    assert not scan.is_alive() and not save.is_alive()
     assert not errors
     entries = alt_images.load_store(ctx)
     assert entries["media/existing.png"].long == "completed batch draft"
@@ -205,60 +143,21 @@ def test_sync_store_serializes_scan_with_background_save(ctx, tmp_path, monkeypa
     assert json.loads(store_path.read_text(encoding="utf-8"))["images"]
 
 
-def test_store_json_is_replaced_atomically(ctx, tmp_path, monkeypatch):
-    import os
-
-    from slidemage.alt_images import ImageEntry
-
-    alt_images, store_path = _temporary_store(monkeypatch, tmp_path)
-    alt_images.save_store(ctx, {
-        "media/chart.png": ImageEntry(image="media/chart.png", long="before"),
-    })
+def test_store_json_is_replaced_atomically(ctx, store_path, monkeypatch):
     old_bytes = store_path.read_bytes()
-
-    replace_started = threading.Event()
-    continue_replace = threading.Event()
-    update_done = threading.Event()
-    errors: list[BaseException] = []
     real_replace = os.replace
+    replacements = []
 
-    def gated_replace(source, destination):
-        replace_started.set()
-        if not continue_replace.wait(5):
-            raise AssertionError("test did not release atomic replacement")
+    def replace(source, destination):
+        # A reader still sees the previous document as the writer swaps in the new one.
+        assert store_path.read_bytes() == old_bytes
+        assert Path(destination) == store_path
+        assert Path(source) in store_path.parent.glob(".alt-text.json.*.tmp")
+        assert json.loads(Path(source).read_text(encoding="utf-8"))["images"]
+        replacements.append(destination)
         real_replace(source, destination)
 
-    monkeypatch.setattr(os, "replace", gated_replace)
-
-    def update_worker():
-        try:
-            alt_images.update_store(ctx, 
-                lambda entries: _change_description(entries, "completed batch draft")
-            )
-        except BaseException as exc:
-            errors.append(exc)
-        finally:
-            update_done.set()
-
-    thread = threading.Thread(target=update_worker)
-    thread.start()
-    try:
-        assert replace_started.wait(5)
-        # A reader sees a complete previous JSON document until replacement.
-        assert store_path.read_bytes() == old_bytes
-        assert json.loads(store_path.read_text(encoding="utf-8"))["images"]
-        assert list(store_path.parent.glob(".alt-text.json.*.tmp"))
-    finally:
-        continue_replace.set()
-        thread.join(5)
-
-    assert update_done.is_set()
-    assert not thread.is_alive()
-    assert not errors
-    saved = alt_images.load_store(ctx)["media/chart.png"]
-    assert saved.long == "completed batch draft"
-
-
-def _change_description(entries, text):
-    entries["media/chart.png"].long = text
-    return True
+    monkeypatch.setattr(os, "replace", replace)
+    alt_images.update_store(ctx, _change_description)
+    assert len(replacements) == 1
+    assert alt_images.load_store(ctx)["media/existing.png"].long == "completed batch draft"
