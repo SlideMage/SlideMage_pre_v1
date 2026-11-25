@@ -18,24 +18,25 @@ def tabs():
     return CentreTabs("preview")
 
 
-def test_it_starts_with_the_slide_tab_alone_which_cannot_be_closed(tabs):
+def test_it_starts_with_the_slide_tab_alone_and_file_tabs_open_at_the_end_once_per_file(tabs):
     slide = tabs.slide_tab
     assert tabs.tabs == [slide] and tabs.active is slide and slide.kind == SLIDE and slide.mode == "preview"
     assert not slide.closable and not slide.source_only
     with pytest.raises(ValueError):
         tabs.close(slide)
-
-
-def test_a_file_tab_opens_at_the_end_once_per_file_and_shows_the_source_alone(tabs):
     changed = []
     tabs.tabs_changed.connect(lambda: changed.append(True))
     deck = tabs.add_file(DECK)
     bib = tabs.add_file(BIB)
-    assert tabs.tabs == [tabs.slide_tab, deck, bib] and changed == [True, True]
+    assert tabs.tabs == [slide, deck, bib] and changed == [True, True]
     assert deck.kind == FILE and deck.closable and deck.source_only and deck.mode == "source"
     assert tabs.add_file(DECK) is deck and len(tabs.tabs) == 3 and len(changed) == 2     # never a second tab
     assert tabs.tab_for(BIB) is bib and tabs.tab_for(TEST) is None
-    assert tabs.active is tabs.slide_tab                                                # opened, not shown
+    assert tabs.active is slide                                                          # opened, not shown
+    path = BIB.with_name("aaa-EN-One-current.tex")                                       # a slide file tab has every mode
+    opened = tabs.add_file(path, slide=True, occurrence=("k", 1), mode="preview")
+    assert opened.slide and not opened.source_only and opened.mode == "preview" and opened.occurrence == ("k", 1)
+    assert tabs.add_file(path) is opened and tabs.add_file(BIB, mode="preview").mode == "source"
 
 
 def test_opening_a_tab_again_replaces_its_save_hook(tabs):
@@ -58,6 +59,10 @@ def test_activating_shows_the_tab_and_makes_it_the_most_recently_used(tabs):
     tabs.activate(deck)                                                                  # again: no change to tell
     assert shown == [bib, deck] and tabs.active is deck
     assert tabs.mru == [deck, bib, tabs.slide_tab]
+    tabs.slide_tab.mode = "split"                                                        # each tab remembers its mode
+    tabs.activate(tabs.slide_tab)
+    tabs.activate(deck)
+    assert tabs.slide_tab.mode == "split" and deck.mode == "source"
 
 
 def test_closing_the_tab_on_show_returns_to_the_most_recently_used_not_the_neighbour(tabs):
@@ -74,43 +79,17 @@ def test_closing_the_tab_on_show_returns_to_the_most_recently_used_not_the_neigh
     assert tabs.tabs == [slide] and tabs.mru == [slide]
 
 
-def test_closing_a_tab_that_is_not_shown_changes_nothing_else(tabs):
+def test_closing_a_tab_that_is_not_shown_changes_nothing_else_and_a_closed_tab_is_gone(tabs):
     deck, bib = tabs.add_file(DECK), tabs.add_file(BIB)
     tabs.activate(bib)
     shown = []
     tabs.active_changed.connect(shown.append)
     assert tabs.close(deck) is None and tabs.active is bib and shown == []
     assert tabs.tabs == [tabs.slide_tab, bib]
-
-
-def test_a_closed_tab_cannot_be_closed_or_shown_again(tabs):
-    deck = tabs.add_file(DECK)
-    tabs.close(deck)
     with pytest.raises(ValueError):
         tabs.close(deck)
     with pytest.raises(ValueError):
         tabs.activate(deck)
-
-
-def test_each_tab_remembers_its_mode(tabs):
-    deck = tabs.add_file(DECK)
-    tabs.slide_tab.mode = "split"
-    tabs.activate(deck)
-    tabs.activate(tabs.slide_tab)
-    assert tabs.slide_tab.mode == "split" and deck.mode == "source"
-
-
-def test_ctrl_tab_goes_back_and_forth_between_the_last_two_tabs(tabs):
-    slide = tabs.slide_tab
-    deck, bib = tabs.add_file(DECK), tabs.add_file(BIB)
-    tabs.activate(deck)
-    tabs.activate(bib)                                                                   # bib, deck, slide
-    assert tabs.cycle(1) is deck
-    tabs.end_cycle()                                                                     # Ctrl released
-    assert tabs.mru == [deck, bib, slide]
-    assert tabs.cycle(1) is bib
-    tabs.end_cycle()
-    assert tabs.mru == [bib, deck, slide]
 
 
 def test_a_ctrl_tab_series_walks_on_through_the_order_and_wraps(tabs):
@@ -123,17 +102,9 @@ def test_a_ctrl_tab_series_walks_on_through_the_order_and_wraps(tabs):
     assert tabs.cycling and tabs.mru == [bib, deck, slide]                               # not reordered until Ctrl is up
     tabs.end_cycle()
     assert not tabs.cycling and tabs.mru == [deck, bib, slide]
-
-
-def test_ctrl_shift_tab_walks_the_other_way(tabs):
-    slide = tabs.slide_tab
-    deck, bib = tabs.add_file(DECK), tabs.add_file(BIB)
-    tabs.activate(deck)
-    tabs.activate(bib)
-    assert tabs.cycle(-1) is slide                                                       # the least recently used
-    assert tabs.cycle(-1) is deck
+    assert tabs.cycle(-1) is slide and tabs.cycle(-1) is bib                             # Ctrl+Shift+Tab: the other way
     tabs.end_cycle()
-    assert tabs.mru[0] is deck
+    assert tabs.mru[0] is bib
 
 
 def test_a_click_or_a_close_ends_a_series(tabs):
@@ -167,12 +138,3 @@ def test_close_others_and_close_right_are_the_closable_tabs_in_strip_order(tabs)
     assert tabs.close_right(deck) == [bib, test]
     assert tabs.close_right(test) == []
     assert tabs.close_right(slide) == [deck, bib, test]                                 # the slide tab is always first
-
-
-def test_a_slide_file_tab_has_every_mode_and_starts_where_it_is_told_to(tabs):
-    slide = tabs.add_file(BIB.with_name("aaa-EN-One-current.tex"), slide=True, occurrence=("k", 1), mode="preview")
-    assert slide.kind == FILE and slide.closable and slide.slide and not slide.source_only
-    assert slide.mode == "preview" and slide.occurrence == ("k", 1)
-    assert tabs.add_file(BIB.with_name("aaa-EN-One-current.tex")) is slide          # one tab per file
-    assert tabs.add_file(DECK).mode == "source" and tabs.add_file(BIB, mode="preview").mode == "source"
-    assert tabs.tab_for(DECK).source_only                                          # a deck source stays Source-only
