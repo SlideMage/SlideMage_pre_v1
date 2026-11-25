@@ -84,6 +84,12 @@ def test_plan_of_a_slidestep_call_marks_what_it_includes_per_version():
     assert elsewhere.stops(deck_only=True) == [1, 2, 3, 4]            # nothing to narrow to: all steps stay
 
 
+def test_a_slide_opens_at_a_step_the_deck_includes_when_only_deck_steps_are_offered():
+    assert reveal_steps.snap_to_stops(1, [2, 4]) == 2           # forward from the first step: the first included one
+    assert reveal_steps.snap_to_stops(5, [2, 4]) == 4           # back from the last step: the last included one
+    assert reveal_steps.snap_to_stops(1, [1, 3]) == 1 and reveal_steps.snap_to_stops(4, [1, 3, 4]) == 4
+
+
 def test_plan_of_a_plain_call_includes_everything_without_marking():
     scan = reveal_steps.SlideScan()
     plain = reveal_steps.plan_for(call(macro="slide", steps=None), "instructor", 3, scan)

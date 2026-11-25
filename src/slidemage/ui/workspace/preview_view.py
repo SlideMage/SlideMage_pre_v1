@@ -1429,6 +1429,14 @@ class PreviewPane(Surface):
         rows = self._step_rows(target, row, key, count, scan, draft)
         step = min(max(self.model.steps.choice.get(target.source_path, count), 1), count)
         bar.set_state(view, step, rows, draft)
+        stops = bar.track.stops
+        if stops and step not in stops and step in (1, count) and bar.deck_only.isChecked():
+            # Arriving by the wheel opens at step 1 (or the last one), which this version may leave out: with "Deck steps
+            # only" the slide opens at the nearest step the deck includes, forward from the first, back from the last.
+            snapped = reveal_steps.snap_to_stops(step, stops)
+            self.model.steps.choice[target.source_path] = snapped
+            bar.set_state(view, snapped, rows, draft)
+            QTimer.singleShot(0, self._refresh)
         if bar.expanded and scan.version_dependent:
             self._probe.start(0)
         return steps
