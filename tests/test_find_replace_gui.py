@@ -77,6 +77,25 @@ def test_empty_and_absent_queries_leave_text_unchanged(qapp):
     assert editor.text() == "alpha beta"
 
 
+def test_the_bib_always_shows_the_find_and_replace_bars(qapp):
+    app = type("App", (), {"theme": ThemeManager(), "project": EXAMPLE_PROJECT})()
+    bib = SourceFile(app, EXAMPLE_PROJECT.bibliography_path)
+    assert bib.is_bib
+    bib.show()
+    qapp.processEvents()
+    bar = bib.find_bar
+    assert bar.isVisible() and bar.find_entry.isVisible() and bar.replace_entry.isVisible()
+    assert {"Replace", "Replace All"} <= {button.text() for button in bar.findChildren(QPushButton)}
+    QTest.keyClick(bar.find_entry, Qt.Key.Key_Escape)                    # gives the focus back, does not hide
+    bar.hide_bar()
+    assert bar.isVisible()
+    other = SourceFile(app, EXAMPLE_PROJECT.root / "decks" / next(p.name for p in (EXAMPLE_PROJECT.root / "decks").glob("*.tex")))
+    assert not other.find_bar.permanent                                  # slides and decks keep the hidden bar
+    other.show()
+    qapp.processEvents()
+    assert not other.find_bar.isVisible()
+
+
 def test_replace_controls_and_ctrl_h_are_available(tmp_path, qapp):
     path = tmp_path / "deck.tex"
     path.write_text("alpha", encoding="utf-8")
