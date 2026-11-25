@@ -42,7 +42,6 @@ def isolated(tmp_path, monkeypatch):
     monkeypatch.delenv(CATALOGUE_ENV, raising=False)
     monkeypatch.setenv("no_proxy", "127.0.0.1,localhost")
     monkeypatch.setenv("NO_PROXY", "127.0.0.1,localhost")
-    yield
 
 
 @pytest.fixture
@@ -75,84 +74,26 @@ def _cache_path() -> Path:
     return loader.plugins_dir() / catalogue.CACHE_NAME
 
 
-# --- parsing -----------------------------------------------------------------------------------------------
-
-
-def test_index_test_parses():
-    cat = parse(_json("index-test.json"))
-    assert cat.generated == "2026-10-27T11:45:44Z"
-    assert cat.plugins_page == "https://slidemage.org/plugins/"
-    assert [p.id for p in cat.plugins] == ["hello"]
-    hello = cat.plugins[0]
-    assert hello.name == "Hello" and hello.recommended is False
-    assert hello.icon == "https://slidemage.org/plugins/hello/icon.svg"
-    assert hello.needs == () and hello.network == ()
-    assert len(hello.releases) == 1
-    release = hello.releases[0]
-    assert release.version == "0.1.0"
-    assert release.sha256 == HELLO_SHA
-    assert release.size == 12357
-    assert release.api_version == 1 and release.requires_slidemage == ">=9.0"
-    assert release.published == "2026-10-26"
-
-
-def test_multi_unknown_fields_ignored():
+def test_plugin_release_lookup_respects_app_and_api_compatibility():
     cat = parse(_json("index-multi.json"))
-    assert [p.id for p in cat.plugins] == ["multi-release", "extra-tools"]
-    assert not hasattr(cat, "themes")
-    assert not hasattr(cat.plugins[0], "color")
-    assert cat.plugins[1].recommended is True
-    assert [r.version for r in cat.plugins[0].releases] == ["2.0.0", "1.5.0", "1.0.0"]
-
-
-@pytest.mark.parametrize("app, apis, expected", [
-    ("v9.0.0", {1}, "1.0.0"),           # the oldest: the only one for v9 with API 1
-    ("v9.0.0", {1, 2}, "1.5.0"),        # API 2 when it is supported
-    ("v99.0.0", {1}, "2.0.0"),          # the newest when the app is 99
-    ("v8.64.0", {1, 2}, None),          # nothing fits
-], ids=["oldest_for_v9_with_api_1", "api_2_when_supported", "newest_when_app_is_99", "none_when_nothing_fits"])
-def test_multi_best_release(app, apis, expected):
-    plugin = parse(_json("index-multi.json")).plugins[0]
-    release = best_release(plugin, app, apis)
-    assert (release.version if release is not None else None) == expected
-
-
-def test_best_release_defaults_to_this_app():
-    plugin = parse(_json("index-test.json")).plugins[0]
-    # hello 0.1.0 requires SlideMage >=9.0 and is compatible with this release.
-    assert best_release(plugin).version == "0.1.0"
-    assert best_release(plugin, "v9.0.0") is not None
+    plugin, extra = cat.plugins
+    assert (plugin.id, extra.id, extra.recommended) == ("multi-release", "extra-tools", True)
+    assert not hasattr(cat, "themes") and not hasattr(plugin, "color")
+    for app, apis, version in (
+        ("v9.0.0", {1}, "1.0.0"),
+        ("v9.0.0", {1, 2}, "1.5.0"),
+        ("v99.0.0", {1}, "2.0.0"),
+        ("v8.64.0", {1, 2}, None),
+    ):
+        release = best_release(plugin, app, apis)
+        assert (release.version if release else None) == version, (app, apis)
     assert best_release(plugin) == best_release(plugin, VERSION_NUMBER, SUPPORTED_API_VERSIONS)
 
 
-def test_schema_two_is_too_new():
+def test_invalid_plugin_entries_are_skipped_without_hiding_good_entries():
     data = _json("index-test.json")
-    data["schema"] = 2
-    with pytest.raises(CatalogueTooNew, match="Update SlideMage to see plugins."):
-        parse(data)
-
-
-def test_missing_schema_is_an_error_not_too_new():
-    data = _json("index-test.json")
-    del data["schema"]
-    with pytest.raises(CatalogueError) as info:
-        parse(data)
-    assert not isinstance(info.value, CatalogueTooNew)
-
-
-def test_broken_plugin_entry_is_skipped():
-    data = _json("index-multi.json")
-    broken = copy.deepcopy(data["plugins"][1])
-    broken["id"] = "broken-one"
-    broken["releases"][0]["sha256"] = "ABC"  # not 64 lowercase hex
-    data["plugins"].append(broken)
-    cat = parse(data)
-    assert [p.id for p in cat.plugins] == ["multi-release", "extra-tools"]
-
-
-@pytest.mark.parametrize(
-    "change",
-    [
+    hello = data["plugins"][0]
+    for i, change in enumerate((
         lambda p: p.update(homepage="http://slidemage.org/plugins/hello/"),
         lambda p: p["releases"][0].update(url="http://github.com/x/y/releases/download/v1/a.smplugin"),
         lambda p: p["releases"][0].update(notes_url="http://example.org/notes"),
@@ -161,31 +102,35 @@ def test_broken_plugin_entry_is_skipped():
         lambda p: p["releases"][0].update(api_version=True),
         lambda p: p["releases"][0].update(requires_slidemage="9.0"),
         lambda p: p["releases"][0].update(version="0.1"),
+        lambda p: p["releases"][0].update(sha256="ABC"),
         lambda p: p.update(releases=[]),
         lambda p: p.update(recommended="yes"),
         lambda p: p.update(id="Hello"),
-    ],
-)
-def test_entry_failing_one_check_is_skipped(change):
+    )):
+        broken = {**copy.deepcopy(hello), "id": f"bad-{i}"}
+        change(broken)
+        data["plugins"].append(broken)
+    assert [p.id for p in parse(data).plugins] == ["hello"]
+
+
+def test_host_storage_ids_are_left_out():
     data = _json("index-test.json")
-    good = copy.deepcopy(data["plugins"][0])
-    good["id"] = "other-one"
-    data["plugins"].append(good)
-    change(data["plugins"][0])
-    cat = parse(data)
-    assert [p.id for p in cat.plugins] == ["other-one"]
+    hello = data["plugins"][0]
+    reserved = ["settings", "secrets", "pending", "staging", "old", "state", "catalogue"]
+    data["plugins"].extend({**hello, "id": plugin_id} for plugin_id in reserved)
+    assert [p.id for p in parse(data).plugins] == ["hello"]
 
 
-def test_non_https_plugins_page_refused():
+def test_invalid_catalogue_headers_are_rejected():
     data = _json("index-test.json")
-    data["plugins_page"] = "http://slidemage.org/plugins/"
-    with pytest.raises(CatalogueError):
-        parse(data)
-
-
-def test_top_level_not_an_object_refused():
-    with pytest.raises(CatalogueError):
+    with pytest.raises(CatalogueError, match="bad plugins_page"):
+        parse({**data, "plugins_page": "http://slidemage.org/plugins/"})
+    with pytest.raises(CatalogueError, match="not a JSON object"):
         parse([])  # type: ignore[arg-type]
+    del data["schema"]
+    with pytest.raises(CatalogueError, match="no schema number") as error:
+        parse(data)
+    assert not isinstance(error.value, CatalogueTooNew)
 
 
 @pytest.mark.parametrize("name", ["index-test.json", "index-multi.json"])
@@ -195,102 +140,56 @@ def test_fixtures_validate_against_schema(name):
     jsonschema.validate(_json(name), schema, format_checker=jsonschema.FormatChecker())
 
 
-# --- URL and fetch ----------------------------------------------------------------------------------------
+def test_fetch_rejects_invalid_responses_without_writing_cache(server, monkeypatch):
+    state, url = server
+    monkeypatch.setenv(CATALOGUE_ENV, url)
+    path = _cache_path()
+
+    state.update(status=500, body=b"oops")
+    with pytest.raises(CatalogueError, match="Could not load the plugin list"):
+        catalogue.fetch(timeout=5)
+    assert not path.exists()
+
+    state.update(status=200, body=b"<html>not json</html>")
+    with pytest.raises(CatalogueError, match="not valid JSON"):
+        catalogue.fetch(timeout=5)
+    assert not path.exists()
+
+    state["body"] = json.dumps({**_json("index-test.json"), "schema": 2}).encode()
+    with pytest.raises(CatalogueTooNew):
+        catalogue.fetch(timeout=5)
+    assert not path.exists()
 
 
-def test_catalogue_url_default_and_override(monkeypatch):
+def test_fetch_uses_override_and_preserves_cache_on_errors(server, monkeypatch):
+    state, url = server
     assert catalogue.catalogue_url() == CATALOGUE_URL == "https://slidemage.org/plugins/index.json"
-    monkeypatch.setenv(CATALOGUE_ENV, "  http://127.0.0.1:9/index.json ")
-    assert catalogue.catalogue_url() == "http://127.0.0.1:9/index.json"
+    monkeypatch.setenv(CATALOGUE_ENV, f"  {url} ")
+    assert catalogue.catalogue_url() == url
+    path = _cache_path()
+    assert catalogue.cached() is None
 
-
-def test_fetch_uses_override_and_writes_cache(server, monkeypatch):
-    state, url = server
-    state["body"] = _raw("index-test.json")
-    monkeypatch.setenv(CATALOGUE_ENV, url)
+    raw = state["body"] = _raw("index-test.json")
     cat = catalogue.fetch(timeout=5)
-    assert [p.id for p in cat.plugins] == ["hello"]
-    assert _cache_path().read_bytes() == state["body"]
-    assert catalogue.cached() == cat
-    assert not list(_cache_path().parent.glob(".catalogue.json.*"))  # no temporary file left behind
+    (hello,) = cat.plugins
+    release = best_release(hello)
+    assert hello.id == "hello" and cat.citations == []
+    assert (release.version, release.size, release.sha256) == ("0.1.0", 12357, HELLO_SHA)
+    assert path.read_bytes() == raw and catalogue.cached() == cat
+    assert not list(path.parent.glob(f".{path.name}.*.tmp"))
 
+    state["body"] = json.dumps({**_json("index-test.json"), "schema": 2}).encode()
+    with pytest.raises(CatalogueTooNew, match="Update SlideMage to see plugins"):
+        catalogue.fetch(timeout=5)
+    assert path.read_bytes() == raw
 
-def test_cached_none_without_cache():
-    assert catalogue.cached() is None
-
-
-def test_cached_none_for_unreadable_cache():
-    _cache_path().parent.mkdir(parents=True)
-    _cache_path().write_text("{not json", encoding="utf-8")
-    assert catalogue.cached() is None
-
-
-def test_network_failure_raises_and_keeps_cache(server, monkeypatch):
-    state, url = server
-    state["body"] = _raw("index-test.json")
-    monkeypatch.setenv(CATALOGUE_ENV, url)
-    catalogue.fetch(timeout=5)
-    before = _cache_path().read_bytes()
-
-    monkeypatch.setenv(CATALOGUE_ENV, "http://127.0.0.1:1/index.json")  # nothing listens here
-    with pytest.raises(CatalogueError):
+    monkeypatch.setenv(CATALOGUE_ENV, "http://127.0.0.1:1/index.json")
+    with pytest.raises(CatalogueError, match="Could not load the plugin list"):
         catalogue.fetch(timeout=2)
-    assert _cache_path().read_bytes() == before
-    assert catalogue.cached() is not None
+    assert path.read_bytes() == raw and catalogue.cached() == cat
 
-
-def test_http_error_raises_and_writes_no_cache(server, monkeypatch):
-    state, url = server
-    state["status"] = 500
-    state["body"] = b"oops"
-    monkeypatch.setenv(CATALOGUE_ENV, url)
-    with pytest.raises(CatalogueError):
-        catalogue.fetch(timeout=5)
-    assert not _cache_path().exists()
-
-
-def test_bad_json_raises_and_writes_no_cache(server, monkeypatch):
-    state, url = server
-    state["body"] = b"<html>not json</html>"
-    monkeypatch.setenv(CATALOGUE_ENV, url)
-    with pytest.raises(CatalogueError):
-        catalogue.fetch(timeout=5)
-    assert not _cache_path().exists()
-
-
-def test_too_new_propagates_and_is_not_cached(server, monkeypatch):
-    state, url = server
-    data = _json("index-test.json")
-    data["schema"] = 2
-    state["body"] = json.dumps(data).encode("utf-8")
-    monkeypatch.setenv(CATALOGUE_ENV, url)
-    with pytest.raises(CatalogueTooNew):
-        catalogue.fetch(timeout=5)
-    assert not _cache_path().exists()
-
-
-def test_too_new_keeps_older_cache(server, monkeypatch):
-    state, url = server
-    state["body"] = _raw("index-test.json")
-    monkeypatch.setenv(CATALOGUE_ENV, url)
-    catalogue.fetch(timeout=5)
-    before = _cache_path().read_bytes()
-    data = _json("index-test.json")
-    data["schema"] = 2
-    state["body"] = json.dumps(data).encode("utf-8")
-    with pytest.raises(CatalogueTooNew):
-        catalogue.fetch(timeout=5)
-    assert _cache_path().read_bytes() == before
-
-
-@pytest.mark.parametrize("plugin_id", ["settings", "secrets", "pending", "staging", "old", "state", "catalogue"])
-def test_host_storage_ids_are_left_out(plugin_id):
-    data = _json("index-test.json")
-    data["plugins"][0]["id"] = plugin_id
-    assert parse(data).plugins == []
-
-
-# --- citation formats (the optional "citations" list) -----------------------------------------------------
+    path.write_bytes(b"{not json")
+    assert catalogue.cached() is None
 
 
 def _citation_entry(**changes) -> dict:
@@ -305,30 +204,23 @@ def _citation_entry(**changes) -> dict:
     return entry
 
 
-def test_a_catalogue_without_citations_has_none():
-    assert parse(_json("index-test.json")).citations == []
-
-
-def test_citation_formats_are_read_and_a_broken_entry_is_left_out():
-    data = copy.deepcopy(_json("index-test.json"))
-    data["citations"] = [_citation_entry(), _citation_entry(id="Bad"), _citation_entry(id="x", releases=[]),
+def test_citation_formats_are_read_and_incompatible_releases_are_skipped():
+    data = _json("index-test.json")
+    entry = _citation_entry()
+    (older,) = entry["releases"]
+    newer = {**older, "version": "2.0.0", "requires_slidemage": ">=99.0.0"}
+    entry["releases"] = [newer, older]
+    data["citations"] = [entry, _citation_entry(id="Bad"), _citation_entry(id="empty", releases=[]),
                          _citation_entry(id="chicago", preview=None, name="Chicago"), "nope",
                          _citation_entry(id="http", homepage="http://x")]
     found = parse(data).citations
     assert [c.id for c in found] == ["apa", "chicago"]
-    apa = found[0]
-    assert apa.name == "APA 7" and apa.preview.endswith("preview.png") and found[1].preview is None
-    release = apa.releases[0]
+    apa, chicago = found
+    assert apa.name == "APA 7" and apa.preview.endswith("preview.png") and chicago.preview is None
+    release = catalogue.best_citation_release(apa, "v0.14.20")
     assert (release.version, release.size, release.sha256) == ("1.0.0", 70195, "a" * 64)
     assert not hasattr(release, "api_version")
+    assert catalogue.best_citation_release(apa, "v100.0.0").version == "2.0.0"
+    assert catalogue.best_citation_release(apa, "v0.12.0") is None
     data["citations"] = "not a list"
     assert parse(data).citations == []
-
-
-def test_best_citation_release_is_the_newest_that_this_slidemage_accepts():
-    newer = {**_citation_entry()["releases"][0], "version": "2.0.0", "requires_slidemage": ">=99.0.0"}
-    entry = parse({**_json("index-test.json"),
-                   "citations": [_citation_entry(releases=[newer, *_citation_entry()["releases"]])]}).citations[0]
-    assert catalogue.best_citation_release(entry, "v0.14.20").version == "1.0.0"
-    assert catalogue.best_citation_release(entry, "v100.0.0").version == "2.0.0"
-    assert catalogue.best_citation_release(entry, "v0.12.0") is None

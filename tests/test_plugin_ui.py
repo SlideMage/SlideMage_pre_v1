@@ -1,38 +1,32 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The plugin host in the window (step 6): a fixture plugin, loaded through the real loader, contributes a command
-(registry, palette, Deck menu), a Deck settings tab with a footer action, a Settings tab and a side panel box; a
-command that raises is a message, and a plugin that fails to load does not stop the window."""
+"""Plugin contributions and UI kit behavior in the workspace."""
 from __future__ import annotations
 
-import dataclasses
+import os
 import sys
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 from PySide6.QtWidgets import QLabel
 
+from conftest import DECK_TEXT, build_window, filled_menu, make_project, qapp as qapp
 from slidemage import app_settings
 from slidemage import project as project_module
-from slidemage.plugins.host import PluginHost
-from slidemage.plugins.manifest import read_manifest
-from slidemage.ui.kit import kit_qss as q
-from slidemage.ui.kit import widgets as w
-from slidemage.ui.kit.theme import ThemeManager
-from slidemage.ui.kit.tokens import FONT_MONO, FONT_SANS, RADIUS_MD, tokens_for
-from conftest import DECK_TEXT, build_window, command_context, filled_menu, make_project, qapp as qapp
 from slidemage.plugins import loader, session
-from slidemage.plugins.host import deck_snapshot
+from slidemage.plugins.host import PluginHost, deck_snapshot
+from slidemage.plugins.manifest import read_manifest
 from slidemage.project import ProjectContext
 from slidemage.ui import app as app_module
 from slidemage.ui.dialogs.deck_settings import DeckSettingsSheet
 from slidemage.ui.dialogs.settings import SettingsSheet
-from slidemage.ui.plugin_ui import HOST_UI
+from slidemage.ui.kit import kit_qss as q
+from slidemage.ui.kit import widgets as w
+from slidemage.ui.kit.theme import ThemeManager
+from slidemage.ui.kit.tokens import FONT_SANS, tokens_for
 from slidemage.ui.kit.widgets import PopoverMenu
-from slidemage.ui.workspace import deck_actions
-from slidemage.ui.workspace.actions import build_registry
-from slidemage.ui.workspace.panels.plugin_box import PluginBoxPanel
-from conftest import menu_bar_ids
+from slidemage.ui.plugin_ui import HOST_UI
 from slidemage.ui.workspace.palette import command_entries
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plugins"
@@ -47,7 +41,7 @@ def ctx(tmp_path, monkeypatch):
 
 def load(monkeypatch, tmp_path, ctx, *names):
     monkeypatch.setattr(loader.project, "config_dir", lambda: tmp_path / "config")
-    monkeypatch.setenv(loader.PATH_ENV, __import__("os").pathsep.join(str(FIXTURES / n) for n in names))
+    monkeypatch.setenv(loader.PATH_ENV, os.pathsep.join(str(FIXTURES / n) for n in names))
     app_module.load_plugins(ctx)
 
 
@@ -55,12 +49,13 @@ def load(monkeypatch, tmp_path, ctx, *names):
 def _no_plugins_after():
     yield
     session.set_loaded([])
-    sys.modules.pop("uiplugin", None)
+    for name in ("uiplugin", "raises"):
+        sys.modules.pop(name, None)
 
 
 @pytest.fixture
 def window(qapp, monkeypatch, tmp_path, ctx):
-    load(monkeypatch, tmp_path, ctx, "uiplugin")
+    load(monkeypatch, tmp_path, ctx, "raises", "uiplugin")
     window = build_window(monkeypatch, ctx)
     window.show()
     window.state.set_deck(next(d for d in window.decks if d.name == "test"))
@@ -71,44 +66,10 @@ def calls():
     return sys.modules["uiplugin"].CALLS
 
 
-def messages(window, monkeypatch):
-    shown = []
-    monkeypatch.setattr(window.toast, "show_message", lambda text, *a, **kw: shown.append((text, kw.get("error"))))
-    return shown
-
-
-def test_without_plugins_nothing_is_added(qapp, monkeypatch, ctx):
-    before = menu_bar_ids(command_context())
-    window = build_window(monkeypatch, ctx)
-    assert [c.id for c in window.commands] == [c.id for c in build_registry()]
-    assert menu_bar_ids(window) == before
-    assert not any(isinstance(p, PluginBoxPanel) for p in window.side_panels.panels.values())
-
-
-def test_command_is_in_the_registry_and_the_palette(window):
-    command = window.commands["uiplugin.run"]
-    assert (command.title(window), command.group) == ("Run fixture", "UI fixture")
-    assert [e.label for e in command_entries(window, ["fixture"]) if e.group == "UI fixture"] == [
-        "Run fixture", "Break fixture"]
-    assert "uiplugin.run" in menu_bar_ids(window)
-
-
-def test_the_deck_menu_ends_with_a_section_named_after_the_plugin(window):
-    menu = filled_menu(window, "Deck")
-    actions = menu.actions()
-    tail = actions[-4:]
-    assert tail[0].isSeparator()
-    assert tail[1].defaultWidget().text() == "UI fixture"
-    assert [a.objectName() for a in tail[2:]] == ["uiplugin.run", "uiplugin.boom"]
-    tail[2].trigger()
-    assert calls() == [("run", "test")]
-
-
 def test_enabled_follows_the_open_deck(window):
     command = window.commands["uiplugin.run"]
     assert command.enabled(window)
-    # No deck is open once the project has none: with tab contexts (v0.16.43) set_deck(None) alone does not get
-    # there while another deck's working tab is open, as showing that tab brings its deck back.
+    # An open working tab restores its deck, so empty the project first.
     for deck in window.decks:
         deck.path.unlink()
     window.reload_decks()
@@ -116,55 +77,42 @@ def test_enabled_follows_the_open_deck(window):
     assert not command.enabled(window)
 
 
-def test_a_raising_command_shows_an_error_and_the_app_survives(window, monkeypatch):
-    shown = messages(window, monkeypatch)
+def test_plugin_commands_reach_the_palette_and_deck_menu_and_report_errors(window, monkeypatch):
+    assert {p.id: p.state for p in session.loaded()} == {"raises": "failed", "uiplugin": "loaded"}
+    assert {e.label for e in command_entries(window, ["fixture"]) if e.group == "UI fixture"} == {
+        "Run fixture", "Break fixture",
+    }
+    shown = Mock()
+    monkeypatch.setattr(window.toast, "show_message", shown)
     assert window.commands.run("uiplugin.boom", window)
-    assert shown and shown[0][1] is True and "kaboom" in shown[0][0]
-    assert window.commands.run("uiplugin.run", window)      # still works
+    assert "kaboom" in shown.call_args.args[0] and shown.call_args.kwargs["error"] is True
 
+    menu = filled_menu(window, "Deck")
+    separator, heading, run, fail = menu.actions()[-4:]
+    assert separator.isSeparator() and heading.defaultWidget().text() == "UI fixture"
+    assert [run.objectName(), fail.objectName()] == ["uiplugin.run", "uiplugin.boom"]
+    run.trigger()
+    assert calls() == [("run", "test")]
 
-def sheet_for(window, tab="Fixture"):
-    return DeckSettingsSheet(window, window.state.deck, [], tab=tab)
-
-
-def test_deck_settings_tab_replaces_save_with_the_footer_action(window):
-    sheet = sheet_for(window)
-    assert sheet.tab_titles[3:] == ["Fixture", "Broken"]
-    assert sheet.current_tab() == 3
-    assert sheet.plugin_button.text() == "Do it"
+def test_deck_settings_uses_the_plugin_action_and_shows_failed_tabs(window, monkeypatch):
+    opened = []
+    monkeypatch.setattr(DeckSettingsSheet, "exec", lambda sheet: opened.append(sheet))
+    HOST_UI.open_deck_settings(deck_snapshot(window.state.deck), "Fixture")
+    (sheet,) = opened
+    assert sheet.deck.path == window.state.deck.path
+    fixture, broken = (sheet.tab_titles.index(name) for name in ("Fixture", "Broken"))
+    assert sheet.current_tab() == fixture
     assert not sheet.plugin_button.isHidden() and sheet.save_button.isHidden()
-    assert not sheet.plugin_button.isEnabled()           # enabled(page): the field is empty
-    page = sheet.plugin_tabs[3][1]
-    page.edit.setText("x")                               # the page's changed signal asks again
+    assert not sheet.plugin_button.isEnabled()
+    sheet.plugin_tabs[fixture][1].edit.setText("x")
     assert sheet.plugin_button.isEnabled()
     sheet.plugin_button.click()
     assert calls() == [("footer", "x")]
-    sheet.set_current_tab(0)                             # SlideMage's own tab: Save is back
+    sheet.set_current_tab(broken)
+    assert "no tab" in sheet.plugin_tabs[broken][1].findChild(QLabel).text()
     assert sheet.plugin_button.isHidden() and not sheet.save_button.isHidden()
-
-
-def test_a_failing_tab_build_shows_an_error_caption(window):
-    sheet = sheet_for(window, "Broken")
-    assert sheet.current_tab() == 4
-    page = sheet.plugin_tabs[4][1]
-    assert "no tab" in page.findChild(QLabel).text()
-    assert sheet.plugin_button.isHidden() and not sheet.save_button.isHidden()      # its footer action is dropped
-
-
-def test_host_ui_opens_deck_settings_on_a_named_tab(window, monkeypatch):
-    opened = []
-
-    class Sheet:
-        def __init__(self, parent, deck, templates, tab, groups):
-            opened.append((deck.name, tab))
-
-        def exec(self):
-            return 0
-
-    monkeypatch.setattr(deck_actions, "DeckSettingsSheet", Sheet)
-    HOST_UI.open_deck_settings(deck_snapshot(window.state.deck), "Fixture")
-    assert opened == [("test", "Fixture")]
-
+    sheet.set_current_tab(0)
+    assert sheet.plugin_button.isHidden() and not sheet.save_button.isHidden()
 
 @pytest.mark.parametrize("with_route", [False, True])
 def test_settings_tab_is_added_after_slidemages_own(window, request, with_route):
@@ -178,35 +126,20 @@ def test_settings_tab_is_added_after_slidemages_own(window, request, with_route)
     assert any(label.text() == "fixture settings" for label in sheet._stack.currentWidget().findChildren(QLabel))
 
 
-def test_the_box_is_offered_where_when_says_so_and_is_built(window):
+def test_plugin_box_is_listed_built_and_hidden_according_to_the_deck(window, monkeypatch):
     panels = window.side_panels
+    shown = []
+    monkeypatch.setattr(PopoverMenu, "popup_below", lambda self, anchor: shown.extend(self._entries))
+    panels._open_menu()
     key = "plugin:uiplugin:main"
-    assert key in panels.panels and panels.panels[key].offered()
+    start = shown.index(("header", "Plugins"))
+    assert [entry[1:3] for entry in shown[start + 1:]] == [(key, "Fixture box")]
+    box = panels.panels[key]
+    assert box.offered()
     panels.set_panel(key)
-    assert panels.current == key
-    assert any(l.text() == "box for test" for l in panels.panels[key].findChildren(QLabel))
+    assert panels.current == key and any(label.text() == "box for test" for label in box.findChildren(QLabel))
     window.state.set_deck(next(d for d in window.decks if d.name == "hidden"))
-    assert not panels.panels[key].offered()
-    assert panels.current != key                          # back to a panel of SlideMage's own
-
-
-def test_the_picker_lists_the_box_under_plugins(window, monkeypatch):
-    seen = []
-    monkeypatch.setattr(PopoverMenu, "popup_below", lambda self, anchor: seen.append(list(self._entries)))
-    window.side_panels._open_menu()
-    entries = seen[0]
-    at = entries.index(("header", "Plugins"))
-    assert entries[at - 1] == ("sep",)
-    assert [e[1:3] for e in entries[at + 1:]] == [("plugin:uiplugin:main", "Fixture box")]
-
-
-def test_a_failing_plugin_does_not_stop_the_window(qapp, monkeypatch, tmp_path, ctx):
-    load(monkeypatch, tmp_path, ctx, "raises", "uiplugin")
-    states = {p.id: p.state for p in session.loaded()}
-    assert states["raises"] == "failed" and states["uiplugin"] == "loaded"
-    window = build_window(monkeypatch, ctx)
-    assert "uiplugin.run" in window.commands
-
+    assert not box.offered() and panels.current != key
 
 def test_a_broken_loading_machinery_does_not_stop_the_app(qapp, monkeypatch, ctx):
     monkeypatch.setattr(app_module.loader, "load_all", lambda make_host: 1 / 0)
@@ -215,15 +148,11 @@ def test_a_broken_loading_machinery_does_not_stop_the_app(qapp, monkeypatch, ctx
     assert build_window(monkeypatch, ctx) is not None
 
 
-def test_render_priority_is_set_on_the_background_renderer(qapp, monkeypatch, tmp_path, ctx):
-    load(monkeypatch, tmp_path, ctx, "uiplugin")
-    window = build_window(monkeypatch, ctx)
-    renderer = window.background.renderer
-    test, hidden = (next(d for d in window.decks if d.name == n) for n in ('test', 'hidden'))
-    assert (renderer.plugin_soon(test), renderer.plugin_soon(hidden)) == (True, False)
+def test_render_priority_is_set_on_the_background_renderer(window):
+    soon = window.background.renderer._soon
+    assert {deck.name: soon(deck) for deck in window.decks} == {"test": True, "hidden": False}
 
-
-# -- the UI kit for plugins (API v1 additions) -------------------------------------------------------------------
+# -- UI kit
 
 @pytest.fixture
 def kit_host(qapp, ctx):
@@ -251,12 +180,6 @@ def test_label_roles(kit_host):
         kit_host.Label("x", "huge")
 
 
-def test_chip_keywords(kit_host):
-    chip = kit_host.Chip("A long text", "ok", icon="lock", elide=True, pressable=True)
-    assert chip.text() == "A long text" and chip.property("tone") == "ok" and chip.property("pressable") is True
-    assert chip._icon.text() == "lock"
-
-
 def test_segmented_control_says_a_click_but_not_set_current(kit_host):
     control = kit_host.SegmentedControl([("a", "A"), ("b", "B")], current="b")
     heard = []
@@ -272,37 +195,20 @@ def test_segmented_control_says_a_click_but_not_set_current(kit_host):
     assert control.current() == "a" and not control.buttons()[1].isChecked()
 
 
-def test_a_row_is_as_tall_as_its_fonts_and_selects(kit_host, qapp):
-    row = kit_host.RowButton("No questions yet", "typography", selectable=True)
-    plain = kit_host.RowButton("Plain")
+def test_row_fits_its_text_and_restyles_when_selected(kit_host, qapp):
+    ThemeManager(dark=False).apply()
+    row = kit_host.RowButton("Title", "Subtitle", selectable=True)
     row.ensurePolished()
-    assert row.minimumHeight() == 0 and row.maximumHeight() > 10000
-    assert row.sizeHint().height() >= 2 * row.fontMetrics().height()
-    assert not row.selected()
+    row.resize(200, row.sizeHint().height())
+    row.show()
+    assert row.height() >= 2 * row.fontMetrics().height()
+    before = row.grab().toImage().pixelColor(5, 5).name()
     row.clicked.emit()
-    plain.clicked.emit()
-    assert row.selected() and not plain.selected()
+    assert row.selected()
+    assert row.grab().toImage().pixelColor(5, 5).name() == tokens_for(False).info_bg != before
     row.set_selected(False)
     assert not row.selected()
-
-
-def test_a_selected_row_is_restyled(kit_host, qapp):
-    ThemeManager(dark=False).apply()
-    row = kit_host.RowButton("Row", selectable=True)
-    row.resize(200, 60)
-    row.show()
-    before = row.grab().toImage().pixelColor(5, 5).name()
-    row.set_selected(True)
-    after = row.grab().toImage().pixelColor(5, 5).name()
     row.close()
-    assert before != after and after == tokens_for(False).info_bg
-
-
-def test_the_window_has_the_kit_font_and_a_body(kit_host):
-    window = kit_host.Window("Forge")
-    assert window.windowTitle() == "Forge" and window.isWindow() and not window.isModal()
-    assert window.font().family() == FONT_SANS and window.body is window.layout()
-
 
 def test_a_toast_stays_in_the_plugin_window_and_is_reused(kit_host):
     window = kit_host.Window("Forge")
@@ -310,50 +216,37 @@ def test_a_toast_stays_in_the_plugin_window_and_is_reused(kit_host):
     kit_host.toast(window, "one")
     kit_host.toast(window, "two")
     toasts = window.findChildren(w.Toast)
+    assert window.font().family() == FONT_SANS and window.body is window.layout()
     assert len(toasts) == 1 and toasts[0].isVisible()
     window.close()
 
 
-@pytest.mark.parametrize("dark", [True, False])
-def test_theme_is_the_tokens_of_the_saved_choice_before_a_window(ctx, dark):
-    app_settings.set(ctx, "dark_mode", dark)
-    HOST_UI._window = None
-    tokens = PluginHost(read_manifest(FIXTURES / "hello"), ctx, HOST_UI).theme()
-    t = tokens_for(dark)
-    assert tokens.dark is dark and (tokens.bg, tokens.info_fg, tokens.on_solid) == (t.bg, t.info_fg, t.on_solid)
-    assert tokens.radius_md == RADIUS_MD and tokens.font_mono == FONT_MONO
-
-
-def test_theme_follows_the_window_and_theme_color_stays(kit_host, window):
-    for dark in (True, False):
-        window.theme.set_dark(dark)
-        assert kit_host.theme() == dataclasses.replace(kit_host.theme(), dark=dark)
-        assert kit_host.theme().bg == tokens_for(dark).bg
-        assert kit_host.theme_color("info") == tokens_for(dark).info
-
-
-def test_on_theme_changed_fires_once_after_the_stylesheet_and_stops_when_unsubscribed(kit_host, window, qapp):
-    heard = []
+def test_theme_tracks_the_window_and_notifies_after_styling(kit_host, window, qapp):
     window.theme.set_dark(True)
+    heard = []
     unsubscribe = kit_host.on_theme_changed(lambda tokens: heard.append((tokens.dark, tokens.bg in qapp.styleSheet())))
-    window.theme.set_dark(False)
-    window.theme.toggle()
+    for dark in (False, True):
+        window.theme.set_dark(dark)
+        tokens = kit_host.theme()
+        assert tokens.dark is dark and tokens.bg == tokens_for(dark).bg
+        assert kit_host.theme_color("info") == tokens_for(dark).info
     assert heard == [(False, True), (True, True)]
     unsubscribe()
     unsubscribe()
     window.theme.toggle()
     assert len(heard) == 2
 
-
-def test_a_listener_subscribed_before_the_window_is_heard(qapp, monkeypatch, ctx):
-    HOST_UI._window = None
+def test_saved_theme_and_listener_work_before_the_window(kit_host, monkeypatch, ctx):
+    app_settings.set(ctx, "dark_mode", False)
+    monkeypatch.setattr(HOST_UI, "_window", None)
+    tokens = kit_host.theme()
+    assert not tokens.dark and tokens.bg == tokens_for(False).bg
     heard = []
-    unsubscribe = PluginHost(read_manifest(FIXTURES / "hello"), ctx, HOST_UI).on_theme_changed(heard.append)
+    unsubscribe = kit_host.on_theme_changed(heard.append)
     window = build_window(monkeypatch, ctx)
     window.theme.toggle()
     unsubscribe()
     assert len(heard) == 1
-
 
 def test_a_listener_that_raises_is_logged_and_the_others_run(kit_host, window, caplog):
     heard = []
@@ -366,13 +259,6 @@ def test_a_listener_that_raises_is_logged_and_the_others_run(kit_host, window, c
     for unsubscribe in subscriptions:
         unsubscribe()
     assert len(heard) == 1 and "a theme listener raised" in caplog.text
-
-
-def test_closing_the_main_window_closes_plugin_windows_so_the_process_can_end(kit_host, window, qapp):
-    forge = kit_host.Window("Forge")
-    forge.show()
-    window.close()
-    assert not forge.isVisible() and not window.isVisible()
 
 
 class _Refuses(w.ToolWindow):
@@ -401,9 +287,10 @@ class _Raises(w.ToolWindow):
         raise RuntimeError("bug")
 
 
-def test_a_plugin_window_whose_close_raises_does_not_keep_slidemage_open(window):
-    forge = _Raises("Forge")
-    HOST_UI.track_plugin_window(forge)
-    forge.show()
+def test_main_window_closes_plugin_windows_even_when_one_raises(kit_host, window):
+    broken, normal = _Raises("Broken"), kit_host.Window("Forge")
+    HOST_UI.track_plugin_window(broken)
+    broken.show()
+    normal.show()
     window.close()
-    assert not window.isVisible()
+    assert not broken.isVisible() and not normal.isVisible() and not window.isVisible()

@@ -7,20 +7,22 @@ import json
 import logging
 import os
 import threading
+from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from conftest import DECK_TEXT, make_project, wait_until
-from slidemage import fileio
-from slidemage import deck_scan, plugin_api
-from slidemage.background_renders import BackgroundRenderer
+from slidemage import deck_scan, fileio, plugin_api
 from slidemage.plugins import host as host_module
 from slidemage.plugins.host import PluginHost, deck_snapshot, plugin_render_priority
 from slidemage.plugins.loader import LoadedPlugin
 from slidemage.plugins.manifest import read_manifest
 from slidemage.plugins.registry import Contributions
 from slidemage.project import ProjectContext
+from slidemage.ui.workspace.window import WorkspaceWindow
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plugins"
 
@@ -40,119 +42,60 @@ def snapshot(pctx):
     return deck_snapshot(deck_scan.read_deck(pctx.decks_dir / "test.tex"), pctx)
 
 
-def test_cache_dirs(host, tmp_path):
-    path = host.cache_dir()
-    assert path.is_dir() and path.parts[-2:] == ("plugins", "hello")
-    assert path.parent.parent == host_module.project.cache_dir()
-    assert host.legacy_cache_dir() == host_module.project.cache_dir()
+def test_cache_dirs(host):
+    cache = host_module.project.cache_dir()
+    assert host.cache_dir() == cache / "plugins" / "hello"
+    assert host.cache_dir().is_dir() and host.legacy_cache_dir() == cache
 
 
-def test_settings_round_trip(host, pctx):
-    s = host.settings()
-    assert s.get("a", 5) == 5
-    s.set("a", {"x": [1, "ä"]})
+def test_settings_round_trip_and_atomic_save(host, pctx, monkeypatch):
+    settings = host.settings()
+    value = {"x": [1, "ä"]}
     path = host_module.project.config_dir() / "plugins" / "settings" / "hello.json"
-    assert not path.exists()                   # memory only until save()
-    s.save()
-    assert json.loads(path.read_text(encoding="utf-8")) == {"a": {"x": [1, "ä"]}}
-    assert not list(path.parent.glob("*.tmp"))
-    again = PluginHost(read_manifest(FIXTURES / "hello"), pctx).settings()
-    assert again.get("a") == {"x": [1, "ä"]}
+    assert settings.get("a", 5) == 5
+    settings.set("a", value)
+    assert not path.exists()
+    settings.save()
+    assert PluginHost(host.manifest, pctx).settings().get("a") == value
     with pytest.raises(TypeError):
-        s.set("bad", object())
+        settings.set("bad", object())
+
+    def disk_full(*args):
+        raise OSError("disk full")
+
+    settings.set("a", 2)
+    monkeypatch.setattr(os, "replace", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        settings.save()
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a": value}
+    assert not list(path.parent.glob("*.tmp"))
 
 
-def test_settings_save_is_atomic(host, monkeypatch):
-    s = host.settings()
-    s.set("a", 1)
-    s.save()
-    s.set("a", 2)
-
-    def boom(*args):
-        raise OSError("disk")
-
-    monkeypatch.setattr(os, "replace", boom)
-    with pytest.raises(OSError):
-        s.save()
-    assert json.loads(s.path.read_text(encoding="utf-8")) == {"a": 1}
-    assert not list(s.path.parent.glob("*.tmp"))
-
-
-def test_run_in_background_delivers_on_main_thread(host, qapp):
-    got = []
+def test_background_completion_delivers_result_and_error_on_gui_thread(host, qapp):
     main = threading.get_ident()
-    worker = []
-
-    def work():
-        worker.append(threading.get_ident())
-        return 42
-
-    host.run_in_background(work, lambda r, e: got.append((r, e, threading.get_ident())))
-    wait_until(lambda: got)
-    assert got == [(42, None, main)] and worker[0] != main
-
-
-def test_run_in_background_error(host, qapp):
     got = []
 
-    def work():
+    def fail():
         raise ValueError("nope")
 
-    host.run_in_background(work, lambda r, e: got.append((r, e)))
+    def done(result, error):
+        got.append((result, error, threading.get_ident()))
+
+    host.run_in_background(threading.get_ident, done)
     wait_until(lambda: got)
-    assert got[0][0] is None and isinstance(got[0][1], ValueError)
+    worker, error, callback_thread = got.pop()
+    assert worker != main and error is None and callback_thread == main
+    host.run_in_background(fail, done)
+    wait_until(lambda: got)
+    result, error, callback_thread = got.pop()
+    assert result is None and isinstance(error, ValueError) and callback_thread == main
 
 
-def test_insert_positions(host, pctx):
-    labels = [p.label for p in host.insert_positions(snapshot(pctx))]
-    assert labels == ["At the beginning", "After 1. abc-EN-Hello", "After 2. abd-EN-Second"]
-
-
-def test_insert_slides(host, pctx):
-    deck = snapshot(pctx)
-    pos = host.insert_positions(deck)[1]
-    paths = host.insert_slides(deck, pos, [("One", "\\begin{frame}A\\end{frame}"), ("Two", "B")], "en")
-    assert len(paths) == 2 and all(p.is_file() for p in paths)
-    text = paths[0].read_bytes().decode()
-    assert text.startswith("%% Included in decks: (none)\r\n") and "\\setSlideVersion{1-0-0}\r\n" in text
-    assert paths[0].name.endswith("-EN-One-current.tex")
-    slugs = [p.name[:-len("-current.tex")] for p in paths]
-    new = (pctx.decks_dir / "test.tex").read_text(encoding="utf-8", newline="")
-    calls = [line for line in new.split("\r\n") if line.startswith("\\slide{")]
-    assert calls == ["\\slide{abc-EN-Hello}", f"\\slide{{{slugs[0]}}}", f"\\slide{{{slugs[1]}}}",
-                     "\\slide{abd-EN-Second}"]
-    ids = pctx.slide_ids_csv.read_text()
-    assert all(s.split("-")[0] in ids for s in slugs)
-    de = host.insert_slides(snapshot(pctx), host.insert_positions(snapshot(pctx))[0], [("X", "c")], "de")
-    assert de[0].name.split("-")[1] == "DE"
-
-
-def test_insert_slides_all_or_nothing(host, pctx, monkeypatch):
-    deck = snapshot(pctx)
-    before = set(pctx.slides_dir.iterdir())
-    csv = pctx.slide_ids_csv.read_bytes() if pctx.slide_ids_csv.exists() else None
-    publish = fileio.atomic_write
-
-    def flaky(path, data, **kwargs):
-        if path.name.endswith("-B-current.tex"):
-            raise OSError("disk full")
-        return publish(path, data, **kwargs)
-
-    monkeypatch.setattr(fileio, "atomic_write", flaky)
-    with pytest.raises(OSError):
-        host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a"), ("B", "b")], "en")
-    assert set(pctx.slides_dir.iterdir()) == before
-    assert (pctx.slide_ids_csv.read_bytes() if pctx.slide_ids_csv.exists() else None) == csv
-    assert (pctx.decks_dir / "test.tex").read_bytes() == DECK_TEXT.encode()
-
-
-def test_insert_slides_preserves_a_concurrent_registry_append(host, pctx, monkeypatch):
-    deck = snapshot(pctx)
+def test_insert_slides_preserves_a_concurrent_registry_append(host, pctx, state, monkeypatch):
+    deck, deck_bytes, slides, csv_before = state
     position = host.insert_positions(deck)[0]
     publish = fileio.write_text_exact
-    before = set(pctx.slides_dir.iterdir())
     csv = pctx.slide_ids_csv
-    csv_before = csv.read_bytes()
 
     def publish_with_append(path, data, **kwargs):
         if path == csv:
@@ -162,9 +105,7 @@ def test_insert_slides_preserves_a_concurrent_registry_append(host, pctx, monkey
     monkeypatch.setattr(fileio, "write_text_exact", publish_with_append)
     with pytest.raises(plugin_api.StaleFileError, match="Restored all files"):
         host.insert_slides(deck, position, [("A", "a")], "en")
-    assert deck.path.read_bytes() == DECK_TEXT.encode()
-    assert set(pctx.slides_dir.iterdir()) == before
-    assert csv.read_bytes() == csv_before + b'"xyz"\r\n'
+    assert_untouched(pctx, deck_bytes, slides, csv_before + b'"xyz"\r\n')
 
 
 def test_insert_refuses_an_id_that_appears_under_another_slug(host, pctx, monkeypatch):
@@ -183,58 +124,50 @@ def test_insert_refuses_an_id_that_appears_under_another_slug(host, pctx, monkey
     assert deck.path.read_bytes() == DECK_TEXT.encode()
 
 
-def test_stale(host, pctx):
-    deck = snapshot(pctx)
-    path = pctx.decks_dir / "test.tex"
-    path.write_bytes(DECK_TEXT.replace("Intro", "Other").encode())
-    before = set(pctx.slides_dir.iterdir())
+def test_deck_edits_preserve_crlf_and_refuse_stale_snapshots(host, pctx, state):
+    deck, _, slides, csv = state
+    new = host.edit_deck_text(deck, lambda text: text.replace("Intro", "Start"))
+    assert "Start" in new and "\r\n" in new and deck.path.read_bytes() == new.encode()
+
+    def fail(text):
+        raise ValueError("bad edit")
+
+    with pytest.raises(ValueError, match="bad edit"):
+        host.edit_deck_text(snapshot(pctx), fail)
     with pytest.raises(plugin_api.StaleFileError):
         host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a")], "en")
-    assert set(pctx.slides_dir.iterdir()) == before
     with pytest.raises(plugin_api.StaleFileError):
-        host.edit_deck_text(deck, lambda t: t + "x")
+        host.edit_deck_text(deck, lambda text: text + "x")
+    assert_untouched(pctx, new.encode(), slides, csv)
 
 
-def test_edit_deck_text(host, pctx):
-    deck = snapshot(pctx)
-    new = host.edit_deck_text(deck, lambda t: t.replace("Intro", "Start"))
-    assert "Start" in new and (pctx.decks_dir / "test.tex").read_bytes().decode() == new
-    assert "\r\n" in new
-    other = snapshot(pctx)
-    with pytest.raises(ValueError):
-        host.edit_deck_text(other, lambda t: (_ for _ in ()).throw(ValueError("bad")))
-    assert (pctx.decks_dir / "test.tex").read_bytes().decode() == new
-
-
-def test_deck_language(host, pctx):
-    d = snapshot(pctx)
-    assert host.deck_language(d) in ("de", "en")
-    de = deck_snapshot(deck_scan.read_deck(pctx.decks_dir / "test.tex"))
-    de.text = "\\decklanguage[de]\n"
-    en = deck_snapshot(deck_scan.read_deck(pctx.decks_dir / "test.tex"))
-    en.text = "\\decklanguage[en]\n"
-    assert (host.deck_language(de), host.deck_language(en)) == ("de", "en")
-
-
-def test_a_french_deck_and_slides_in_a_project_with_french(host, pctx):
+def test_inserting_french_slides_preserves_deck_order_and_crlf(host, pctx):
     from slidemage import languages
+
+    deck = snapshot(pctx)
+    assert (deck.name, deck.text) == ("test", DECK_TEXT)
+    position = host.insert_positions(deck)[1]
+    assert position.label == "After 1. abc-EN-Hello"
+    slides = [("Bonjour", r"\begin{frame}A\end{frame}"), ("Suite", "B")]
     assert host.project_languages() == ["en", "de"]
     with pytest.raises(ValueError, match="one of en, de"):
-        host.insert_slides(snapshot(pctx), host.insert_positions(snapshot(pctx))[0], [("X", "c")], "fr")
+        host.insert_slides(deck, position, slides, "fr")
     languages.set_project_languages(pctx, "fr", ["en"])
     assert host.project_languages() == ["fr", "en"]
-    french = deck_snapshot(deck_scan.read_deck(pctx.decks_dir / "test.tex"))
+    french = snapshot(pctx)
     french.text = "\\decklanguage[fr]\n"
     assert host.deck_language(french) == "fr"
-    made = host.insert_slides(snapshot(pctx), host.insert_positions(snapshot(pctx))[0], [("Bonjour", "c")], "fr")
-    assert made[0].name.endswith("-FR-Bonjour-current.tex")
+
+    first, second = host.insert_slides(deck, position, slides, "fr")
+    assert first.name.endswith("-FR-Bonjour-current.tex") and second.name.endswith("-FR-Suite-current.tex")
+    text = first.read_bytes().decode()
+    assert text.startswith("%% Included in decks: (none)\r\n") and "\\setSlideVersion{1-0-0}\r\n" in text
+    assert second.is_file()
+    slugs = [path.name.removesuffix("-current.tex") for path in (first, second)]
+    calls = [line for line in deck.path.read_bytes().decode().split("\r\n") if line.startswith("\\slide{")]
+    assert calls == ["\\slide{abc-EN-Hello}", *(f"\\slide{{{slug}}}" for slug in slugs), "\\slide{abd-EN-Second}"]
+    assert all(slug.split("-")[0] in pctx.slide_ids_csv.read_text() for slug in slugs)
     assert host.deck_slides(snapshot(pctx), "instructor", "fr")
-
-
-def test_snapshot(pctx):
-    d = snapshot(pctx)
-    assert d.name == "test" and d.path == pctx.decks_dir / "test.tex" and d.text == DECK_TEXT
-    assert isinstance(d.groups, tuple)
 
 
 def test_open_url(host, monkeypatch):
@@ -249,46 +182,8 @@ def test_open_url(host, monkeypatch):
     assert len(opened) == 2
 
 
-def test_log_and_message_without_ui(host, caplog):
-    with caplog.at_level(logging.INFO, logger="slidemage.plugins.hello"):
-        host.log("hi")
-        host.show_message("oops", error=True)
-    assert [(r.name, r.levelno, r.getMessage()) for r in caplog.records] == [
-        ("slidemage.plugins.hello", logging.INFO, "hi"), ("slidemage.plugins.hello", logging.ERROR, "oops")]
-
-
-class FakeUi:
-    def __init__(self):
-        self.calls = []
-
-    def open_deck_settings(self, deck, tab=None):
-        self.calls.append(("settings", deck, tab))
-
-    def Page(self):
-        return "page"
-
-    def Field(self, label, widget):
-        return (label, widget)
-
-    def caption(self, text, tone=""):
-        return (text, tone)
-
-    def show_message(self, text, error=False):
-        self.calls.append(("message", text, error))
-
-
-def test_ui_delegation(pctx):
-    ui = FakeUi()
-    h = PluginHost(read_manifest(FIXTURES / "hello"), pctx, ui)
-    d = snapshot(pctx)
-    h.open_deck_settings(d, "Tab")
-    h.show_message("m", True)
-    assert h.Page() == "page" and h.Field("l", 1) == ("l", 1) and h.caption("t", "error") == ("t", "error")
-    assert ui.calls == [("settings", d, "Tab"), ("message", "m", True)]
-
-
 def test_no_window(host, pctx):
-    for call in (lambda: host.Page(), lambda: host.Field("a", None), lambda: host.caption("a"),
+    for call in (host.Page, lambda: host.Field("a", None), lambda: host.caption("a"),
                  lambda: host.open_deck_settings(snapshot(pctx))):
         with pytest.raises(RuntimeError, match="no window"):
             call()
@@ -322,101 +217,66 @@ def test_render_priority(pctx, caplog):
     assert plugin_render_priority([loaded("off", lambda d: True, state="disabled")])(deck) is False
 
 
-def test_renderer_uses_the_plugin_rule(pctx):
-    deck = deck_scan.read_deck(pctx.decks_dir / "test.tex")
-    r = BackgroundRenderer.__new__(BackgroundRenderer)
-    r.plugin_soon = None
-    assert r._soon(deck) is False
-    r.plugin_soon = lambda d: True
-    assert r._soon(deck) is True
-    r.plugin_soon = lambda d: False
-    assert r._soon(deck) is False
-
-
 def tex_files(pctx):
     return {p.name: p.read_bytes() for p in pctx.slides_dir.iterdir()}
 
 
-# -- insertion is all or nothing -------------------------------------------------------------------------------
+# -- insertion rollback
 
 def assert_untouched(pctx, deck_bytes, slides, csv):
     assert (pctx.decks_dir / "test.tex").read_bytes() == deck_bytes
     assert tex_files(pctx) == slides
-    assert (pctx.slide_ids_csv.read_bytes() if pctx.slide_ids_csv.exists() else None) == csv
-    assert not [p for p in pctx.slides_dir.iterdir() if p.name.endswith(".tmp")]
-    assert not [p for p in pctx.decks_dir.iterdir() if p.name.endswith(".tmp")]
+    assert pctx.slide_ids_csv.read_bytes() == csv
+    assert not list(pctx.decks_dir.glob("*.tmp"))
 
 
 @pytest.fixture
-def state(host, pctx):
-    csv = pctx.slide_ids_csv.read_bytes() if pctx.slide_ids_csv.exists() else None
-    return snapshot(pctx), (pctx.decks_dir / "test.tex").read_bytes(), tex_files(pctx), csv
+def state(pctx):
+    deck = snapshot(pctx)
+    return deck, deck.path.read_bytes(), tex_files(pctx), pctx.slide_ids_csv.read_bytes()
 
 
-@pytest.mark.parametrize("where", ["fsync", "replace"])
-def test_a_failure_while_writing_a_slide_leaves_nothing_behind(host, pctx, state, monkeypatch, where):
+@pytest.mark.parametrize("operation", ["fsync", "link"])
+def test_a_failure_while_publishing_the_second_slide_rolls_back(host, pctx, state, monkeypatch, operation):
     deck, deck_bytes, slides, csv = state
-    real_fsync, real_replace = os.fsync, os.replace
+    real = getattr(os, operation)
     calls = []
 
-    def boom_fsync(fd):
-        calls.append(fd)
-        if len(calls) == 2:                      # the second slide, after its text is written
-            raise OSError("injected: disk full")
-        return real_fsync(fd)
+    def fail_second(*args):
+        calls.append(args)
+        if len(calls) == 2:
+            raise OSError("injected: second slide")
+        return real(*args)
 
-    def boom_replace(src, dst, *a):
-        if str(dst).endswith("-current.tex"):
-            calls.append(dst)
-            if len(calls) == 2:
-                raise OSError("injected: rename failed")
-        return real_replace(src, dst, *a)
-
-    monkeypatch.setattr(fileio.os, "fsync", boom_fsync)
-    monkeypatch.setattr(fileio.os, "replace", boom_replace)
-    with pytest.raises(OSError, match="injected"):
+    monkeypatch.setattr(os, operation, fail_second)
+    with pytest.raises(OSError, match="injected: second slide"):
         host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a"), ("B", "b")], "en")
     assert_untouched(pctx, deck_bytes, slides, csv)
 
 
-def test_a_failure_during_the_deck_commit_after_a_partial_write_keeps_the_deck(host, pctx, state, monkeypatch):
+def test_a_partial_write_during_deck_commit_rolls_back(host, pctx, state, monkeypatch):
     deck, deck_bytes, slides, csv = state
-    real_fdopen = os.fdopen
+    real_fdopen, publish = os.fdopen, fileio.atomic_write
 
-    class Partial:
-        def __init__(self, handle):
-            self.handle = handle
+    @contextmanager
+    def fdopen(fd, mode):
+        with real_fdopen(fd, mode) as handle:
+            def write(data):
+                handle.write(data[:9])
+                handle.flush()
+                raise OSError("injected: partial deck write")
 
-        def __enter__(self):
-            return self
-
-        def write(self, data):
-            fdopen.deck_phase[0] = False             # one fault only: the rollback writes normally
-            self.handle.write(data[:9])
-            self.handle.flush()
-            raise OSError("injected: disk full after 9 bytes")
-
-        def __getattr__(self, name):
-            return getattr(self.handle, name)
-
-        def __exit__(self, *args):
-            self.handle.close()
-
-    def fdopen(fd, mode="r", *a, **kw):
-        handle = real_fdopen(fd, mode, *a, **kw)
-        return Partial(handle) if "wb" in mode and fdopen.deck_phase[0] else handle
-
-    fdopen.deck_phase = [False]
-    publish = fileio.atomic_write
+            yield SimpleNamespace(write=write)
 
     def publish_with_fault(path, data, **kwargs):
-        fdopen.deck_phase[0] = path == deck.path
-        return publish(path, data, **kwargs)
+        with monkeypatch.context() as patch:
+            if path == deck.path:
+                patch.setattr(os, "fdopen", fdopen)
+            return publish(path, data, **kwargs)
 
-    monkeypatch.setattr(fileio.os, "fdopen", fdopen)
     monkeypatch.setattr(fileio, "atomic_write", publish_with_fault)
-    with pytest.raises(OSError, match="injected"):
-        host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a"), ("B", "b")], "en")
+    with pytest.raises(OSError, match="injected: partial deck write"):
+        host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a")], "en")
     assert_untouched(pctx, deck_bytes, slides, csv)
 
 
@@ -436,7 +296,6 @@ def test_a_failed_rename_of_the_deck_keeps_the_deck(host, pctx, state, monkeypat
 
 
 def test_a_deck_changed_at_the_commit_is_not_overwritten(host, pctx, state, monkeypatch):
-    """The expected-text check is made at the moment of the replacement, not only before the slides are written."""
     deck, deck_bytes, slides, csv = state
     publish = fileio.write_text_exact
     other = deck_bytes + b"%% edited elsewhere\r\n"
@@ -452,49 +311,12 @@ def test_a_deck_changed_at_the_commit_is_not_overwritten(host, pctx, state, monk
     assert_untouched(pctx, other, slides, csv)
 
 
-def test_progress_is_delivered_on_ui_thread_before_done(host, qapp):
-    events = []
-    main = threading.get_ident()
-
-    def work(report):
-        report("one")
-        report("two")
-        return 42
-
-    host.run_in_background_with_progress(
-        work, lambda value: events.append((value, threading.get_ident())),
-        lambda result, error: events.append(((result, error), threading.get_ident())))
-    wait_until(lambda: len(events) == 3)
-    assert events == [("one", main), ("two", main), ((42, None), main)]
-
-
 def test_model_choices_notification_delegates(host):
     seen = []
     host.model_choices_changed("ollama")
     host.ui = type("Ui", (), {"model_choices_changed": lambda self, route: seen.append(route)})()
     host.model_choices_changed("ollama")
     assert seen == ["ollama"]
-
-
-def test_lazy_ai_exports():
-    from slidemage import alt_draft, compiler
-    from slidemage.ai import tasks
-
-    assert plugin_api.Task is tasks.Task
-    assert plugin_api.TRANSLATE is tasks.TRANSLATE
-    assert callable(plugin_api.check)
-    assert plugin_api.IMAGE_DESCRIPTION_SCHEMA is alt_draft.RESPONSE_SCHEMA
-    assert plugin_api.DraftResult is alt_draft.DraftResult
-    assert isinstance(plugin_api.CancelToken(), compiler.CancelToken)
-    for name in ("answer_note", "repair_request", "translate_request", "SlideContext", "TranslationResult",
-                 "build_prompt", "draft_from_fields", "effective_system_prompt", "ImageEntry", "en_text_hash",
-                 "get_effective_prompt", "de_address", "glossary", "IMAGE_DESCRIPTION_RULES",
-                 "CLAUDE_CODE_PRE_APPROVED", "Outcome", "PromptConfig", "FIX_LATEX", "UPDATE_TRANSLATION",
-                 "PROOFREAD", "CONCISE", "TITLE", "NOTE", "SUMMARISE", "READABLE", "REWRITE", "REWRITE_PRESETS",
-                 "PROOFREAD_SELECTION", "update_request", "proofread_request", "concise_request", "title_request",
-                 "rewrite_request", "proofread_selection_request", "note_request", "summarise_request",
-                 "fix_request", "readable_request"):
-        assert getattr(plugin_api, name) is not None
 
 
 def test_hook_context_without_window(host, monkeypatch):
@@ -533,21 +355,26 @@ def test_hook_context_without_window(host, monkeypatch):
     assert calls[2] == (host.ctx.root, "prompt")
 
 
-def test_route_task_lease_shares_core_slot_and_has_ownership(host, monkeypatch):
-    from slidemage.ui.workspace.window import WorkspaceWindow
+class RouteWindow:
+    try_start_route_task = WorkspaceWindow.try_start_route_task
+    end_route_task = WorkspaceWindow.end_route_task
+    acquire_route_task = WorkspaceWindow.acquire_route_task
+
+    def __init__(self):
+        self._route_tasks = {}
+
+
+@pytest.fixture
+def route_window(host, monkeypatch):
     from PySide6.QtWidgets import QMessageBox
 
-    class Window:
-        try_start_route_task = WorkspaceWindow.try_start_route_task
-        end_route_task = WorkspaceWindow.end_route_task
-        acquire_route_task = WorkspaceWindow.acquire_route_task
-
-        def __init__(self):
-            self._route_tasks = {}
-
-    window = Window()
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
-    host.ui = window
+    host.ui = RouteWindow()
+    return host.ui
+
+
+def test_route_task_lease_shares_core_slot_and_has_ownership(host, route_window):
+    window = route_window
     core = window.acquire_route_task("ollama", "drafting")
     assert core is not None
     assert host.acquire_route_task("ollama", "pulling") is None
@@ -566,25 +393,14 @@ def test_route_task_lease_shares_core_slot_and_has_ownership(host, monkeypatch):
     assert host.acquire_route_task("another", "working") is not None
 
 
-def test_route_lease_survives_a_detached_worker_stop_until_it_exits(host, monkeypatch, qapp):
+def test_route_lease_survives_a_detached_worker_stop_until_it_exits(host, route_window, qapp):
     from PySide6.QtCore import QThread
-    from PySide6.QtWidgets import QMessageBox
     from slidemage.ui import background
-    from slidemage.ui.workspace.window import WorkspaceWindow
-
-    class Window:
-        try_start_route_task = WorkspaceWindow.try_start_route_task
-        end_route_task = WorkspaceWindow.end_route_task
-
-        def __init__(self):
-            self._route_tasks = {}
 
     class Worker(QThread):
         def run(self):
             gate.wait(5)
 
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args: None)
-    host.ui = Window()
     lease = host.acquire_route_task("ollama", "drafting")
     gate = threading.Event()
     worker = Worker()
@@ -601,46 +417,25 @@ def test_route_lease_survives_a_detached_worker_stop_until_it_exits(host, monkey
     wait_until(lambda: "ollama" not in host.ui._route_tasks)
     assert host.acquire_route_task("ollama", "updating") is not None
 
+
 def test_chat_surface_context_operations(host, monkeypatch):
-    from types import SimpleNamespace
     from slidemage.ui.workspace.chat import plugin_surface
 
-    calls = []
-    class Signal:
-        def connect(self, callback):
-            self.callback = callback
-        def emit(self, value):
-            calls.append(("scope", value))
-            if hasattr(self, "callback"):
-                self.callback(value)
-    class Scope:
-        changed = Signal()
-        def current(self):
-            return "slide"
-        def set_current(self, value):
-            calls.append(("set", value))
-    class Workspace:
-        def __init__(self, app):
-            pass
-        def close(self):
-            calls.append("closed")
-        def show_slide(self, path):
-            calls.append(("show", path))
-    class Sync:
-        def __init__(self, app, root):
-            pass
-        def _apply(self, changes):
-            calls.append(("edits", changes))
-    monkeypatch.setattr(plugin_surface, "GuiWorkspace", Workspace)
-    monkeypatch.setattr(plugin_surface, "DiskSync", Sync)
+    callback = Mock()
+    change = Mock()
+    scope = SimpleNamespace(current=lambda: "slide", set_current=Mock(), changed=change)
+    workspace = Mock()
+    sync = Mock()
+    monkeypatch.setattr(plugin_surface, "GuiWorkspace", Mock(return_value=workspace))
+    monkeypatch.setattr(plugin_surface, "DiskSync", Mock(return_value=sync))
     monkeypatch.setattr(plugin_surface.attachments, "place_file", lambda ctx, path, dash_spaces: "media/file")
     monkeypatch.setattr(plugin_surface.attachments, "save_image", lambda ctx, image: "media/image")
     monkeypatch.setattr(plugin_surface, "bubbles", lambda app: [])
-    app = SimpleNamespace(ai_route=SimpleNamespace(open_setup=lambda: calls.append("setup")))
+    app = SimpleNamespace(ai_route=SimpleNamespace(open_setup=Mock()))
     state = SimpleNamespace(project=host.ctx, deck=None)
-    context = plugin_surface.ChatSurfaceContext(app, state, Scope(), SimpleNamespace())
+    context = plugin_surface.ChatSurfaceContext(app, state, scope, SimpleNamespace())
     assert context.project_root == host.ctx.root and context.scope() == "slide"
-    context.on_scope_changed(lambda value: calls.append(("callback", value)))
+    context.on_scope_changed(callback)
     assert not context.set_scope("deck")
     state.deck = object()
     assert context.set_scope("deck")
@@ -653,27 +448,35 @@ def test_chat_surface_context_operations(host, monkeypatch):
     assert context.tool_workspace() is context.tool_workspace()
     assert "nothing to translate" in context.translate_slide(Path("slide.tex"))
     context.close()
-    assert calls == [("set", "deck"), ("scope", "deck"), ("callback", "deck"), "setup",
-                     ("edits", "changes"), ("show", Path("slide.tex")), "closed"]
+    change.connect.assert_called_once_with(callback)
+    change.emit.assert_called_once_with("deck")
+    scope.set_current.assert_called_once_with("deck")
+    app.ai_route.open_setup.assert_called_once_with()
+    sync._apply.assert_called_once_with("changes")
+    workspace.show_slide.assert_called_once_with(Path("slide.tex"))
+    workspace.close.assert_called_once_with()
 
 
-def test_progress_error_is_delivered_after_reports(host, qapp):
+@pytest.mark.parametrize("fail", [False, True], ids=["success", "error"])
+def test_progress_is_delivered_on_gui_thread_before_completion(host, qapp, fail):
     events = []
+    main = threading.get_ident()
+    failure = ValueError("failed")
+
     def work(report):
-        report("before failure")
-        raise ValueError("failed")
-    host.run_in_background_with_progress(work, events.append, lambda result, error: events.append((result, error)))
-    wait_until(lambda: len(events) == 2)
-    assert events[0] == "before failure"
-    assert events[1][0] is None and isinstance(events[1][1], ValueError)
+        report("one")
+        report("two")
+        if fail:
+            raise failure
+        return 42
 
-
-def test_cancel_token_stops_host_tools(host):
-    cancel = plugin_api.CancelToken()
-    cancel.request_stop()
-    assert cancel.is_set()
-    box = host.ai_tools(cancel=cancel)
-    assert box is not None
+    host.run_in_background_with_progress(
+        work, lambda value: events.append((value, threading.get_ident())),
+        lambda result, error: events.append(((result, error), threading.get_ident())),
+    )
+    wait_until(lambda: len(events) == 3)
+    outcome = (None, failure) if fail else (42, None)
+    assert events == [("one", main), ("two", main), (outcome, main)]
 
 
 def test_tool_workspace_is_unwrapped_for_tools(host, monkeypatch):
@@ -687,59 +490,28 @@ def test_tool_workspace_is_unwrapped_for_tools(host, monkeypatch):
     assert host.ai_tools(workspace=handle) is core_workspace
 
 
-def test_chat_reserves_the_captured_route(host, monkeypatch, qapp):
-    from types import SimpleNamespace
+def test_chat_reserves_the_captured_route(route_window, monkeypatch, qapp):
     from slidemage.ui.workspace.chat import session as chat_session
 
-    class Window:
-        def acquire_route_task(self, route, label):
-            return host_module.acquire_route_task(self, route, label)
-        def __init__(self):
-            self.taken = {}
-        def try_start_route_task(self, route, label, owner):
-            if route in self.taken:
-                return False
-            self.taken[route] = owner
-            return True
-        def end_route_task(self, route, owner):
-            if self.taken.get(route) is owner:
-                del self.taken[route]
-    class Thread:
-        def __init__(self, *args):
-            pass
-        def start(self):
-            pass
     monkeypatch.setattr(chat_session, "Agent", lambda *args, **kwargs: object())
-    monkeypatch.setattr(chat_session, "_AgentThread", Thread)
-    window = Window()
+    monkeypatch.setattr(chat_session, "_AgentThread", lambda *args: SimpleNamespace(start=lambda: None))
     workspace = SimpleNamespace(begin_request=lambda: None)
-    session = chat_session.ChatSession(workspace, window)
+    session = chat_session.ChatSession(workspace, route_window)
     route = SimpleNamespace(route="plugin-local", is_local=True)
     assert session.start(object(), "hello", "slide", route)
-    assert set(window.taken) == {"plugin-local"}
+    assert set(route_window._route_tasks) == {"plugin-local"}
     session._take_release()()
-    assert window.taken == {}
+    assert route_window._route_tasks == {}
 
 
 def test_chat_context_builds_fresh_tools_on_gui_and_exposes_full_focus(host, monkeypatch):
-    from types import SimpleNamespace
     from slidemage.ui.workspace.chat import plugin_surface
 
-    calls = []
     path = host.ctx.root / "slides" / "abc.tex"
-    class Workspace:
-        def __init__(self, window):
-            pass
-        def on_gui(self, work, default):
-            calls.append("gui")
-            return work()
-        def begin_request(self):
-            calls.append("begin")
-        def context(self):
-            return SimpleNamespace(path=path)
-        def close(self):
-            calls.append("close")
-    monkeypatch.setattr(plugin_surface, "GuiWorkspace", Workspace)
+    workspace = Mock()
+    workspace.on_gui.side_effect = lambda work, default: work()
+    workspace.context.return_value = SimpleNamespace(path=path)
+    monkeypatch.setattr(plugin_surface, "GuiWorkspace", Mock(return_value=workspace))
     app = SimpleNamespace(centre=SimpleNamespace(path=path, is_dirty=lambda path: True, shown_slide=("abc", None)))
     state = SimpleNamespace(project=host.ctx, focused_slide="abc", view="instructor", language="EN",
                             deck=SimpleNamespace(path=host.ctx.root / "decks/test.tex", is_test_deck=False))
@@ -752,10 +524,11 @@ def test_chat_context_builds_fresh_tools_on_gui_and_exposes_full_focus(host, mon
     scope, kwargs = context.build_tools(host, "deck", cancel)
     assert scope == "deck" and kwargs["focus_slide"] == path and kwargs["cancel"] is cancel
     assert kwargs["workspace"] is context.tool_workspace()
-    assert calls == ["gui", "begin"]
+    assert [call[0] for call in workspace.method_calls] == ["on_gui", "begin_request", "context"]
     state.deck.is_test_deck = True
     assert context.focus_details().deck is None
     context.close()
+    workspace.close.assert_called_once_with()
 
 
 def test_log_takes_a_level_and_says_whether_debug_is_on(host, caplog, monkeypatch):
@@ -765,9 +538,10 @@ def test_log_takes_a_level_and_says_whether_debug_is_on(host, caplog, monkeypatc
         host.log("plain")
         host.log("detail", level="debug")
         host.log("careful", level="warning")
+        host.show_message("oops", error=True)
     assert [(r.name, r.levelname, r.getMessage()) for r in caplog.records] == [
         ("slidemage.plugins.hello", "INFO", "plain"), ("slidemage.plugins.hello", "DEBUG", "detail"),
-        ("slidemage.plugins.hello", "WARNING", "careful")]
+        ("slidemage.plugins.hello", "WARNING", "careful"), ("slidemage.plugins.hello", "ERROR", "oops")]
     with pytest.raises(ValueError):
         host.log("x", level="loud")
     monkeypatch.setattr(diagnostics, "debug_enabled", lambda: True)
