@@ -492,6 +492,7 @@ def test_assistant_edits_a_deck_while_the_revision_dialog_is_open(ctx, qapp, bra
     current = branchable / "abc-EN-Demo-current.tex"
     before = current.read_bytes()
     deck = ctx.decks_dir / "talk.tex"
+    deck.with_name("other.tex").write_text(deck.read_text())     # a second deck uses the slide: Overwrite asks
     centre.open_file(deck)
     raw = deck.read_text()
     def confirm(*_args):
@@ -512,6 +513,8 @@ def test_cancel_preserves_every_file_and_open_buffer(ctx, qapp, branchable, monk
     centre = CentreColumn(BranchApp(ctx), WorkspaceState(ctx))
     current = branchable / "abc-EN-Demo-current.tex"
     selected = branchable / "abc-EN-Demo-v1-0-0.tex"
+    talk = ctx.decks_dir / "talk.tex"
+    talk.with_name("other.tex").write_text(talk.read_text())     # a second deck uses the slide: Overwrite asks
     centre.open_file(current)
     before = {p: p.read_bytes() for p in ctx.root.rglob("*") if p.is_file()}
     file = centre.source.current
@@ -641,3 +644,22 @@ def test_undo_switched_calls_from_the_result(ctx, qapp, branchable, monkeypatch,
     assert new_slug.split(b"-")[0] in ctx.slide_ids_csv.read_bytes()
     app.slide_list.deleteLater()
     app.centre.deleteLater()
+
+
+def test_overwrite_and_the_version_buttons_ask_nothing_when_no_other_deck_uses_the_slide(ctx, qapp, versioned_slide, monkeypatch):
+    app = FakeApp(ctx)
+    centre = CentreColumn(app, WorkspaceState(ctx))
+    current = versioned_slide / "abc-EN-Demo-current.tex"
+    centre.revise("minor", [current])                              # 1.2.0 frozen as it is
+    deck = ctx.decks_dir / "course.tex"
+    deck.parent.mkdir(exist_ok=True)
+    deck.write_text(r"\documentclass{beamer}" + "\n" + r"\begin{document}" + "\n" + r"\slide{abc-EN-Demo}")
+    app.adopt_deck_revisions = lambda edits: None
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: pytest.fail("no question expected"))
+    monkeypatch.setattr(QDialog, "exec", lambda self: pytest.fail("no question expected"))
+    current.write_text("\\setSlideVersion{1-2-0+}\n" + BODY + "% typo\n", encoding="utf-8")
+    assert centre.revise("overwrite", [current])
+    assert current.read_text(encoding="utf-8") == "\\setSlideVersion{1-2-0}\n" + BODY + "% typo\n"
+    current.write_text("\\setSlideVersion{1-2-0+}\n" + BODY + "% more\n", encoding="utf-8")
+    assert centre.revise("patch", [current])
+    assert (versioned_slide / "abc-EN-Demo-v1-2-1.tex").exists()

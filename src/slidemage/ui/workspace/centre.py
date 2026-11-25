@@ -800,7 +800,10 @@ class CentreColumn(QFrame):
                 return None
         elif action == OVERWRITE:
             proposal = cap.with_edits(slide_versioning.overwrite_edits(cap, current))
-            if not ask_overwrite(self.app, root, proposal, current):
+            # Asked only when another deck (or a pinned call, or a translation) is affected: with the slide in no
+            # other deck there is nothing to confirm (user, 2026-11-25). The version buttons follow the same rule in
+            # ask_deck_versions, which returns the default answer without a dialog in that case.
+            if slide_usage.needs_dialog(cap.usages, cap.translations) and not ask_overwrite(self.app, root, proposal, current):
                 return None
         elif action == NEW_SLIDE:
             proposal = self._confirm_branch(cap, current, slug, base)

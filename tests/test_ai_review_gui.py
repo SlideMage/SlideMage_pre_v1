@@ -102,8 +102,11 @@ def test_row_chip_is_legible_and_its_button_reviews_the_slide(window, qapp, widt
     chip = next(call.args[0] for call in recorded.drawText.call_args_list if call.args[2] == "Not reviewed")
     button = tree.delegate.review_button(option.rect)
     assert chip.right() < button.left() and chip.left() >= 0
+    focused = (window.state.focused_slide, window.state.mode, [r.call.id for r in tree.selected_rows()])
     QTest.mouseClick(tree.viewport(), Qt.MouseButton.LeftButton, pos=button.center().toPoint())
     assert not ai_review.is_unreviewed(window.project, SLIDE)
+    # the check button only reviews: it does not select or focus the slide, nor switch the views to it
+    assert (window.state.focused_slide, window.state.mode, [r.call.id for r in tree.selected_rows()]) == focused
     slides.setParent(window.centralWidget())
 
 

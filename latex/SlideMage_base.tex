@@ -2565,10 +2565,14 @@
 % rollout to the same version-bump touchpoint slides already go through,
 % instead of needing a one-time pass over every slide. For an "mult"
 % slide (\multilingualtext above) this shows whichever language the deck
-% itself is compiling as, not a fixed value -- \MakeUppercase{en} = "EN".
+% itself is compiling as, not a fixed value.
+%
+% The code is set in lower case everywhere (2026-11-25, direct instruction: "en", "de" in the footer, not "EN", "DE";
+% made here, in the framework, so every theme and deck follows): \MakeLowercase, whatever case the slide's language
+% is stored in. The app reads only the slide id from the footer, so the text of the PDF is not affected.
 \newcommand{\SMSlideLanguageFooterTag}{%
 	\ifSMSlideLanguageSet
-		\ifSMSlideLanguageMult\MakeUppercase{\SMDeckLanguage}\else\slideLanguage\fi
+		\ifSMSlideLanguageMult\MakeLowercase{\SMDeckLanguage}\else\MakeLowercase{\slideLanguage}\fi
 	\fi
 }
 

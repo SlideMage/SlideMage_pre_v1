@@ -226,7 +226,9 @@ def build_kit_qss(t: Tokens, icons: Mapping[str, str]) -> str:
         f"""QFrame#{CHIP}[tone="{tone}"] {{ background-color: {bg}; }}
             QFrame#{CHIP}[tone="{tone}"] QLabel {{ color: {fg}; }}"""
         for tone, (bg, fg) in ((n, _chip_colors(t, n)) for n in CHIP_TONES)
-    )
+    ) + f"""
+        /* A plain muted chip is text on the card, no pill: the page color behind it is black in dark mode. */
+        QFrame#{CHIP}[tone="muted"][plain="true"] {{ background-color: transparent; }}"""
     toggle_chips = "\n".join(
         f"""QPushButton#{TOGGLE_CHIP}[tone="{view}"]:checked:enabled {{
                 background-color: {t.view_tint(view)}; color: {t.view_color(view)};

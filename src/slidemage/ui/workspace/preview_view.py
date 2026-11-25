@@ -527,6 +527,7 @@ class PreviewPane(Surface):
         status.setContentsMargins(0, 0, 0, 0)
         status.setSpacing(SPACE.md)
         self._status_chip = Chip("", "muted", elide=True)   # a long notice shortens, it does not widen the pane
+        self._status_chip.setProperty("plain", True)         # muted: text on the card, not a black pill in dark mode
         status.addWidget(self._status_chip)
         self._status_button = Button("Render now", "secondary", compact=True)
         self._status_button.clicked.connect(self._status_clicked)
