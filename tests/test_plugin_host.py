@@ -523,6 +523,11 @@ def test_hook_context_without_window(host, monkeypatch):
     hook.mark_review(slide, "edit", "plugin", before="old")
     hook.record_inserted_slides(slide, "old", "new", "plugin")
     hook.timing_event("prompt")
+    monkeypatch.setattr(ai_review, "media_snapshot", lambda ctx: {"media/a.png": [1, 2]})
+    monkeypatch.setattr(ai_review, "mark_media_changes", lambda *args: calls.append(args) or [slide])
+    assert hook.media_snapshot() == {"media/a.png": [1, 2]}
+    assert hook.mark_media_changes({}, "plugin") == [slide]
+    assert calls[3] == (host.ctx, {}, "plugin")
     assert calls[0] == ((host.ctx, slide, "edit", "plugin"), {"before": "old"})
     assert calls[1] == (host.ctx, slide, "old", "new", "plugin")
     assert calls[2] == (host.ctx.root, "prompt")

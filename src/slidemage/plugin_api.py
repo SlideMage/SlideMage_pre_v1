@@ -430,6 +430,16 @@ class HookContext(Protocol):
         """Record a slide draft, translation, or edit for review, optionally preserving the old text."""
         ...
 
+    def media_snapshot(self) -> dict[str, list[int]]:
+        """The project's image files as {project-relative path: [mtime ns, size]}, JSON-ready for write_snapshot.
+        Added after v0.17.43: an older SlideMage has no such method, so check hasattr first."""
+        ...
+
+    def mark_media_changes(self, before: dict[str, list[int]], source: str) -> list[Path]:
+        """Mark for review the live slides that include an image added, replaced or removed since `before` (a
+        media_snapshot()); returns their paths. Added after v0.17.43, like media_snapshot()."""
+        ...
+
     def record_inserted_slides(self, path: Path, before: str, after: str, source: str) -> None:
         """Record the slide calls inserted in a deck edit for review."""
         ...
