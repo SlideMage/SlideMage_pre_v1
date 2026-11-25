@@ -437,6 +437,8 @@ class PreviewPane(Surface):
         # without adding another 300 ms before starting the focused preview.
         self._debounce.setInterval(0)
         self._debounce.timeout.connect(self._launch_pending)
+        # What the page on show was rendered from: ((target key, view, language), content hash of its text).
+        self._shown_page: tuple | None = None
         self._buffer_notice = QTimer(self)
         self._buffer_notice.setSingleShot(True)
         self._buffer_notice.setInterval(150)
@@ -1039,6 +1041,7 @@ class PreviewPane(Surface):
             if pixmap is not None:
                 self._record = result.record
                 self._page.show_image(pixmap)
+                self._shown_page = ((target.key, self.state.view, self.language), result.request.revision.content_hash)
                 label = self._page_label(result, index)
                 if result is local and self.model.adhoc.note:
                     label = f"{label} · {self.model.adhoc.note}"
@@ -1047,10 +1050,11 @@ class PreviewPane(Surface):
         if self._checking():
             # An edit of the slide on show: keep its page on the screen, marked as older, until the answer comes.
             # Swapping it for the message and back would flicker at every pause between keystrokes.
-            held = self.model.pixmaps.get((target.key, self.state.view, self.language))
-            if (held is not None and revision is not None and held.content_hash != revision.content_hash
-                    and self._page.pixmap is held.pixmap):
-                self._page.show_image(held.pixmap, SOURCE_CHANGED)
+            shown = self._shown_page
+            if (shown is not None and self._page.pixmap is not None and revision is not None
+                    and shown[0] == (target.key, self.state.view, self.language)
+                    and shown[1] != revision.content_hash):
+                self._page.show_image(self._page.pixmap, SOURCE_CHANGED)
                 return SOURCE_CHANGED, "warning", True
             self._page.show_message(LOADING, False)
             return LOADING, "info", False
