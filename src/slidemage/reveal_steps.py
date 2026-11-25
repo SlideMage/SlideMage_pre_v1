@@ -86,6 +86,18 @@ class StepPlan:
         return list(steps)
 
 
+def snap_to_stops(step: int, stops: list[int]) -> int:
+    """The stop a slide opens at when it opens at `step` (1 going forward, its last going back) and that step is not
+    among `stops`: going forward the first stop from there on, going back the last one up to it."""
+    if step in stops:
+        return step
+    after = [s for s in stops if s >= step]
+    before = [s for s in stops if s <= step]
+    if step == 1:
+        return after[0] if after else stops[-1]
+    return before[-1] if before else stops[0]
+
+
 def plan_for(call: Optional[SlideCall], view: str, n: int, scan: SlideScan) -> StepPlan:
     """The StepPlan of `call` (None: a file shown alone, no deck call) in `view` for a render of `n` steps."""
     everything = frozenset(range(1, n + 1))
