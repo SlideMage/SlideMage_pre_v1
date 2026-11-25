@@ -171,9 +171,19 @@ def test_from_form_drops_empty_paths():
     assert form(output_folders={None: " ", "presenter": "E:\\Talks "}).output_folders == {"presenter": "E:/Talks"}
 
 
+def test_from_form_accepts_a_hash_in_a_path_and_it_survives_a_round_trip():
+    path = "U:/#CurrentWork/IHS3 - Intervention/Presentations"
+    settings = form(output_folders={None: path})
+    assert settings.output_folders == {None: path}
+    written = deck_settings.set_output_folder("\\documentclass{x}\n", None, path)
+    assert deck_settings.read_settings(written).output_folders == {None: path}
+
+
 def test_from_form_refuses_latex_specials_in_a_path_but_keeps_an_untouched_one_byte_for_byte():
     with pytest.raises(ValueError, match="may not contain"):
         form(output_folders={None: "D:/100%"})
+    with pytest.raises(ValueError, match="may not contain"):
+        form(output_folders={None: "D:/{x}"})
     original = DeckSettings(output_folders={None: "D:\\Old\\Way", "presenter": "D:/50%"})
     new = form(original, output_folders={None: "D:\\Old\\Way", "presenter": "D:/50%"})
     assert new.output_folders == original.output_folders

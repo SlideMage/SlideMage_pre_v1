@@ -140,8 +140,9 @@ def _remove(text: str, match: re.Match[str]) -> str:
 
 def _clean_path(path: str) -> str:
     path = path.strip().replace("\\", "/")
-    if any(ch in path for ch in "{}%#"):
-        raise ValueError("A folder or file path may not contain { } % or #.")
+    # "#" is fine: \deckoutputfolder discards its argument unexpanded and SlideMage reads the path from the text.
+    if any(ch in path for ch in "{}%"):
+        raise ValueError("A folder or file path may not contain { } or %.")
     return path
 
 
