@@ -551,11 +551,12 @@ def patch_edits(cap: Proposal, current: Path, level: BumpLevel, choices) -> Edit
     return edits
 
 
-def batch_edits(cap: Proposal, paths, level: BumpLevel) -> Edits:
-    """Leave all calls as written. Publish all freezes before updating any live slide."""
+def batch_edits(cap: Proposal, paths, level: BumpLevel | str) -> Edits:
+    """Leave all calls as written. Publish all freezes before updating any live slide. Level "overwrite": each slide
+    replaces the frozen version it is based on instead of becoming a new one."""
     edits = {}
     for path in paths:
-        edits.update(patch_edits(cap, path, level, {}))
+        edits.update(overwrite_edits(cap, path) if level == "overwrite" else patch_edits(cap, path, level, {}))
     for path in paths:
         edits[path] = edits.pop(path)
     return edits

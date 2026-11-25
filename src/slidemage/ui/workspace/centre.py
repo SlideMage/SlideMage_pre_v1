@@ -924,9 +924,10 @@ class CentreColumn(QFrame):
         box = QMessageBox(self)
         box.setWindowTitle(title)
         box.setText(f"Update versions of {len(paths)} slide(s) {label}:\n{shown}\n\n"
-                    "How significant are the changes? Each slide is frozen as the next version of that size.")
+                    "How significant are the changes? Each slide is frozen as the next version of that size, "
+                    "or Overwrite replaces the version each slide is based on.")
         levels = {level: box.addButton(level.capitalize(), QMessageBox.ButtonRole.AcceptRole)
-                  for level in ("major", "minor", "patch")}
+                  for level in ("major", "minor", "patch", "overwrite")}
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(levels["patch"])
         box.exec()
