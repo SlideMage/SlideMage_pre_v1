@@ -163,16 +163,6 @@ class SlideList(QWidget):
 
         self.bulk_bar = self._build_bulk_bar()
         layout.addWidget(self.bulk_bar)
-        self.add_bar = QWidget()
-        add_row = QHBoxLayout(self.add_bar)
-        add_row.setContentsMargins(0, SPACE.xs, 0, 0)
-        self.add_slide_button = Button("+ Slide", "primary")
-        self.add_slide_button.clicked.connect(self._add_slide)
-        self.add_section_button = Button("+ Section", "secondary")
-        self.add_section_button.clicked.connect(lambda: self._add_section(self._end_point()))
-        add_row.addWidget(self.add_slide_button, 1)
-        add_row.addWidget(self.add_section_button, 1)
-        layout.addWidget(self.add_bar)
 
         undo = QShortcut(QKeySequence.StandardKey.Undo, self)
         undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
@@ -249,8 +239,8 @@ class SlideList(QWidget):
             self.placeholder_back.setText(back)
             self.placeholder_back.setVisible(bool(back))
         self.stack.setCurrentWidget(self.placeholder if shown else self.tree)
-        for part in (self.find, self.review_filter, self.bulk_bar, self.add_bar):
-            part.setEnabled(not shown and (part is not self.add_bar or self.deck is not None))
+        for part in (self.find, self.review_filter, self.bulk_bar):
+            part.setEnabled(not shown)
 
     def _build_bulk_bar(self) -> QWidget:
         bar = QWidget()
@@ -610,7 +600,6 @@ class SlideList(QWidget):
         focused = self.state.focused_slide
         if not preserve_focus and (focused is None or focus_in_deck or self._item_of(focused) is not None):
             self._on_current_changed(self.tree.currentItem(), None)
-        self.add_bar.setEnabled(deck is not None and self.stack.currentWidget() is self.tree)
 
     def _apply_filter(self) -> None:
         words = self.find.text().lower().split()
@@ -706,7 +695,6 @@ class SlideList(QWidget):
         rows = self.tree.selected_rows()
         self.state.set_selection(tuple(r.call.id for r in rows))
         self.bulk_bar.setVisible(len(rows) >= 2)
-        self.add_bar.setVisible(len(rows) < 2)
         self.bulk_label.setText(f"{len(rows)} slides selected")
         view = self.state.view
         hide = all(r.call.included_in(view) for r in rows)
@@ -1321,12 +1309,6 @@ class SlideList(QWidget):
         what = calls[0].id_slug if len(calls) == 1 else f"{len(calls)} slides ({', '.join(c.id_slug for c in calls)})"
         self.edit_calls("Remove failed", f"Removed {what} from {self.deck.name}", calls,
                         lambda path, text, physical: deck_editor.remove_slide_calls(path, text, physical))
-
-    def _end_point(self) -> int:
-        return deck_editor.end_insert_point(self.deck.text)
-
-    def _add_slide(self) -> None:
-        self.add_slide()
 
     def add_slide(self, source: str = "new", id_slug: Optional[str] = None, target: Optional[str] = None) -> None:
         """Open the Add slide sheet on `source`, for a place after the slide `id_slug` (the

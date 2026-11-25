@@ -202,15 +202,14 @@ def test_sections_and_slides_are_listed_in_deck_order(make_list):
         (deck_outline.UNSECTIONED, 1), ("One", 1), ("Empty", 0), ("Two", 2)]
     assert ids(slide_list) == ["aaa", "bbb", "ccc", "ddd"]
     assert slide_list.note.isHidden()
-    assert not slide_list.add_bar.isHidden() and slide_list.bulk_bar.isHidden()
+    assert slide_list.bulk_bar.isHidden()
 
 
-def test_an_empty_deck_says_so_and_a_missing_deck_disables_adding(make_list):
+def test_an_empty_deck_says_so_and_a_missing_deck_shows_no_rows(make_list):
     slide_list, window, _path = make_list("")
     assert slide_list.note.text() == "This deck has no slides yet."
-    assert slide_list.add_bar.isEnabled()
     window.state.set_deck(None)
-    assert slide_list.tree.topLevelItemCount() == 0 and not slide_list.add_bar.isEnabled()
+    assert slide_list.tree.topLevelItemCount() == 0
     assert slide_list.note.isHidden()
 
 
@@ -383,7 +382,7 @@ def test_focus_and_selection_go_through_the_workspace_state(make_list):
     assert slide_list.tree.data_of(slide_list.tree.currentItem()).call.id == "bbb"
     select(slide_list, "aaa", "ddd")
     assert window.state.selection == ("aaa", "ddd")
-    assert not slide_list.bulk_bar.isHidden() and slide_list.add_bar.isHidden()
+    assert not slide_list.bulk_bar.isHidden()
     assert slide_list.bulk_label.text() == "2 slides selected"
     slide_list.tree.clearSelection()
     assert slide_list.bulk_bar.isHidden() and window.state.selection == ()
@@ -849,7 +848,8 @@ def test_a_section_is_renamed_in_place(make_list, qapp, collapsed):
 def test_sections_are_added_removed_and_get_slides(make_list, monkeypatch):
     slide_list, window, path = make_list(FRONT_AND_SECTIONS)
     monkeypatch.setattr(slide_list_module.QInputDialog, "getText", lambda *a, **k: ("New", True))
-    slide_list.add_section_button.click()
+    choose_section(slide_list, "Two")
+    slide_list.run_section("section_after")
     assert deck_lines(path)[-1] == "\\section{New}"
     choose_section(slide_list, "Empty")
     slide_list.run_section("section_before")
@@ -864,21 +864,22 @@ def test_sections_are_added_removed_and_get_slides(make_list, monkeypatch):
     two = next(c for c in deck.chapters if c.title == "Two")
     assert window.added[-1] == (deck_editor.section_append_point(deck, two), "")     # after ddd, indented like it
     monkeypatch.setattr(slide_list_module.QInputDialog, "getText", lambda *a, **k: ("{bad}", True))
-    slide_list.add_section_button.click()
+    choose_section(slide_list, "Two")
+    slide_list.run_section("section_after")
     assert "braces" in make_list.errors[-1]
 
 
 @pytest.mark.parametrize("body", [FRONT_AND_SECTIONS, ""], ids=["populated", "empty"])
-def test_the_add_slide_button_adds_after_the_focused_slide_or_at_the_end(make_list, body):
+def test_add_slide_adds_after_the_focused_slide_or_at_the_end(make_list, body):
     slide_list, window, _path = make_list(body)
-    slide_list.add_slide_button.click()
+    slide_list.add_slide()
     deck = window.state.deck
     if not body:
         assert window.added == [deck_editor.empty_deck_insert_point(deck.text)]
         return
     assert window.added[-1] == deck_editor.append_position(deck)
     focus(slide_list, "bbb")
-    slide_list.add_slide_button.click()
+    slide_list.add_slide()
     call = row_of(slide_list, "bbb").call
     assert window.added[-1] == (call.line_end, call.indent)
 
@@ -1213,13 +1214,13 @@ def test_the_placeholder_replaces_the_list_in_the_same_column_and_back_is_asked_
     slide_list.show_placeholder("SlideMage.bib has no slide list.", "Back to course")
     assert slide_list.stack.currentWidget() is slide_list.placeholder
     assert slide_list.placeholder_text.text() == "SlideMage.bib has no slide list."
-    assert not slide_list.find.isEnabled() and not slide_list.add_bar.isEnabled()
+    assert not slide_list.find.isEnabled()
     assert (slide_list.size(), slide_list.find.geometry(), slide_list.stack.geometry()) == before   # nothing jumps
     slide_list.placeholder_back.click()
     assert asked == [True]
     slide_list.show_placeholder(None)
     assert slide_list.stack.currentWidget() is slide_list.tree
-    assert slide_list.find.isEnabled() and slide_list.add_bar.isEnabled()
+    assert slide_list.find.isEnabled()
 
 
 def test_the_placeholder_offers_open_in_each_deck_that_uses_the_slide(make_list):
