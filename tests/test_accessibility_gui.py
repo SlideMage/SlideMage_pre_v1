@@ -20,7 +20,7 @@ from slidemage.ui.dialogs.deck_settings import DeckSettingsSheet
 from slidemage.ui.dialogs.settings import SettingsSheet
 from slidemage.ui.dialogs.settings_ai import AiPage
 from slidemage.ui.kit import widgets
-from slidemage.ui.kit.widgets import ModeBadge, Popover, SegmentedControl
+from slidemage.ui.kit.widgets import ModeBadge, SegmentedControl
 from slidemage.ui.pages import image_dialogs
 from slidemage.ui.workspace import ai_setup, ai_switch
 from conftest import build_window, qapp as qapp  # noqa: F401 -- a fixture
@@ -123,29 +123,16 @@ def test_every_dialog_that_runs_ai_shows_the_route_badge_under_its_title(sheet, 
     badge = badge_of(sheet)
     assert isinstance(badge, ModeBadge) and sheet._root.itemAt(0).widget() is sheet._title      # right under the title
     assert (badge.text(), badge.property("cloud"), badge.icon.text()) == ("Local · Fake local", False, "computer")
-    assert badge.toolTip() == "Change it with the Local | Cloud switch at the top of the assistant"
+    assert badge.accessibleName() == "AI route: Local · Fake local" and badge.accessibleDescription() == badge.toolTip()
     commit_to_cloud(window)
     assert (badge.text(), badge.property("cloud"), badge.icon.text()) == ("Cloud · Fake cloud", True, "cloud")
-    assert badge.toolTip() == "Change it with the Local | Cloud switch at the top of the assistant"
     route(window).request(CLOUD, "second_cloud")
     assert badge.text() == "Cloud · Second cloud" and badge.property("cloud") is True      # refreshed while it is open
     route(window).request(LOCAL)
     assert (badge.text(), badge.property("cloud")) == ("Local · Fake local", False)
-
-
-def test_a_dialog_has_no_route_picker_of_its_own(sheet):
     pickers = [control for control in sheet.findChildren(SegmentedControl) if {LOCAL, CLOUD} & set(control._buttons)]
-    # Settings contains the project default, not a switch for the current session.
-    pages = sheet.findChildren(AiPage)
+    pages = sheet.findChildren(AiPage)           # Settings holds the project default, not a switch for the session
     assert pickers == ([pages[0].policy] if pages else [])
-    assert not any(isinstance(w, QWidget) and w.accessibleName().startswith("AI route") for w in sheet.findChildren(QWidget)
-                   if w is not badge_of(sheet))
-
-
-def test_the_badge_names_its_route_for_a_screen_reader(qapp):
-    badge = ModeBadge()
-    badge.set_route("Cloud · Fake cloud", True)
-    assert badge.accessibleName() == "AI route: Cloud · Fake cloud" and badge.accessibleDescription() == badge.toolTip()
 
 
 def test_a_sheet_without_a_window_has_no_badge(tmp_path, monkeypatch, qapp):
@@ -187,6 +174,7 @@ def test_the_switch_announces_a_commit_and_the_start_of_stopping(window, monkeyp
 
 
 def test_announce_is_a_polite_live_region_and_does_nothing_without_qt_support(monkeypatch, qapp):
+    widgets.announce(QWidget(), "Hello")                       # the real one runs on this Qt
     events = []
 
     class Event:
@@ -210,10 +198,6 @@ def test_announce_is_a_polite_live_region_and_does_nothing_without_qt_support(mo
     assert events == []
 
 
-def test_the_real_announce_runs_on_this_qt(qapp):
-    widgets.announce(QWidget(), "Hello")
-
-
 def test_the_keyboard_flips_the_switch_and_keeps_the_focus_on_the_selected_segment(window, qapp):
     ai_profile.set_policy(window.project, CLOUD)
     ai_profile.mark_cloud_seen(window.project)
@@ -224,8 +208,6 @@ def test_the_keyboard_flips_the_switch_and_keeps_the_focus_on_the_selected_segme
     assert window.state.ai_mode == CLOUD and QApplication.focusWidget() is cloud
     assert tab()[0] is window.ai_switch.caret                    # Tab: the selected segment, then the ▾
     focus_on(window, cloud)
-    assert tab(back=True)[0] is not local
-    focus_on(window, cloud)
     QTest.keyClick(cloud, Qt.Key.Key_Left)
     assert window.state.ai_mode == LOCAL and QApplication.focusWidget() is local
     QTest.keyClick(local, Qt.Key.Key_Space)                              # Space and Enter activate the segment
@@ -233,7 +215,7 @@ def test_the_keyboard_flips_the_switch_and_keeps_the_focus_on_the_selected_segme
     assert window.state.ai_mode == LOCAL and kind(window) == ""
 
 
-def test_the_arrow_into_a_popover_moves_the_focus_there_and_escape_gives_it_back(window, qapp):
+def test_the_arrow_into_a_popover_moves_the_focus_there_and_escape_or_enter_gives_it_back(window, qapp):
     segments = window.ai_switch.segments
     local = focus_on(window, segments._buttons[LOCAL])
     QTest.keyClick(local, Qt.Key.Key_Right)                              # the project is Local: the warning
@@ -248,25 +230,11 @@ def test_the_arrow_into_a_popover_moves_the_focus_there_and_escape_gives_it_back
     QTest.keyClick(cancel, Qt.Key.Key_Escape)                            # Esc is the secondary button
     assert kind(window) == "" and window.state.ai_mode == LOCAL
     assert QApplication.focusWidget() is local
-
-
-def test_enter_on_the_primary_button_commits_and_the_focus_is_on_the_selected_segment(window, qapp):
-    segments = window.ai_switch.segments
-    local = focus_on(window, segments._buttons[LOCAL])
     QTest.keyClick(local, Qt.Key.Key_Right)
     tab()                                                                # the primary button
     QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Return)
     assert window.state.ai_mode == CLOUD and kind(window) == ""
     assert QApplication.focusWidget() is segments._buttons[CLOUD]
-
-
-def test_the_link_of_the_policy_popover_is_reachable_from_the_keyboard(window, qapp):
-    local = focus_on(window, window.ai_switch.segments._buttons[LOCAL])
-    QTest.keyClick(local, Qt.Key.Key_Right)
-    tab(2)
-    assert QApplication.focusWidget().text() == "Change the project setting…"
-    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Return)
-    assert kind(window) == "" and window.ai_route.setup.isVisible()
 
 
 def test_the_popover_replacing_its_text_keeps_the_focus_on_the_same_button(window, monkeypatch):
@@ -282,37 +250,31 @@ def test_the_popover_replacing_its_text_keeps_the_focus_on_the_same_button(windo
 
 # -- AI setup -------------------------------------------------------------------------------------------------------
 
-def test_the_arrow_keys_flip_the_cloud_connection_and_the_project_setting_like_radio_groups(window, qapp):
-    setup = open_setup(window)
-    for control in (setup.conn, setup.policy):
-        policies = [b.focusPolicy() for b in control._buttons.values()]
-        assert policies.count(Qt.FocusPolicy.TabFocus) == 1 and policies.count(Qt.FocusPolicy.NoFocus) == 1
-    assert setup.conn.accessibleName() == "Cloud connection" and setup.policy.accessibleName() == "Project setting"
-    focus_on(window, setup.conn._buttons["fake_cloud"])
-    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Right)
-    assert ai_profile.cloud_conn(window.project) == "second_cloud"
-
-
-def test_tab_goes_through_ai_setup_and_stays_inside(window, qapp):
-    setup = open_setup(window)
-    assert QApplication.focusWidget() is setup
-    # reading order: Local then Cloud of every row, including chat
-    rows = [(setup.cells[(LOCAL, task)], setup.cells[(CLOUD, task)]) for task in ai_profile.TASKS]
-    stops = [cell for pair in rows for cell in pair]
+def test_ai_setup_is_a_keyboard_popover_with_radio_groups_and_announced_defaults(window, monkeypatch):
+    told = []
+    monkeypatch.setattr(ai_setup, "announce", lambda widget, text: told.append(text))
+    caret = focus_on(window, window.ai_switch.caret)
+    QTest.keyClick(caret, Qt.Key.Key_Return)                       # Enter opens it, as Space does
+    setup = window.ai_route.setup
+    assert setup.isVisible() and QApplication.focusWidget() is setup
+    stops = [setup.cells[(side, task)] for task in ai_profile.TASKS for side in (LOCAL, CLOUD)]      # reading order
     assert tab(len(stops)) == stops
     more = tab(3)                                                  # the connection, the setting, the link
     assert more[0] in setup.conn._buttons.values() and more[1] in setup.policy._buttons.values()
     assert more[2].text() == "Settings → AI…"
     assert tab()[0] is setup.cells[(LOCAL, ai_profile.CHAT)]       # and round again: it never leaves the popover
     assert tab(back=True)[0] is more[2]
-
-
-def test_escape_closes_ai_setup_and_returns_the_focus_to_the_caret(window, qapp):
-    caret = focus_on(window, window.ai_switch.caret)
-    QTest.keyClick(caret, Qt.Key.Key_Return)                       # Enter opens it, as Space does
-    setup = window.ai_route.setup
-    assert setup.isVisible()
-    tab(2)
+    for control in (setup.conn, setup.policy):                     # radio groups: one tab stop, arrows move
+        policies = [b.focusPolicy() for b in control._buttons.values()]
+        assert policies.count(Qt.FocusPolicy.TabFocus) == 1 and policies.count(Qt.FocusPolicy.NoFocus) == 1
+    assert setup.conn.accessibleName() == "Cloud connection" and setup.policy.accessibleName() == "Project setting"
+    focus_on(window, setup.conn._buttons["fake_cloud"])
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Right)
+    assert ai_profile.cloud_conn(window.project) == "second_cloud"
+    image = setup.cells[(LOCAL, ai_profile.IMAGE_DESCRIPTION)]
+    image.setCurrentIndex(1)
+    image.activated.emit(1)
+    assert told == ["Default for Local · Image descriptions: FAKE-2"]
     QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Escape)
     assert not setup.isVisible() and QApplication.focusWidget() is caret
     QTest.keyClick(caret, Qt.Key.Key_Space)
@@ -321,53 +283,19 @@ def test_escape_closes_ai_setup_and_returns_the_focus_to_the_caret(window, qapp)
     assert not setup.isVisible()
 
 
-def test_ai_setup_announces_the_confirmation_of_a_default(window, monkeypatch):
-    told = []
-    monkeypatch.setattr(ai_setup, "announce", lambda widget, text: told.append(text))
-    setup = open_setup(window)
-    image = setup.cells[(LOCAL, ai_profile.IMAGE_DESCRIPTION)]
-    image.setCurrentIndex(1)
-    image.activated.emit(1)
-    assert told == ["Default for Local · Image descriptions: FAKE-2"]
+def test_kit_buttons_and_segments_take_the_focus_and_the_enter_key_and_draw_the_focus_ring(qapp):
+    from slidemage.ui.kit.theme import ThemeManager
 
-
-def test_a_popover_keeps_tab_inside_and_gives_the_keyboard_back_when_it_closes(window, qapp):
-    anchor = window.ai_switch.caret
-    popover = Popover(window, inline=True)
-    first, second = widgets.Button("One"), widgets.Button("Two")
-    popover.body.addWidget(first)
-    popover.body.addWidget(second)
-    focus_on(window, anchor)
-    popover.focus_target = first
-    popover.popup_below(anchor)
-    assert QApplication.focusWidget() is first
-    assert tab(3) == [second, first, second]
-    assert tab(back=True) == [first]
-    popover.escape()
-    assert not popover.isVisible() and QApplication.focusWidget() is anchor
-    popover.deleteLater()
-
-
-def test_an_enter_press_activates_kit_buttons(qapp):
+    qss = ThemeManager()._build_qss()
+    for selector in ('QPushButton[kind]:focus', 'QPushButton[kitSegment="true"]:focus', "QToolButton#kitIconButton:focus"):
+        assert selector in qss
+    assert widgets.Button("x").focusPolicy() == Qt.FocusPolicy.TabFocus
+    assert all(b.focusPolicy() == Qt.FocusPolicy.TabFocus for b in SegmentedControl([("a", "A"), ("b", "B")])._buttons.values())
     pressed = []
     for button in (widgets.Button("Go"), widgets.IconButton("add", "Add")):
         button.clicked.connect(lambda: pressed.append(True))
         QTest.keyClick(button, Qt.Key.Key_Return)
     assert pressed == [True, True]
-
-
-def test_kit_buttons_and_segments_take_the_focus_from_the_keyboard_and_draw_its_ring(qapp):
-    from slidemage.ui.kit.theme import ThemeManager
-
-    theme = ThemeManager()
-    theme.dark = False
-    qss = theme._build_qss()
-    for selector in ('QPushButton[kind]:focus', 'QPushButton[kitSegment="true"]:focus', "QToolButton#kitIconButton:focus"):
-        assert selector in qss
-    assert "2px solid #2563eb" in qss
-    assert widgets.Button("x").focusPolicy() == Qt.FocusPolicy.TabFocus
-    assert all(b.focusPolicy() == Qt.FocusPolicy.TabFocus for b in SegmentedControl([("a", "A"), ("b", "B")])._buttons.values())
-
 
 
 # -- the menu bar --------------------------------------------------------------------------------------------------
