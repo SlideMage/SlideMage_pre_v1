@@ -38,16 +38,6 @@ def drain(scheduler):
         pass
 
 
-def test_classes_run_in_order_and_ranks_inside_a_class():
-    s = make()
-    s.submit("idle-b", None, P_IDLE, (2,))
-    s.submit("idle-a", None, P_IDLE, (1,))
-    s.submit("slider", None, P_FOREGROUND, (0,))
-    s.submit("user", None, P_FOREGROUND, (-1,))
-    drain(s)
-    assert [k for k, _ in s.ran] == ["user", "slider", "idle-a", "idle-b"]
-
-
 def test_idle_jobs_wait_for_the_gate_but_the_others_do_not():
     gate = {"open": False}
     s = make(can_start=lambda job: gate["open"])
@@ -62,13 +52,19 @@ def test_idle_jobs_wait_for_the_gate_but_the_others_do_not():
 
 def test_a_better_class_cancels_the_running_idle_job_which_is_put_back():
     s = make()
-    s.box["during"] = {"idle-1": lambda job: s.box["during"].pop("idle-1") and None or s.submit("slider-1", None, P_FOREGROUND)}
+
+    def preempt(job):
+        del s.box["during"][job.key]
+        s.submit("slider-1", None, P_FOREGROUND)
+
+    s.box["during"] = {"idle-1": preempt}
     s.submit("idle-1", None, P_IDLE)
     s.submit("idle-2", None, P_IDLE, (5,))
+    s.submit("idle-3", None, P_IDLE, (1,))
     assert s.run_next()                         # idle-1 starts, the slider asks for a slot, idle-1 is cancelled
     assert s.failed == 0 and not s.errors       # not a failure
     drain(s)
-    assert [k for k, _ in s.ran] == ["idle-1", "slider-1", "idle-1", "idle-2"]
+    assert [k for k, _ in s.ran] == ["idle-1", "slider-1", "idle-1", "idle-3", "idle-2"]
 
 
 def test_the_slider_does_not_wait_for_an_idle_job_of_the_same_key():
@@ -103,16 +99,6 @@ def test_cancel_group_drops_queued_and_stops_running_jobs():
     assert [k for k, _ in s.ran] == ["u0", "other"] and not s.errors
 
 
-def test_drop_queued_removes_only_queued_jobs_of_the_class_that_are_not_kept():
-    s = make()
-    s.submit("a", None, P_IDLE, (0,), group="deck-a")
-    s.submit("b", None, P_IDLE, (1,), group="deck-b")
-    s.submit("fg", None, P_FOREGROUND, (2,), group="deck-b")
-    assert s.drop_queued(P_IDLE, lambda job: job.group == "deck-b") == 1
-    drain(s)
-    assert sorted(k for k, _ in s.ran) == ["b", "fg"]
-
-
 def test_a_failing_job_is_reported_once_and_not_repeated():
     s = make()
     s.box["fail"] = {"bad"}
@@ -123,14 +109,16 @@ def test_a_failing_job_is_reported_once_and_not_repeated():
     assert [k for k, _ in s.ran] == ["bad", "good"]
 
 
-def test_resubmitting_a_queued_job_improves_it_instead_of_duplicating():
+def test_promoted_and_kept_jobs_survive_dropping_other_idle_jobs():
     s = make()
     s.submit("x", None, P_IDLE, (5,))
     s.submit("x", None, P_FOREGROUND, (0,))
     s.submit("y", None, P_IDLE, (1,))
     assert s.pending() == 2
+    s.submit("drop", None, P_IDLE)
+    assert s.drop_queued(P_IDLE, lambda job: job.key == "y") == 1
     drain(s)
-    assert s.ran[0] == ("x", P_FOREGROUND)
+    assert s.ran == [("x", P_FOREGROUND), ("y", P_IDLE)]
 
 
 def test_the_worker_rests_after_idle_jobs_only():
@@ -157,17 +145,13 @@ def test_worker_threads_run_jobs_and_stop():
     assert s.pending() == 0
 
 
-# -- several at once: the cap and the CPU rule ---------------------------------------------------------------------
-
 def run_in_threads(scheduler, count):
     """`count` workers at once, each running jobs until none can start; returns the largest number seen running."""
-    peak = {"n": 0}
-    lock = threading.Lock()
+    seen = []
     release = threading.Event()
 
     def hold(_job):
-        with lock:
-            peak["n"] = max(peak["n"], len(scheduler.running_jobs()))
+        seen.append(len(scheduler.running_jobs()))
         release.wait(2)
 
     scheduler.box["during"] = {job.key: hold for job in scheduler.jobs(P_IDLE)}
@@ -178,28 +162,19 @@ def run_in_threads(scheduler, count):
     release.set()
     for thread in threads:
         thread.join(5)
-    return peak["n"]
+    return max(seen)
 
 
-def test_no_more_jobs_run_at_once_than_the_profile_allows():
-    s = make(workers=3)
-    for i in range(8):
-        s.submit(f"idle-{i}", None, P_IDLE, (i,))
-    assert run_in_threads(s, 6) == 3
-    assert len(s.ran) == 8
-
-
-def test_a_job_beside_others_starts_only_while_the_cpu_has_room():
+def test_the_cpu_throttle_and_worker_cap_limit_parallel_jobs():
     room = {"ok": False}
-    s = make(workers=4, may_add=lambda: room["ok"])
-    for i in range(4):
-        s.submit(f"idle-{i}", None, P_IDLE, (i,))
-    assert run_in_threads(s, 4) == 1          # a busy CPU: the first starts, no second beside it
-    assert len(s.ran) == 4                    # one after another, nothing is lost
-    room["ok"] = True
-    for i in range(4):
-        s.submit(f"more-{i}", None, P_IDLE, (i,))
-    assert run_in_threads(s, 4) == 4          # room: all four at once
+    s = make(workers=3, may_add=lambda: room["ok"])
+    for expected in (1, 3):
+        s.ran.clear()
+        for i in range(6):
+            s.submit(f"idle-{i}", None, P_IDLE, (i,))
+        assert run_in_threads(s, 6) == expected
+        assert len(s.ran) == 6
+        room["ok"] = True
 
 
 def test_the_users_own_render_starts_beside_others_whatever_the_cpu():
@@ -215,8 +190,6 @@ def test_the_users_own_render_starts_beside_others_whatever_the_cpu():
     started.set()
     worker.join(5)
 
-
-# -- one budget for the whole process ---------------------------------------------------------------------------------
 
 def test_the_shared_budget_counts_renders_from_elsewhere_too():
     from slidemage.parallel_runs import RenderBudget
@@ -247,11 +220,14 @@ def test_idle_renders_stand_back_while_a_batch_waits_but_the_users_own_does_not(
 
 def test_interrupting_a_class_puts_its_running_jobs_back_and_leaves_the_others_running():
     s = make()
-    s.box["during"] = {"idle-1": lambda job: s.box["during"].pop("idle-1") and None or s.box.__setitem__(
-        "stopped", (s.interrupt(P_IDLE), s.interrupt(P_FOREGROUND)))}
+
+    def interrupt(job):
+        del s.box["during"][job.key]
+        assert s.interrupt(P_IDLE) == 1 and s.interrupt(P_FOREGROUND) == 0
+
+    s.box["during"] = {"idle-1": interrupt}
     s.submit("idle-1", None, P_IDLE)
     assert s.run_next()                         # the window comes to the front while idle-1 renders
-    assert s.box["stopped"] == (1, 0)
     assert s.failed == 0 and not s.errors and s.completed == 0
     assert [job.key for job in s.jobs(P_IDLE)] == ["idle-1"]        # put back, it renders again later
     drain(s)

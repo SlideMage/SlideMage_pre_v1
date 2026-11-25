@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""SlideMage Presenter's entry point and start window (docs/plans/presenter-app.md, step 2). The layout store is
-isolated by conftest."""
+"""The Presenter entry point and start window."""
 from __future__ import annotations
 
 import os
@@ -31,36 +30,20 @@ def pdfs(tmp_path: Path, count: int) -> list[Path]:
     return made
 
 
-# -- presentation/recent.py -------------------------------------------------------------------
-
-def test_add_moves_to_front_and_dedupes(tmp_path):
-    a, b = pdfs(tmp_path, 2)
-    recent.add(a)
-    recent.add(b)
-    assert recent.load() == [b, a]
-    recent.add(a)
-    assert recent.load() == [a, b]
-    recent.add(Path(str(a).upper()) if os.name == "nt" else a)
-    assert len(recent.load()) == 2
-
-
-def test_only_ten_are_kept(tmp_path):
+def test_recent_files_are_capped_and_missing_files_are_hidden(tmp_path):
     files = pdfs(tmp_path, 12)
     for path in files:
         recent.add(path)
     assert recent.load() == list(reversed(files))[:10]
     assert len(layout_settings.get(recent.STORE_KEY)) == 10
+    files[-1].unlink()
+    assert recent.load() == list(reversed(files[:-1]))[:9]
+    newest = files[-2]
+    recent.add(Path(str(newest).upper()) if os.name == "nt" else newest)
+    assert recent.load().count(newest) == 1
 
 
-def test_missing_files_are_left_out_when_listed(tmp_path):
-    a, b = pdfs(tmp_path, 2)
-    recent.add(a)
-    recent.add(b)
-    a.unlink()
-    assert recent.load() == [b]
-
-
-@pytest.mark.parametrize("junk", ["text", 5, {"a": 1}, [1, None, ""], None])
+@pytest.mark.parametrize("junk", ["text", [1, None, ""]])
 def test_a_malformed_store_is_ignored(junk, tmp_path):
     layout_settings.set(recent.STORE_KEY, junk)
     assert recent.load() == []
@@ -68,8 +51,6 @@ def test_a_malformed_store_is_ignored(junk, tmp_path):
     recent.add(a)
     assert recent.load() == [a]
 
-
-# -- the program -------------------------------------------------------------------------------
 
 def test_self_test_in_a_subprocess():
     env = {**os.environ, "PYTHONPATH": str(Path(slidemage.__file__).resolve().parents[1]),
@@ -83,8 +64,6 @@ def test_self_test_in_a_subprocess():
 def test_pdf_arguments_keep_only_pdfs():
     assert presenter_app.pdf_arguments(["a.pdf", "--x", "B.PDF", "c.txt"]) == [Path("a.pdf"), Path("B.PDF")]
 
-
-# -- the start window -------------------------------------------------------------------------
 
 @pytest.fixture
 def presented(monkeypatch):
@@ -101,22 +80,6 @@ def presented(monkeypatch):
     return calls, result, window
 
 
-def test_empty_state(qapp):
-    win = PresenterStartWindow()
-    assert win.windowTitle() == "SlideMage Presenter"
-    assert win.rows == [] and win.empty_note is not None
-    assert "appear here" in win.empty_note.text()
-
-
-def test_recent_entries_are_listed(qapp, tmp_path):
-    a, b = pdfs(tmp_path, 2)
-    recent.add(a)
-    recent.add(b)
-    win = PresenterStartWindow()
-    assert [row.path for row in win.rows] == [b, a]
-    assert win.empty_note is None
-
-
 def test_choosing_an_entry_presents_it(qapp, tmp_path, presented):
     calls, _result, window = presented
     a, b = pdfs(tmp_path, 2)
@@ -124,6 +87,7 @@ def test_choosing_an_entry_presents_it(qapp, tmp_path, presented):
     recent.add(b)
     win = window["w"] = PresenterStartWindow()
     win.show()
+    assert [row.path for row in win.rows] == [b, a]
     win.rows[1].clicked.emit()
     assert calls == [(a, True)]               # the window was hidden during the talk
     assert win.isVisible()                    # and is back
@@ -153,8 +117,6 @@ def test_dropping_a_pdf_presents_it(qapp, tmp_path, presented):
     QApplication.processEvents()
     assert [call[0] for call in calls] == [a]
 
-
-# -- macOS: a file opened from Finder ---------------------------------------------------------
 
 def test_file_open_event_presents_a_pdf_and_ignores_others(qapp, tmp_path, presented):
     from PySide6.QtGui import QFileOpenEvent

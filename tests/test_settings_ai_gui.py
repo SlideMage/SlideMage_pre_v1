@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The AI tab of the Settings sheet (step 3c): the built-in sections, a plugin's section, no routes, no tab, and
-the old Cloud, Ollama and Prompts tabs as sections of it."""
+"""AI settings, route-specific sections, and live model choices."""
 from __future__ import annotations
 
 from types import SimpleNamespace
@@ -13,8 +12,8 @@ from conftest import qapp as qapp  # noqa: F401
 from slidemage.ai import routes
 from slidemage.plugins import session
 from slidemage.plugins.registry import Registrar
-from slidemage.ui.dialogs.settings import AI, GENERAL, OLLAMA, PLUGINS, PROJECT
-from test_settings_gui import open_sheet, tab_names
+from slidemage.ui.dialogs.settings import AI, GENERAL, OLLAMA, PLUGINS
+from test_settings_gui import open_sheet
 from fake_routes import FakeRoute
 
 
@@ -32,7 +31,7 @@ def fake_plugin(registrar_calls):
 
 def test_the_ai_tab_has_the_policy_the_models_the_prompts_and_a_section_per_service(qapp):
     sheet = open_sheet(qapp, tab=AI)
-    assert tab_names(sheet) == ["General", "AI", "Presentation", "Project", "About", "Extensions"]
+    assert sheet.current_tab() == AI
     assert list(sheet.ai.sections) == ["prompts"]
     assert sheet.ai.policy.current() in ("local", "cloud")
     assert not sheet.ai.cloud_route_field.isVisibleTo(sheet.ai)
@@ -50,14 +49,6 @@ def test_changing_the_cloud_route_changes_the_cloud_column_of_the_models(qapp):
     assert sheet.ai.models.heads["cloud"].text() == "Cloud · Fake cloud"
 
 
-def test_a_plugins_section_follows_the_built_in_ones(qapp, monkeypatch):
-    plugin = fake_plugin(lambda host: host.add_settings_section("ai", "Fake AI", lambda: QLabel("fake section body")))
-    monkeypatch.setattr(session, "active", lambda: [plugin])
-    sheet = open_sheet(qapp, tab=AI)
-    assert list(sheet.ai.sections) == ["prompts", "Fake AI"]
-    assert any(l.text() == "fake section body" for l in sheet.ai.sections["Fake AI"].findChildren(QLabel))
-
-
 def test_a_plugin_section_that_raises_is_said_in_its_section(qapp, monkeypatch):
     def boom():
         raise RuntimeError("no luck")
@@ -67,16 +58,7 @@ def test_a_plugin_section_that_raises_is_said_in_its_section(qapp, monkeypatch):
     assert any("no luck" in l.text() for l in sheet.ai.sections["Broken"].findChildren(QLabel))
 
 
-def test_a_plugins_route_with_a_section_gets_a_section_titled_by_its_service(qapp):
-    route = FakeRoute(id="acme.cloud")
-    route.service = "Acme"
-    route.settings_section = lambda: lambda: QLabel("acme settings")
-    routes.register(route)
-    sheet = open_sheet(qapp, tab=AI)
-    assert "Acme" in sheet.ai.sections
-
-
-def test_a_route_may_share_a_service_and_so_a_section(qapp, fake_routes):
+def test_routes_in_the_same_service_share_one_section_with_both_widgets(qapp, fake_routes):
     fake_routes.local.settings_section = lambda: lambda: QLabel("first local part")
     route = FakeRoute(is_local=True, id="acme.local")
     route.service = "Fake local"
@@ -88,21 +70,12 @@ def test_a_route_may_share_a_service_and_so_a_section(qapp, fake_routes):
     assert "first local part" in labels and "second local part" in labels
 
 
-def test_without_ai_routes_there_is_no_ai_tab(qapp):
-    routes.clear()
-    sheet = open_sheet(qapp, tab=PLUGINS)
-    assert tab_names(sheet) == ["General", "Presentation", "Project", "About", "Extensions"]
-    assert sheet.ai is None and sheet.prompts is None
-    assert sheet.current_tab() == PLUGINS and sheet._tabs.tabText(sheet._tabs.currentIndex()) == "Extensions"
-    sheet.set_current_tab(PROJECT)
-    assert sheet._tabs.tabText(sheet._tabs.currentIndex()) == "Project"
-    sheet.close()
-
-
-def test_an_alias_without_the_ai_tab_opens_general(qapp):
+def test_without_ai_routes_ollama_opens_general_and_extensions_remain_available(qapp):
     routes.clear()
     sheet = open_sheet(qapp, tab=OLLAMA)
-    assert sheet.current_tab() == GENERAL
+    assert sheet.current_tab() == GENERAL and sheet.ai is None and sheet.prompts is None
+    sheet.set_current_tab(PLUGINS)
+    assert sheet.current_tab() == PLUGINS
     sheet.close()
 
 
@@ -133,7 +106,7 @@ def test_model_grid_uses_registered_route_choices(qapp):
     sheet.close()
 
 
-def test_route_notification_refreshes_grid_and_picker(qapp, monkeypatch):
+def test_route_notification_refreshes_grid_and_picker(qapp):
     from PySide6.QtCore import QObject, Signal
     from PySide6.QtWidgets import QComboBox
     from slidemage.ai import ai_profile

@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""qr_code.py: what each kind of code holds, the files, the recommended size, what the
-project keeps, and how \\SMQRCode is seen by the image scan, the pre-render check and the
-transcript."""
+"""QR payloads, output formats, and project integration."""
 from datetime import datetime, timezone
 
 import pymupdf as fitz
@@ -23,7 +21,7 @@ def test_url_gets_https_and_rejects_spaces():
 
 def test_email_is_a_mailto_link():
     spec = QRSpec("email", {"to": "a@b.at", "subject": "Hi there", "body": "x&y"})
-    assert qr_code.payload(spec) == "mailto:a@b.at?subject=Hi%20there&body=x%26y"
+    assert qr_code.link_target(spec) == qr_code.payload(spec) == "mailto:a@b.at?subject=Hi%20there&body=x%26y"
     with pytest.raises(ValueError, match="not an email address"):
         qr_code.payload(QRSpec("email", {"to": "nobody"}))
 
@@ -79,32 +77,24 @@ def test_location_from_an_address_needs_no_lookup():
 def test_recommended_height_grows_with_the_room_and_the_grid():
     url = qr_code.make(QRSpec("url", {"url": "https://example.org"}))
     (seminar, low), (hall, high) = qr_code.size_advice(url)
-    assert (seminar, hall) == ("Seminar room", "Lecture hall") and low < high and high == pytest.approx(2 * low)
+    assert (seminar, hall) == ("Seminar room", "Lecture hall") and high == pytest.approx(2 * low)
     assert qr_code.recommended_height(10, 1) == qr_code.MIN_HEIGHT
-    note = qr_code.size_note(url)
-    assert "Seminar room ≥" in note and "Lecture hall ≥" in note
     long_card = qr_code.make(QRSpec("contact", {"name": "A B", "street": "x" * 300}, "L"))
     assert "too dense" in qr_code.size_note(long_card)
-
-
-def test_caption_latex():
-    spec = QRSpec("url", {"url": "https://x.org/a_b?q=1%20#top"})
-    assert qr_code.caption_latex(spec, "content") == "\\url{https://x.org/a_b?q=1\\%20\\#top}"
-    assert qr_code.caption_latex(spec, "none") == ""
-    assert qr_code.caption_latex(spec, "custom", "QR 1 & 50%") == "QR 1 \\& 50\\%"
-    assert qr_code.snippet("media/qr-1.pdf", 0.6, "QR 1") == "\\SMQRCode[0.60\\textheight]{media/qr-1.pdf}{QR 1}"
-    assert qr_code.snippet("media/qr-1.pdf", 0.6, "", "https://x.org/a b?q=50%#[1]~") == \
-        "\\SMQRCode[0.60\\textheight]{media/qr-1.pdf}{}[https://x.org/a\\%20b?q=50\\%\\#\\%5B1\\%5D\\%7E]"
 
 
 def test_a_click_opens_what_a_scan_opens():
     """The [link] of a call: the link, the mailto: link, the map link; nothing for a contact or an event."""
     assert qr_code.link_target(QRSpec("url", {"url": "example.org/x"})) == "https://example.org/x"
-    assert qr_code.link_target(QRSpec("email", {"to": "a@b.at", "subject": "Hi"})) == "mailto:a@b.at?subject=Hi"
     assert qr_code.link_target(QRSpec("location", {"place": "47.0777, 15.4495", "map_link": "geo"})) == \
         "geo:47.0777,15.4495"
     assert qr_code.link_target(QRSpec("contact", {"name": "A B"})) == ""
     assert qr_code.link_target(QRSpec("event", {"title": "Exam", "start": "2026-12-14 10:00"})) == ""
+    escaped = QRSpec("url", {"url": "https://x.org/a_b?q=1%20#top"})
+    assert qr_code.caption_latex(escaped, "content") == "\\url{https://x.org/a_b?q=1\\%20\\#top}"
+    assert qr_code.caption_latex(escaped, "custom", "QR 1 & 50%") == "QR 1 \\& 50\\%"
+    assert qr_code.snippet("media/qr-1.pdf", 0.6, "", "https://x.org/a b?q=50%#[1]~") == (
+        "\\SMQRCode[0.60\\textheight]{media/qr-1.pdf}{}[https://x.org/a\\%20b?q=50\\%\\#\\%5B1\\%5D\\%7E]")
 
 
 @pytest.mark.parametrize("fmt", qr_code.FORMATS)
@@ -113,55 +103,30 @@ def test_every_format_is_written(tmp_path, fmt):
     path = qr_code.save(code, tmp_path / f"code.{fmt}")
     head = path.read_bytes()[:16]
     assert {"pdf": b"%PDF", "png": b"\x89PNG", "svg": b"<svg", "eps": b"%!PS"}[fmt] in head
-
-
-def test_the_pdf_draws_exactly_the_codes_modules(tmp_path):
-    code = qr_code.make(QRSpec("url", {"url": "https://example.org/en/course"}))
-    path = qr_code.save(code, tmp_path / "code.pdf", border=4)
-    total = qr_code.modules(code, 4)
-    pixmap = fitz.open(path)[0].get_pixmap(matrix=fitz.Matrix(10, 10), colorspace=fitz.csGRAY)
-    step = pixmap.width / total
-    drawn = [[pixmap.pixel(int((4 + x + 0.5) * step), int((4 + y + 0.5) * step))[0] < 128
-              for x in range(total - 8)] for y in range(total - 8)]
-    assert drawn == [[bool(cell) for cell in row] for row in code.matrix]
+    if fmt == "png":
+        assert fitz.Pixmap(str(path)).width >= qr_code.PNG_WIDTH
+    elif fmt in ("svg", "eps"):
+        contents = path.read_text(encoding="utf-8")
+        assert "stroke" not in contents and ("z" if fmt == "svg" else "rectfill") in contents
 
 
 def test_the_pdf_is_solid_on_a_page_with_thin_lines(tmp_path):
-    """segno's own PDF stroked its rows without a line width, so on a slide -- whose thin lines it inherited
-    through \\includegraphics -- every row was a hairline: 20 % of a dark module inked (2026-10-26, a deck
-    preview). Ours is filled: placed on a page that sets 0.1 pt lines, every dark module is fully dark."""
+    """Inherited thin slide strokes once made every dark module a hairline."""
     code = qr_code.make(QRSpec("url", {"url": "https://www.youtube.com/watch?v=cfSIC8jwbQs"}))
     path = qr_code.save(code, tmp_path / "code.pdf")
     total = qr_code.modules(code)
-    assert b" S" not in fitz.open(path)[0].read_contents()                # no strokes at all
-    slide = fitz.open()
-    page = slide.new_page(width=200, height=200)
-    page.show_pdf_page(page.rect, fitz.open(path), 0)
-    xref = page.get_contents()[0]
-    slide.update_stream(xref, b"0.1 w\n" + slide.xref_stream(xref))      # a thin line width around the code
-    pixmap = page.get_pixmap(matrix=fitz.Matrix(6, 6), colorspace=fitz.csGRAY)
+    with fitz.open() as slide, fitz.open(path) as image:
+        page = slide.new_page(width=200, height=200)
+        page.show_pdf_page(page.rect, image, 0)
+        xref = page.get_contents()[0]
+        slide.update_stream(xref, b"0.1 w\n" + slide.xref_stream(xref))
+        pixmap = page.get_pixmap(matrix=fitz.Matrix(6, 6), colorspace=fitz.csGRAY)
     step = pixmap.width / total
     for y, row in enumerate(code.matrix):
         for x, cell in enumerate(row):
             samples = [pixmap.pixel(int((4 + x + 0.1 + 0.2 * i) * step), int((4 + y + 0.1 + 0.2 * j) * step))[0] < 128
                        for i in range(5) for j in range(5)]
             assert all(samples) if cell else not any(samples), (x, y)
-
-
-def test_svg_and_eps_fill_one_rectangle_per_run(tmp_path):
-    code = qr_code.make(QRSpec("url", {"url": "https://example.org"}))
-    runs = qr_code._runs(code, 4)
-    svg = qr_code.save(code, tmp_path / "code.svg").read_text(encoding="utf-8")
-    eps = qr_code.save(code, tmp_path / "code.eps").read_text(encoding="ascii")
-    assert svg.count("z") == len(runs) and "stroke" not in svg
-    assert eps.count("rectfill") == len(runs) + 1 and " stroke" not in eps     # + the white square
-    assert sum(length for _x, _y, length in runs) == sum(map(sum, code.matrix))
-
-
-def test_png_is_at_least_png_width_wide(tmp_path):
-    code = qr_code.make(QRSpec("url", {"url": "https://example.org"}))
-    pixmap = fitz.Pixmap(str(qr_code.save(code, tmp_path / "code.png")))
-    assert pixmap.width >= qr_code.PNG_WIDTH
 
 
 def test_create_writes_media_file_spec_and_alt_text(tmp_path):

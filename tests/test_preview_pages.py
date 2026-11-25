@@ -26,7 +26,7 @@ def pdf(tmp_path, monkeypatch):
     return path, calls
 
 
-def test_reopening_and_identical_pdf_path_reuse_pages(pdf, tmp_path):
+def test_pages_reuse_identical_content_and_raster_again_after_corruption_or_edits(pdf, tmp_path):
     path, calls = pdf
     first = preview_pages.read_document(path, project_root=tmp_path)
     alias = tmp_path / 'same.pdf'
@@ -34,17 +34,8 @@ def test_reopening_and_identical_pdf_path_reuse_pages(pdf, tmp_path):
     second = preview_pages.read_document(alias, project_root=tmp_path)
     assert first == second and len(calls) == 1
     assert len(first['images']) == first['count'] == 3
-    higher = preview_pages.read_document(path, project_root=tmp_path, dpi=180, start=2, count=1)
-    assert len(higher['images']) == 1 and len(calls) == 2
-    assert preview_pages.read_document(path, project_root=tmp_path, dpi=180, start=2, count=1) == higher
-    assert len(calls) == 2
-
-
-def test_corrupt_pages_raster_again_and_same_stat_edit_misses(pdf, tmp_path):
-    path, calls = pdf
-    first = preview_pages.read_document(path, project_root=tmp_path)
     from slidemage.project import preview_cache_dir
-    cache = next((preview_cache_dir(tmp_path) / 'page-images').glob('*.json'))
+    cache, = (preview_cache_dir(tmp_path) / 'page-images').glob('*.json')
     data = json.loads(cache.read_text())
     data['images'][0] = data['images'][1]
     cache.write_text(json.dumps(data))
@@ -57,6 +48,10 @@ def test_corrupt_pages_raster_again_and_same_stat_edit_misses(pdf, tmp_path):
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
     preview_pages.read_document(path, project_root=tmp_path)
     assert path.stat().st_size == stat.st_size and len(calls) == 3
+    higher = preview_pages.read_document(path, project_root=tmp_path, dpi=180, start=2, count=1)
+    assert len(higher['images']) == 1 and len(calls) == 4
+    assert preview_pages.read_document(path, project_root=tmp_path, dpi=180, start=2, count=1) == higher
+    assert len(calls) == 4
 
 
 def test_sequence_reuse_needs_sufficient_resolution(monkeypatch):

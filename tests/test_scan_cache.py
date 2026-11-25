@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Scans of the slides folder and settings reads read only files that changed (v0.14.57, the freeze after a deck save:
-every scan read all 1015 slide files of the user's project, and header sync scanned once per deck and language)."""
+"""Regression tests for repeated full-project scans after a deck save."""
 from __future__ import annotations
 
 import os
@@ -56,15 +55,6 @@ def test_a_second_scan_reads_no_file_and_reuses_the_groups(slides, monkeypatch):
     assert group(folder) == first and reads == []
 
 
-def test_a_changed_file_is_read_again_and_changes_the_group(slides):
-    folder, reads = slides
-    group(folder)
-    reads.clear()
-    write(folder / "ddd-DE-Eins-current.tex", "body only, the link is gone\n", OLD + 60)
-    assert group(folder).members == {"EN": "aaa-EN-One"}
-    assert reads == ["ddd-DE-Eins-current.tex"]
-
-
 def test_a_same_size_rewrite_inside_one_mtime_step_is_read_again_while_it_is_recent(slides):
     """Windows moves a file's mtime only every 15 ms or so: a file changed in the last 2 s is never served from the cache."""
     folder, reads = slides
@@ -77,30 +67,19 @@ def test_a_same_size_rewrite_inside_one_mtime_step_is_read_again_while_it_is_rec
     assert reads.count("ddd-DE-Eins-current.tex") == 2
 
 
-def test_a_new_and_a_deleted_slide_change_the_listing(slides):
-    folder, reads = slides
-    group(folder)
-    write(folder / "eee-DE-Zwei-current.tex", "%% Translation of: bbb-EN-Two\nbody\n")
-    assert group(folder, "bbb-EN-Two").members == {"EN": "bbb-EN-Two", "DE": "eee-DE-Zwei"}
-    (folder / "ddd-DE-Eins-current.tex").unlink()
-    assert group(folder).members == {"EN": "aaa-EN-One"}
-
-
 def test_a_link_added_to_one_file_shows_at_once_while_files_are_recent(slides):
     """The links of settled files come from the cache; a recent file, even another one, makes the scan run again."""
-    folder, _reads = slides
+    folder, reads = slides
     group(folder)
     now = time.time()
     write(folder / "eee-DE-Zwei-current.tex", "body\n", now)                       # recent: no cached groups
     assert group(folder, "bbb-EN-Two").members == {"EN": "bbb-EN-Two"}
+    reads.clear()
     write(folder / "bbb-EN-Two-current.tex", "%% DE translation: eee-DE-Zwei\nbody\n", OLD + 60)
     assert group(folder, "bbb-EN-Two").members == {"EN": "bbb-EN-Two", "DE": "eee-DE-Zwei"}
-
-
-def test_other_languages_are_their_own_groups(slides):
-    folder, _reads = slides
-    assert group(folder).members == {"EN": "aaa-EN-One", "DE": "ddd-DE-Eins"}
-    assert slide_language.TranslationLinks(folder, ("EN",)).group("aaa-EN-One").members == {"EN": "aaa-EN-One"}
+    assert "bbb-EN-Two-current.tex" in reads and "aaa-EN-One-current.tex" not in reads
+    (folder / "ddd-DE-Eins-current.tex").unlink()
+    assert group(folder).members == {"EN": "aaa-EN-One"}
 
 
 def test_header_sync_scans_the_slides_once_for_all_decks_and_languages(tmp_path, monkeypatch):

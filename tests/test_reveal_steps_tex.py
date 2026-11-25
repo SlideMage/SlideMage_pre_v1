@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Reveal steps with real TeX (skipped without latexmk): an all-steps render has page k = step k, whatever the
-call, the final-state flag or the slide's own frame says, and the version macros change the count per version."""
+"""Real TeX renders preserve step-to-page mapping and version rules."""
 from __future__ import annotations
 
 import shutil
@@ -23,16 +22,8 @@ FRAME = "\\begin{standardframe}{Steps}\nA\\pause B\\pause C\n\\end{standardframe
 @pytest.fixture
 def slide_file():
     path = EXAMPLE_PROJECT.slides_dir / f"{SLIDE_ID}-current.tex"
-    created = []
-
-    def write(text):
-        path.write_text(text, encoding="utf-8")
-        created.append(path)
-        return path
-
-    yield write
-    for item in created:
-        item.unlink(missing_ok=True)
+    yield path
+    path.unlink(missing_ok=True)
 
 
 def text_render(body, view="instructor", all_steps=True):
@@ -61,13 +52,13 @@ def test_a_raw_frame_spec_is_overridden_so_page_k_is_still_step_k():
 
 
 def test_a_slidestep_call_keeps_its_steps_unless_all_steps_is_asked_for(slide_file):
-    slide_file(FRAME)
+    slide_file.write_text(FRAME, encoding="utf-8")
     assert len(pages_text(call_render("slidestep", steps="1", all_steps=False))) == 1
     assert len(pages_text(call_render("slidestep", steps="1", all_steps=True))) == 3
 
 
 def test_the_final_state_flag_does_not_cut_a_student_render_to_the_last_step(slide_file):
-    slide_file("\\SMFinalStateForStudents\n" + FRAME)
+    slide_file.write_text("\\SMFinalStateForStudents\n" + FRAME, encoding="utf-8")
     assert len(pages_text(call_render(view="instructor", all_steps=True))) == 3
     assert len(pages_text(call_render(view="during-course", all_steps=True))) == 3
 
