@@ -237,8 +237,8 @@ use the cache, all instant — no LaTeX compile needed:
   a missing translation, a view that does not typeset the slide). If nothing's
   cached yet, or it is old, **Render** generates a fresh one.
 - The slide list's **sections** are the deck's `\section{...}` rows, even when a
-  section has no slides yet: **+ Section** appends one, a section's right-click menu
-  adds one before it, renames it, moves it up or down (a slide stays in its section;
+  section has no slides yet: a slide's or a section's right-click menu adds one
+  before or after it, a section's right-click menu also renames it, moves it up or down (a slide stays in its section;
   moving a section carries its slides), removes it (its slides stay) or adds a slide
   to it. Drag a slide to another place or section, or use **Alt+Up** / **Alt+Down**.
   These changes update the deck's `.tex` source and can be undone with **Ctrl+Z**.

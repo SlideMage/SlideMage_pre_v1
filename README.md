@@ -1766,7 +1766,7 @@ also one made from another translation. In SlideMage:
   turns the group around (the old original becomes a translation; right afterwards none is outdated), for when the
   author starts writing in another language. The panel's language choice renames a slide's files (and frozen
   versions) and rewrites every deck reference, after a confirmation that names how many change.
-- **Translate slide…** in the slide list's right-click menu, or **+ Slide** with the source **Translate**, copies a
+- **Translate slide…** in the slide list's right-click menu, or the **Add slide…** command with the source **Translate**, copies a
   slide into a language its group lacks, right after it in the open deck, and writes both header comments. If an AI
   route is set up, a model translates the body from one project language into another (a starting point: a model
   does not know LaTeX, so review it).
