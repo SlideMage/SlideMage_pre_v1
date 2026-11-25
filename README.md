@@ -3657,7 +3657,7 @@ calls, one per different set of steps; calls that say the same merge; when every
 again the place is a plain `\slide` once more. Each click is one Undo step of the slide list. A version must keep
 at least one step (hide the slide in the Details' visibility matrix instead). Not editable, with the reason
 shown: pinned versions, `\slidefinal` and `\omitslide`; a `\conditionalslide` that is not in every version
-(use **Call as → Reveal steps…** first: a `\slidestep` does not step the frame counter in versions it does not
+(use **Call as → Only some reveal steps…** first: a `\slidestep` does not step the frame counter in versions it does not
 typeset, so converting it silently would renumber the others); slides whose own raw `\begin{frame}<spec>` decides
 the steps; and renders of the editor buffer (save first). Slides that use `\conditionalpause` or the `\deck...`
 macros are editable with a note that step numbers are per version. A student version of a slide with

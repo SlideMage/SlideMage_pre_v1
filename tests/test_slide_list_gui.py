@@ -682,6 +682,10 @@ def test_the_slide_menu_offers_every_way_to_call_a_slide(make_list, monkeypatch,
     monkeypatch.setattr(slide_list_module.QInputDialog, "getText", lambda *a, **k: ("x", True))
     slide_list._run("variant:slidestep", [slide_list.tree.data_of(item_of(slide_list, "aaa"))])
     assert "not a valid step list" in make_list.errors[-1]
+    asked = []
+    monkeypatch.setattr(slide_list_module.QInputDialog, "getText", lambda *a, **k: asked.append(k["text"]) or ("", False))
+    slide_list._run("variant:slidestep", [slide_list.tree.data_of(item_of(slide_list, "bbb"))])
+    assert asked == ["1-"]                                          # all steps to start from, not only the first
 
 
 def test_the_slide_menu_hides_a_slide_in_one_view_and_opens_the_other_tools(make_list, monkeypatch):
