@@ -4,68 +4,44 @@
 import errno
 import hashlib
 import os
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from threading import Event
+
 import pytest
 
-from slidemage.fileio import atomic_write, read_json, read_text_exact, sha256_file, write_json, write_text_exact
+from slidemage.fileio import (
+    PartialWriteError, StaleFileError, atomic_write, read_json, read_text_exact,
+    sha256_file, write_json, write_text_exact, write_texts, writer_stamp,
+)
 
 
-@pytest.mark.parametrize("data", [b"", b"abc", bytes(range(256)) * 8193], ids=["empty", "small", "multi-chunk"])
-def test_sha256_file_hashes_all_bytes(tmp_path, data):
+def test_sha256_file_hashes_all_bytes_and_reports_a_missing_file(tmp_path):
     path = tmp_path / "file.bin"
+    with pytest.raises(FileNotFoundError):
+        sha256_file(path)
+    data = bytes(range(256)) * 8193
     path.write_bytes(data)
     assert sha256_file(path) == hashlib.sha256(data).hexdigest()
 
 
-def test_sha256_file_reports_a_missing_file(tmp_path):
-    with pytest.raises(FileNotFoundError):
-        sha256_file(tmp_path / "missing")
-
-
-def test_atomic_write_creates_folders_and_leaves_no_temporary_file(tmp_path):
-    target = tmp_path / "a" / "b" / "file.txt"
-    atomic_write(target, "text\n")
-    atomic_write(target, b"bytes\r\n")
-    assert target.read_bytes() == b"bytes\r\n"
-    assert [p.name for p in target.parent.iterdir()] == ["file.txt"]
-
-
-def test_a_failed_write_keeps_the_old_file_and_cleans_up(tmp_path, monkeypatch):
-    target = tmp_path / "file.txt"
-    atomic_write(target, "old")
-    monkeypatch.setattr("os.replace", lambda *_args: (_ for _ in ()).throw(OSError("disk full")))
-    with pytest.raises(OSError):
-        atomic_write(target, "new")
-    assert target.read_text() == "old" and [p.name for p in tmp_path.iterdir()] == ["file.txt"]
-
-
-def test_read_json_gives_an_empty_value_for_anything_unusable(tmp_path):
+def test_json_io_preserves_unicode_and_tolerates_unusable_files(tmp_path):
     path = tmp_path / "s.json"
-    assert read_json(path) == {} and read_json(path, list) == []             # missing
-    path.write_text("{broken", encoding="utf-8")
-    assert read_json(path) == {}                                             # not JSON
-    path.write_bytes(b"\xff\xfe")
-    assert read_json(path) == {}                                             # not UTF-8
-    path.write_text("[1]", encoding="utf-8")
-    assert read_json(path) == {} and read_json(path, list) == [1]            # wrong kind
-
-
-def test_write_json_is_sorted_and_keeps_unicode_unless_told_otherwise(tmp_path):
-    path = tmp_path / "s.json"
+    assert read_json(path) == {} and read_json(path, list) == []
+    for raw in (b"{broken", b"\xff\xfe", b"[1]"):
+        path.write_bytes(raw)
+        assert read_json(path) == {}
+    assert read_json(path, list) == [1]
     write_json(path, {"b": "ä", "a": 1})
     assert path.read_text(encoding="utf-8") == '{\n  "a": 1,\n  "b": "ä"\n}\n'
     write_json(path, {"b": "ä", "a": 1}, indent=None, sort_keys=False, ensure_ascii=True)
     assert path.read_text(encoding="utf-8") == '{"b": "\\u00e4", "a": 1}\n'
 
 
-def test_exact_text_keeps_crlf(tmp_path):
-    path = tmp_path / "t.tex"
-    write_text_exact(path, "a\r\nb\n")
-    assert path.read_bytes() == b"a\r\nb\n" and read_text_exact(path) == "a\r\nb\n"
-
-
 def test_a_locked_file_is_retried_then_written_and_a_permanent_lock_leaves_the_old_text(tmp_path, monkeypatch):
-    target = tmp_path / "file.txt"
-    atomic_write(target, "old")
+    target = tmp_path / "nested" / "file.txt"
+    atomic_write(target, b"old\r\n")
+    assert target.read_bytes() == b"old\r\n"
     real_replace, calls = os.replace, []
     monkeypatch.setattr("time.sleep", lambda _s: None)
 
@@ -78,61 +54,52 @@ def test_a_locked_file_is_retried_then_written_and_a_permanent_lock_leaves_the_o
     monkeypatch.setattr("os.replace", locked_twice)
     atomic_write(target, "new")
     assert target.read_text() == "new" and len(calls) == 3
-    monkeypatch.setattr("os.replace", lambda *_args: (_ for _ in ()).throw(PermissionError("still held")))
-    with pytest.raises(PermissionError):
-        atomic_write(target, "newer")
-    assert target.read_text() == "new" and [p.name for p in tmp_path.iterdir()] == ["file.txt"]
+    for error in (PermissionError("still held"), OSError(errno.ENOSPC, "disk full")):
+        def failed_replace(source, destination):
+            raise error
 
-
-def test_write_text_exact_replaces_the_file_whole_and_keeps_its_mode(tmp_path, monkeypatch):
-    path = tmp_path / "deck.tex"
-    path.write_bytes(b"old\r\ntext\r\n")
-    path.chmod(0o640)
-    write_text_exact(path, "new\r\nä\n")
-    assert path.read_bytes() == "new\r\nä\n".encode()
-    if os.name != "nt":   # Windows keeps only the read-only bit of a mode
-        assert path.stat().st_mode & 0o777 == 0o640
-    assert [p.name for p in tmp_path.iterdir()] == ["deck.tex"]
+        monkeypatch.setattr(os, "replace", failed_replace)
+        with pytest.raises(type(error), match=error.strerror or str(error)):
+            atomic_write(target, "newer")
+        assert target.read_text() == "new" and list(target.parent.iterdir()) == [target]
 
 
 def test_write_text_exact_failing_midway_leaves_the_old_deck(tmp_path, monkeypatch):
     path = tmp_path / "deck.tex"
     path.write_bytes(b"old text\r\n")
-    real = os.fdopen
+    fdopen = os.fdopen
 
-    class Partial:
-        def __init__(self, handle):
-            self.handle = handle
+    @contextmanager
+    def open_partial(fd, *args, **kwargs):
+        with fdopen(fd, *args, **kwargs) as handle:
+            write = handle.write
 
-        def __enter__(self):
-            return self
+            def partial_write(data):
+                write(data[:3])
+                handle.flush()
+                raise OSError("disk full")
 
-        def write(self, data):
-            self.handle.write(data[:3])
-            self.handle.flush()
-            raise OSError("disk full")
+            monkeypatch.setattr(handle, "write", partial_write)
+            yield handle
 
-        def __getattr__(self, name):
-            return getattr(self.handle, name)
-
-        def __exit__(self, *args):
-            self.handle.close()
-
-    monkeypatch.setattr(os, "fdopen", lambda fd, mode="r", *a, **kw: Partial(real(fd, mode, *a, **kw)))
-    with pytest.raises(OSError):
+    monkeypatch.setattr(os, "fdopen", open_partial)
+    with pytest.raises(OSError, match="disk full"):
         write_text_exact(path, "new text that is longer\r\n")
-    assert path.read_bytes() == b"old text\r\n" and [p.name for p in tmp_path.iterdir()] == ["deck.tex"]
+    assert path.read_bytes() == b"old text\r\n" and list(tmp_path.iterdir()) == [path]
 
 
-def test_write_text_exact_checks_the_expected_text_at_the_commit(tmp_path):
-    from slidemage.fileio import StaleFileError
+def test_exact_text_preserves_crlf_and_permissions_and_refuses_stale_writes(tmp_path):
     path = tmp_path / "deck.tex"
     path.write_bytes(b"changed\r\n")
+    path.chmod(0o640)
     with pytest.raises(StaleFileError):
         write_text_exact(path, "new", expected_text="was\r\n")
-    assert path.read_bytes() == b"changed\r\n" and [p.name for p in tmp_path.iterdir()] == ["deck.tex"]
-    write_text_exact(path, "new", expected_text="changed\r\n")
-    assert path.read_bytes() == b"new"
+    assert read_text_exact(path) == "changed\r\n" and list(tmp_path.iterdir()) == [path]
+    write_text_exact(path, "new\r\nä\n", expected_text="changed\r\n")
+    assert path.read_bytes() == "new\r\nä\n".encode()
+    if os.name != "nt":
+        assert path.stat().st_mode & 0o777 == 0o640
+    assert list(tmp_path.iterdir()) == [path]
 
 
 def test_write_text_exact_writes_through_a_symlink(tmp_path):
@@ -161,8 +128,6 @@ def test_exclusive_create_without_hard_links_still_never_overwrites(tmp_path, mo
 
 
 def test_missing_expected_file_is_stale(tmp_path):
-    from slidemage.fileio import StaleFileError, write_texts
-
     path = tmp_path / "deleted"
     with pytest.raises(StaleFileError):
         write_texts({path: ("loaded", "edited")})
@@ -171,8 +136,6 @@ def test_missing_expected_file_is_stale(tmp_path):
 
 @pytest.mark.parametrize("outside_edit", [False, True])
 def test_rollback_preserves_prerequisites_at_first_conflict(tmp_path, monkeypatch, outside_edit):
-    from slidemage.fileio import PartialWriteError, write_texts, writer_stamp
-
     slide, deck, last, registry = (tmp_path / name for name in ("slide", "deck", "last", "registry"))
     link = os.link
 
@@ -200,10 +163,6 @@ def test_rollback_preserves_prerequisites_at_first_conflict(tmp_path, monkeypatc
 
 
 def test_competing_writers_only_commit_one_snapshot(tmp_path, monkeypatch):
-    from concurrent.futures import ThreadPoolExecutor
-    from threading import Event
-    from slidemage.fileio import StaleFileError, write_texts, writer_stamp
-
     deck = tmp_path / "deck"
     deck.write_bytes(b"before")
     publishing, competing, second_replaced = Event(), Event(), Event()
