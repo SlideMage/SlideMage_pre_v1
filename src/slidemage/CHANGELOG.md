@@ -4918,3 +4918,104 @@ NEW:
 - SlideMage's own updates need no token; the token in Settings → General is for themes from private repositories.
 - Add slide shows the project's slides at once, even in a project with a thousand slides; their previews follow.
 - In themes with a page border, a slide with a side picture shows the picture right up to the border lines, and its vertical footnote stays inside the lower line.
+
+v0.18.2 (2026-11-25, release of 18 changes): This release has 9 new, 9 fixed changes.
+
+New (issue #300: core read Exam Forge's private settings to check slide references): New plugin API call Host.add_slide_reference_check(check) and exception plugin_api.ReferenceCheckUnavailable (plugin_api.py, plugins/registry.py, plugins/host.py plugin_slide_references). slide_similarity._refuse_lost_links asks every loaded plugin on its worker thread before an exact copy is replaced: a returned line refuses with "<id> is still used: ...", and a check that cannot tell or raises refuses too. The Exam Forge-specific code is a marked fallback (TODO(C1)) that runs only while an exam-forge plugin without a check is loaded; the folder cache_dir()/plugins/exam-forge, which Exam Forge never used, is no longer searched. Settings.get is documented as safe on a worker. Tests: tests/test_plugin_slide_references.py, the API snapshot tests/fixtures/plugin_api_1.json.
+
+New (version actions saved your editor on their own and could write a slide or deck that had changed since the dialog was shown): CentreColumn.revise() runs every version action (Patch, Minor, Major, Overwrite, Save as new, Restore, Revert) from every surface (Preview, Source, Versions panel, the batch command, Compile's Update versions first) by path. It checks unsaved buffers without saving, captures a Qt-free slide_versioning.Proposal (edits, inputs including absent files, resolved occurrences with duplicates, the frozen inventory), shows the dialog, rechecks the capture and the write stamp after approval and commits one guarded write; clean buffers take the committed text in the same GUI turn. Patch, Overwrite, Restore, Revert and Save as new are pure transforms of captured text. Removed _written() and the implicit saves, slide_usage.apply_choices, apply_deck_versions, revert_to_version and slide_branch.Branched.
+
+New (updating a slide used by several decks could switch decks you had not chosen and could change examples inside comments): Pinning and ID switching share one in-memory span splice over the captured executable occurrences, one change per physical offset (deck_editor.py, deck_language.py, slide_usage.py); calls in comments or verbatim stay byte-identical. Patch defaults to Leave calls as written and offers Keep only when its frozen file exists. Save as new has one checkbox per source path (slide_branch.py, ui/dialogs/new_slide_version.py), starts with the edited deck ticked and allows none. Its result offers one Undo switched calls entry for every switched file. Removed set_pin's write loop, name-keyed switch selection and the duplicate Keep entry.
+
+New (the version dialogs did not say what each deck would show afterwards, and Overwrite did not list the decks pinned to the version): A pure function in slide_usage.py reads each captured call's outcome off the proposal: follows the edited current slide, keeps vX (unchanged), keeps vX: content replaced, or switches to new slide Y. The version dialogs show it per call and update it as choices change; blocks and literal \input fragments list the courses they affect; two conditional hints cover translations and saved-version compiles. Overwrite's confirmation is the usage dialog in read-only mode. Tests in test_slide_usage.py and test_slide_versions_gui.py.
+
+New (direct request: Rename slide… and Delete slide… in the Slide menu, around Remove from the deck): The Slide menu has "Rename slide…" before and "Delete slide…" after "Remove from the deck" (commands slide:rename and
+slide:delete, also in the command palette). Both act on the one selected slide and open the dialogs of the Details view's
+Rename… and Delete slide… buttons (DetailsPane.rename_slide / delete_slide take the slide's id-slug, so the Details view
+need not be showing). Test in test_menu_bar_gui.py.
+
+New (direct request: a screen color picker, plus footer language in lower case, plain status chips in dark mode, a review check that does not switch the slide, and fewer questions on Overwrite): Tools → Pick color from screen… (Source and Split views; ui/workspace/color_picker.py, source_view.py): the screen under the pointer is photographed and shown frozen with a magnifier and the hex value; a click copies "#RRGGBB" to the clipboard (Esc or a right click cancels, the arrow keys move one pixel). The footer's language code is lower case ("v1.0.0en") in the framework (SlideMage_base.tex, \SMSlideLanguageFooterTag), so every theme follows. The muted status chips of the Preview and of the background previews are plain text, not a black pill, in dark mode (kit_qss.py, a "plain" property). A click on the "Not reviewed" check button in the slide list reviews the slide without selecting or focusing it (slide_tree.py). Overwrite asks only when another deck, a pinned call or a translation is affected, as the version buttons already did; slide_versioning.capture gathers the usage for "overwrite" too, which a direct Overwrite did not before. Tests: test_color_picker.py, test_ai_review_gui.py, test_slide_versions_gui.py.
+
+New (direct request: the .bib edit view always shows the search and replace bars): The Source view's find bar (Find, Replace, Replace All) starts hidden and Esc or its close button hides it. For the
+bibliography file (SlideMage.bib) it is now always shown (`FindBar(permanent=True)` from SourceFile): no close button, and
+Esc in an entry only gives the focus back to the editor. Slides and decks keep the hidden bar that Ctrl+F / Ctrl+H open.
+Test in test_find_replace_gui.py.
+
+New (direct request: Stefan asked whether the "+ Slide" and "+ Section" buttons under the slide list are used; Jürgen: remove them): The slide list no longer has the "+ Slide" and "+ Section" buttons below it (slide_list.py: add_bar, both buttons, and the helpers _add_slide and _end_point, which only they used). Slides and sections are added from the right-click menu of a slide or a section (before, after, at the start or end of a section), and the Add slide… command still adds a slide to a deck with none. tests/test_slide_list_gui.py adds sections through the section menu and calls add_slide() directly; README.md and docs/SlideMageCommands.md no longer name the buttons.
+
+New (direct request: a slide was not marked for review when Claude replaced its image file with a shell command, as the hook saw only edits of slide text): ai_review.media_snapshot() lists the project's image files (png, jpg, jpeg, pdf, eps; not dot-folders or the top-level pdf/) with modification time and size, and ai_review.mark_media_changes(before, source) marks the live slides that include an image added, replaced or removed since that snapshot (names as alt_blocks.referenced_images() reads them, with or without the suffix); a slide already marked keeps its kind. The plugin HookContext (plugins/hook.py, plugin_api.HookContext) offers both, so the Claude plugin's hook can take a snapshot before and after a Bash call; a plugin on an older SlideMage checks hasattr first. tests/test_ai_review.py, tests/test_plugin_host.py and the API snapshot tests/fixtures/plugin_api_1.json cover it.
+
+Fixed (issue #85: a folder update moved a project inside the program folder to "<folder>.old", and the next start deleted it): updater.stage_folder_update() refuses while a project (a folder with slide_ids.csv, not counting the bundled
+example in the program's own _internal folder) lies in the install folder or in
+the "<folder>.old" an earlier update left; SlideMage and SlideMage Presenter both stage through it, so the swap helper
+never moves a project and never deletes a leftover folder that holds one. updater.remove_leftover_folder() keeps a
+"<folder>.old" that holds projects, logs it and returns them; the main window then names them in a warning. New tests
+in tests/test_updater_folder.py.
+
+Fixed (saves, version actions and Undo could overwrite a change made elsewhere, and a version that failed halfway left incomplete files): fileio.write_texts() is the one guarded writer for authored text: a process-wide lock around check, write and rollback, a write stamp, exclusive creation of new files (staged, then os.link; an exclusive open where the volume has no hard links), rollback in reverse that stops at the first file someone else changed, and PartialWriteError, which is also logged. deck_editor.apply(), slide saves and autosave, the first freeze, Patch, Overwrite, Restore, header regeneration, translation-link maintenance and image-reference rewrites go through it. The Source editor keeps the exact loaded or last-saved text; backups and freezes are built from it. deck_editor.DeckUndo is a (label, edits) entry of committed pairs; Undo checks every affected buffer and reverses the entry in one write. Removed slide_source.check_fresh, the copy2 backup and freeze paths, the plus-insensitive disk guard, restore_deck_text and the separate restore_final_flag write.
+
+Fixed (a failure while adding a slide to a deck could leave a second copy of the slide behind, and Import and Add block could not be undone): Shared, captured ID drawing, CSV appending and deck splicing (slide_ids.py, deck_editor.py, slide_add.py) replace per-route code. Plugin insertion and the assistant's create_slide commit slides, deck and registry in one write; the Add sheet, add_slide and task-bubble translation keep a registered slide and retry insertion only, against the original deck path. Failures after a commit are reported as committed. A translation backlink in an unsaved source buffer is one guarded editor patch after the disk writes. Import splices the deck and appends the CSV once and publishes media exclusively; import and Add-block record exact Undo. Bibliography, topic-block metadata, bundled CSV merging, new decks and assistant file writes use the guarded writer. Removed the plugin's CSV snapshot-and-restore loop and the assistant's manual rollback tree.
+
+Fixed (the preview could show an old picture under the label of the slide or reveal step you had just selected): Every preview result carries the pane ticket, the request, the lookup status and the record that supplied the pixels (ui/workspace/preview_view.py, preview_model.py, preview_requests.py). One function picks the page for the selected step at display time and paints it with its label; the reveal bar no longer paints. A pending selection shows Loading, prefetch only warms the decode cache, a fresh lookup replaces the label even when the pixels are identical, reveal scans are keyed by content hash and a batch result keeps its original ticket. The reveal queue reuses the foreground request when its PDF already has every step. Removed _awaiting_step, keep_dimmed and the equal-pages early return.
+
+Fixed (direct request: the preview image flickered at every keystroke in the Source view in Split view): After an edit the preview dropped the slide's page for a "Loading…" message while the check of the edited text was out,
+and showed it again afterwards, at every pause between keystrokes. While a check is out, the page already on show for the
+slide, view and language now stays on the screen marked "Source changed" (preview_view._show_selected_page); the message
+still appears when another slide is shown or there is no page to keep. Test in test_preview_queue.py.
+
+Fixed (direct request: the Update Version question came after the next slide was already shown): Leaving an edited slide in the slide list asked about Update Version only after the focus had moved. State.set_focused_slide
+now calls a `leave_check` just before another slide takes the focus; the centre writes the slide's pending edits and asks
+then, so the old slide stays on show until the answer and the new one appears after it. The Update Version itself still
+runs right after the switch (the list is mid-selection). Opening a file, switching decks, rescans and closing tabs or the
+window keep asking afterwards, as before. Test in test_centre_gui.py.
+
+Fixed (direct request: the preview still flickered a little while typing in the Source view): The first fix kept only the page held in the display cache. The render of the edited text (shown after the typing
+pause) is a temporary page that the cache does not hold, so the next keystroke still swapped it for the Loading message.
+The pane now remembers what its page was rendered from (`_shown_page`: slide, view, language, text hash) and keeps that
+page, marked "Source changed", while a check is out and the text differs. Test in test_preview_queue.py.
+
+Fixed (direct request: Jürgen did not understand what the slide list's Visibility > Reveal steps… item does): The slide list's Call as item "Reveal steps…" is now "Only some reveal steps…" (slide_list.py VARIANT_TITLES and its tip), and its box opens with 1- (all steps) instead of 1, so choosing it no longer cuts a slide to its first step before the user typed anything. The box's title and text say what the list means (1- all, 1 only the first, 1,2, 2-, 1-2,4). The README and the message in deck_editor.step_edit_problem name the item by its new label. tests/test_slide_list_gui.py checks the default.
+
+Fixed (direct request: the rows of a slidestep call, such as the Outline, never had a thumbnail): A \slidestep that lists steps is not a "complete" preview, and render_lookup.select answered "missing" for it before
+it looked in the store, so the row said "Render this slide in the selected view" and no render could ever fill it. The
+store does hold the render of such a unit with every step as a page. preview_thumbnails now asks for it
+(`whole_slide` in the request) and shows the page of the last step the call lists: step_thumbnail shrinks that page like
+the store's own thumbnail of the last page (made once, kept under .build/step-thumbnails; the last page uses the
+store's thumb.webp). The note says "step 2 of 4 of the whole slide". Other incomplete previews (\slidefinal, a slide with
+its own frame spec) are unchanged. Test in test_preview_thumbnails.py.
+
+NEW:
+- Replacing a duplicate slide by its original is refused when a plugin (an exam bank, say) still refers to the duplicate, and the message names the plugin and the place.
+- If a plugin cannot check (a bank folder is offline), the replacement is refused with the plugin's reason instead of going ahead.
+- Update version, Overwrite, Save as new, Revert and Make this the current version no longer save your editor for you: with unsaved edits they ask you to save first, so Cancel changes nothing.
+- If a slide or deck changes while a version dialog is open, the action stops and offers to open the dialog again.
+- Revert in the Preview acts on the selected slide and is undone with one Ctrl+Z.
+- Update version leaves the decks' calls as they are unless you choose otherwise, and offers Keep only for a version that exists.
+- Save as new switches only the files you tick, also when a deck and a block have the same name, and never changes examples inside comments or verbatim.
+- After Save as new, Undo switched calls puts every switched deck back in one step.
+- Every deck that uses the slide gets a line: follows the edited slide, keeps a version, keeps a version whose content is replaced, or switches to the new slide.
+- Overwrite lists every deck pinned to the version before you confirm.
+- Slide → Rename slide… and Slide → Delete slide… sit around Remove from the deck.
+- Tools → Pick color from screen… lets you click any pixel on the screen; its hex colour is copied to the clipboard.
+- The footer shows the language in lower case, for example "v1.0.0en".
+- Status text under the preview no longer sits on a black pill in dark mode.
+- Clicking the "Not reviewed" check in the slide list marks the slide reviewed without switching to it.
+- Overwrite no longer asks for confirmation when no other deck, pinned call or translation is involved.
+- Search and replace in the .bib is there as soon as you open it; Slide and deck sources still open it with Ctrl+F or Ctrl+H.
+- Add slides and sections from the right-click menu of a slide or a section, or with the Add slide… command.
+- Needs the Claude plugin release that watches Claude Code's shell commands.
+- An update refuses to start while a project lies inside the program folder, and says which projects to move.
+- A project an earlier update moved into the old program folder is kept there, and SlideMage tells you where it is.
+- A save no longer overwrites a change another program made to the file a moment before; it reports the conflict.
+- A version that fails halfway leaves complete files behind, never a half-written version.
+- Undo of a deck edit refuses when the deck has changed since, instead of discarding that change.
+- If adding a slide to a deck fails, the new slide stays in the library and adding it again only inserts it, without a second copy.
+- A failure after the slide was added is reported as a warning, not as "not added".
+- Import and Add block can be undone again; Undo removes the deck calls and keeps the slides in the library.
+- Switching slides or reveal steps while rendering no longer shows an old picture under the new slide's name; it shows Loading until the right page is there.
+- A picture from an earlier version or the instructor reference is labelled as such.
+- The preview keeps showing the slide, marked "Source changed", while it catches up with what you type.
+- When you move away from a slide you changed, SlideMage asks about a new version first and then shows the next slide.
+- The preview keeps showing the latest page, marked "Source changed", until the next one is ready.
+- The box that asks which steps to show opens with all steps (1-) and explains what you can type.
+- A row of a \slidestep shows the page of its last step, once the slide has been rendered in that view.
