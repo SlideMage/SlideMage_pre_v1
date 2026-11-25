@@ -304,5 +304,5 @@ def test_minimal_replacement_reports_utf16_offsets():
 
 
 def test_insert_menu_offers_final_state_for_students():
-    entry = next(i for i in le.INSERT_COMMANDS if i.label == "\SMFinalStateForStudents")
-    assert le.insert_edit(entry, "", "") == le.Edit("\SMFinalStateForStudents", len("\SMFinalStateForStudents"))
+    entry = next(i for i in le.INSERT_COMMANDS if i.label == "\\SMFinalStateForStudents")
+    assert le.insert_edit(entry, "", "") == le.Edit("\\SMFinalStateForStudents", len("\\SMFinalStateForStudents"))

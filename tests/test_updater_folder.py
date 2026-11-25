@@ -6,19 +6,12 @@ import subprocess
 import sys
 import textwrap
 import time
-import zipfile
 from pathlib import Path
 
 import pytest
 
 from slidemage import updater
-
-
-def make_zip(path, files):
-    with zipfile.ZipFile(path, "w") as archive:
-        for name, data in files.items():
-            archive.writestr(name, data)
-    return path
+from conftest import make_zip
 
 
 def test_the_asset_follows_the_flavour_of_the_installation(monkeypatch):

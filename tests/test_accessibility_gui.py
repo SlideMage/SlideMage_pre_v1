@@ -27,6 +27,7 @@ from conftest import build_window, qapp as qapp  # noqa: F401 -- a fixture
 from slidemage.ui.kit.fonts import load_fonts
 from slidemage.ui.workspace.ai_work import RunningWork
 from test_deck_settings_gui import TEMPLATES, make_deck
+from conftest import focus_on
 
 
 @pytest.fixture
@@ -65,14 +66,6 @@ class Work:
         self.running = True
         self.item = lambda: RunningWork("A task", "Fake route", False, lambda: None)
         monkeypatch.setattr(window.assistant.chat, "running_work", lambda: [self.item()] if self.running else [])
-
-
-def focus_on(window, widget):
-    window.activateWindow()
-    QApplication.processEvents()
-    widget.setFocus(Qt.FocusReason.TabFocusReason)
-    assert QApplication.focusWidget() is widget
-    return widget
 
 
 def tab(times: int = 1, *, back: bool = False) -> list[QWidget]:

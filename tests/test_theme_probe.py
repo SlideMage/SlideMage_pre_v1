@@ -19,6 +19,8 @@ from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
 from slidemage.ui.workspace.theme_form import ThemeForm
 from slidemage.ui.workspace.theme_sample_view import ThemeSampleView
+from conftest import sample_pdf
+from conftest import wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "latex" / "SlideMage_template_slidemage.tex"
@@ -153,25 +155,6 @@ def test_a_real_probe_finds_the_block_titles_and_the_code_panel():
 
 
 # --- the panel and the form -------------------------------------------------------------------------------------------
-
-def sample_pdf(path: Path, pages: int = 3) -> Path:
-    doc = pymupdf.open()
-    for _ in range(pages):
-        doc.new_page(width=160, height=90)
-    doc.save(path)
-    doc.close()
-    return path
-
-
-def wait_for(qapp, condition, tries=300):
-    import time
-    for _ in range(tries):
-        qapp.processEvents()
-        if condition():
-            return True
-        time.sleep(0.01)
-    return False
-
 
 def make_view(tmp_path, pages_with_role=(3,)):
     editor = LatexPlainTextEdit(ThemeManager())

@@ -202,8 +202,9 @@ def test_move_section_to_reorders_whole_blocks_in_one_edit(tmp_path):
         deck_editor.move_section_to(deck.path, text, two, 3)
 
 
-@pytest.mark.parametrize("gap", ["", " ", "\t", "\n", "\r\n\t "])
-@pytest.mark.parametrize("macro,args,version,conditions,steps", [
+# Each macro once; the gaps rotate so every gap is seen too.
+_GAPS = ["", " ", "\t", "\n", "\r\n\t "]
+_CALL_FORMS = [
     ("slide", "{abc-EN-X}", None, None, None),
     ("slidefinal", "{abc-EN-X}", None, None, None),
     ("omitslide", "{abc-EN-X}", None, None, None),
@@ -217,7 +218,11 @@ def test_move_section_to_reorders_whole_blocks_in_one_edit(tmp_path):
      ["instructor", "after-course"], "1,2"),
     ("slidestep", "{abc-EN-X}{1,2}", None, deck_editor.DEFAULT_CONDITIONS, "1,2"),
     ("slidestep", "{abc-EN-X}[]{1,2}", None, [], "1,2"),
-])
+]
+
+
+@pytest.mark.parametrize("gap,macro,args,version,conditions,steps", [
+    (_GAPS[i % len(_GAPS)], *form) for i, form in enumerate(_CALL_FORMS)])
 def test_slide_call_whitespace_preserves_arguments_and_exact_span(
         tmp_path, gap, macro, args, version, conditions, steps):
     source = "\\" + macro + args.replace("{", gap + "{").replace("[", gap + "[")

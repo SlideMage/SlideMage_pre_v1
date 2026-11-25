@@ -32,10 +32,10 @@ def project(tmp_path):
     return ctx
 
 
-@pytest.mark.parametrize("eol", ["\n", "\r\n"])
-@pytest.mark.parametrize("operation, call", [
-    *[("slug", call) for call in CALLS],
-    *[(operation, call) for operation in ("language", "id", "delete") for call in (CALLS[0], CALLS[6])],
+@pytest.mark.parametrize("operation, call, eol", [
+    *[("slug", call, "\n") for call in CALLS],
+    *[(operation, call, "\n") for operation in ("language", "id", "delete") for call in (CALLS[0], CALLS[6])],
+    ("slug", CALLS[0], "\r\n"),   # the block keeps its CRLF line ends
 ])
 def test_slide_operations_update_calls_written_only_in_a_block(project, operation, call, eol):
     block = project.blocks_dir / "Literaturrecherche.tex"

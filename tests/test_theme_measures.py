@@ -18,6 +18,7 @@ from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
 from slidemage.ui.workspace.theme_form import ThemeForm
 from slidemage.ui.workspace.theme_sample_view import ThemeSampleView
+from conftest import wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "latex" / "SlideMage_template_slidemage.tex"
@@ -70,16 +71,6 @@ def test_a_render_brings_its_geometry():
     assert geometry["SMTopMargin"] == pytest.approx(41.58, abs=0.01)
     assert 0 < geometry["SMTitleBarBottom"] < geometry["SMTopMargin"]
     assert geometry["page_width"] == pytest.approx(453.54, abs=0.1) and geometry["SMTextMarginLeft"] > 0
-
-
-def wait_for(qapp, condition, tries=300):
-    import time
-    for _ in range(tries):
-        qapp.processEvents()
-        if condition():
-            return True
-        time.sleep(0.01)
-    return False
 
 
 def test_the_slides_mark_a_focused_length(qapp, tmp_path):

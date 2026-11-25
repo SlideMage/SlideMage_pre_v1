@@ -30,6 +30,7 @@ FIXTURE = FIXTURES / "sample-format"
 ASSET = FIXTURES / "sample-1.0.0.smcite"
 sys.path.insert(0, str(REPO / "tools"))
 import make_citation_package  # noqa: E402
+from conftest import zip_members
 
 BS = chr(92)
 TOML = (FIXTURE / "citation.toml").read_text(encoding="utf-8")
@@ -138,17 +139,10 @@ def test_hidden_files_are_skipped_only_when_asked(folder):
 # -- packing and installing
 
 
-def _members(path):
-    """name -> content with line endings normalised to LF (the checkout's eol setting must not matter)."""
-    with zipfile.ZipFile(path) as zf:
-        infos = zf.infolist()
-        return {i.filename: zf.read(i).replace(b"\r\n", b"\n") for i in infos}, [i.filename for i in infos]
-
-
 def test_the_fixture_asset_is_the_packed_fixture_folder(tmp_path):
     # Compared member by member with line endings normalised: .gitattributes checks text files out as CRLF
     # (the packer stores the working copy's bytes), while the stored asset was packed from either ending.
-    assert _members(make_citation_package.pack(FIXTURE, tmp_path)) == _members(ASSET)
+    assert zip_members(make_citation_package.pack(FIXTURE, tmp_path)) == zip_members(ASSET)
     expected = (FIXTURES / "sample-1.0.0.smcite.sha256").read_text(encoding="utf-8").split()[0]
     assert hashlib.sha256(ASSET.read_bytes()).hexdigest() == expected
 

@@ -18,6 +18,8 @@ from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
 from slidemage.ui.workspace.theme_sample_view import ThemeSampleView, pdf_pages
 from slidemage.ui.workspace.window import WorkspaceWindow
+from conftest import sample_pdf
+from conftest import wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 GRAYSCALE = ROOT / "latex" / "SlideMage_template_grayscale.tex"
@@ -63,15 +65,6 @@ def test_the_sample_deck_compiles_in_each_mode():
 
 # --- the panel --------------------------------------------------------------------------------------------------------
 
-def sample_pdf(path: Path, pages: int = 3) -> Path:
-    doc = pymupdf.open()
-    for _ in range(pages):
-        doc.new_page(width=160, height=90)
-    doc.save(path)
-    doc.close()
-    return path
-
-
 def make_view(tmp_path, text=None, render=None):
     editor = LatexPlainTextEdit(ThemeManager())
     editor.set_text(text if text is not None else GRAYSCALE.read_text(encoding="utf-8").replace("\r\n", "\n"))
@@ -82,16 +75,6 @@ def make_view(tmp_path, text=None, render=None):
         return theme_sample.SampleResult(sample_pdf(tmp_path / f"s{len(calls)}.pdf"), "", mode)
     view = ThemeSampleView(editor, "probe", SimpleNamespace(root=tmp_path), render or fake)
     return editor, view, calls
-
-
-def wait_for(qapp, condition, tries=200):
-    import time
-    for _ in range(tries):
-        qapp.processEvents()
-        if condition():
-            return True
-        time.sleep(0.01)
-    return False
 
 
 def test_the_panel_offers_the_modes_and_renders_when_shown(qapp, tmp_path):
@@ -218,7 +201,7 @@ def test_the_progress_bars_track_follows_the_slide_background():
     """v0.16.30: the track behind a progress bar was mixed into white, a light band on a dark slide; it is mixed into
     the canvas now (the same in a light mode)."""
     text = (ROOT / "latex" / "SlideMage_template_slidemage.tex").read_text(encoding="utf-8")
-    text = text.replace("\input{SlideMage_base}", "\SMProgressBarPosition{foot}\n\input{SlideMage_base}", 1)
+    text = text.replace("\\input{SlideMage_base}", "\\SMProgressBarPosition{foot}\n\\input{SlideMage_base}", 1)
     tracks = {}
     for mode in ("", "dark"):
         result = theme_sample.render(EXAMPLE_PROJECT, text, "track", mode)

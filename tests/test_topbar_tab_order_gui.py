@@ -14,14 +14,7 @@ from PySide6.QtWidgets import QApplication, QWidget
 
 from conftest import qapp as qapp  # noqa: F401 -- a fixture
 from test_ai_routes_ui_gui import window as window  # noqa: F401 -- a fixture
-
-
-def focus_on(window, widget: QWidget) -> QWidget:
-    window.activateWindow()
-    QApplication.processEvents()
-    widget.setFocus(Qt.FocusReason.TabFocusReason)
-    assert QApplication.focusWidget() is widget
-    return widget
+from conftest import focus_on
 
 
 def tab(times: int = 1, *, back: bool = False) -> list[QWidget]:

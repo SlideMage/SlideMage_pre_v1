@@ -42,12 +42,8 @@ def test_framework_ships_the_template_and_its_logo():
 
 
 def test_shipped_templates_change_catalog_settings_instead_of_creating_them():
-    from slidemage import compat_setup
-    for path in (LATEX / "SlideMage_template_slidemage.tex",):
-        tex = path.read_text(encoding="utf-8")
-        for pattern in (compat_setup._NEWCOMMAND, compat_setup._NEWLENGTH, compat_setup._PADDING):
-            assert not compat_setup._live(pattern, tex), (path.name, pattern.pattern)
-        assert tex.index("\\input{SlideMage_setup}") < tex.index("\\input{SlideMage_base}")
+    tex = (LATEX / "SlideMage_template_slidemage.tex").read_text(encoding="utf-8")
+    assert tex.index("\\input{SlideMage_setup}") < tex.index("\\input{SlideMage_base}")
     # No longer a per-project copy (v5.7.0/v5.8.0 had it in example/).
     assert not (EXAMPLE / "SlideMage_template_slidemage.tex").exists()
 

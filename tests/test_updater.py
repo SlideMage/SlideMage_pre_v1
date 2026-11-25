@@ -4,11 +4,11 @@ import io
 import json
 import os
 import urllib.error
-import zipfile
 
 import pytest
 
 from slidemage import updater
+from conftest import make_zip
 
 
 def test_version_comparison():
@@ -25,20 +25,13 @@ def test_version_comparison():
     assert not updater.is_newer("nightly", "v3.29.5")
 
 
-def _zip(path, files):
-    with zipfile.ZipFile(path, "w") as archive:
-        for name, data in files.items():
-            archive.writestr(name, data)
-    return path
-
-
 def test_install_replaces_binary_and_extra_files(tmp_path):
     install_dir = tmp_path / "app"
     install_dir.mkdir()
     exe = install_dir / "MySlideMage"  # renamed by the user
     exe.write_bytes(b"old binary")
     (install_dir / "icon.svg").write_text("old icon")
-    zip_path = _zip(tmp_path / "update.zip", {
+    zip_path = make_zip(tmp_path / "update.zip", {
         "SlideMage": b"new binary", "icon.svg": "new icon", "../escape.txt": "flat",
     })
 
@@ -63,7 +56,7 @@ def test_install_replaces_binary_and_extra_files(tmp_path):
 def test_install_refuses_zip_without_binary(tmp_path):
     exe = tmp_path / "SlideMage"
     exe.write_bytes(b"old binary")
-    zip_path = _zip(tmp_path / "update.zip", {"readme.txt": "nothing useful"})
+    zip_path = make_zip(tmp_path / "update.zip", {"readme.txt": "nothing useful"})
     with pytest.raises(updater.UpdateError):
         updater.install_zip(zip_path, exe, "SlideMage")
     assert exe.read_bytes() == b"old binary"
@@ -375,7 +368,7 @@ def _three_files(tmp_path):
     exe.write_bytes(b"old binary")
     (install_dir / "icon.svg").write_bytes(b"old icon")
     (install_dir / "slidemage.desktop.template").write_bytes(b"old template")
-    zip_path = _zip(tmp_path / "update.zip", {
+    zip_path = make_zip(tmp_path / "update.zip", {
         "SlideMage": b"new binary", "icon.svg": b"new icon", "slidemage.desktop.template": b"new template",
     })
     return install_dir, exe, zip_path
@@ -436,7 +429,7 @@ def test_a_successful_install_keeps_only_the_executables_old_copy(tmp_path):
 def test_two_members_with_the_same_file_name_are_refused(tmp_path):
     install_dir, exe, _ = _three_files(tmp_path)
     before = _state(install_dir)
-    zip_path = _zip(tmp_path / "dup.zip", {"SlideMage": b"x", "a/icon.svg": b"1", "b/icon.svg": b"2"})
+    zip_path = make_zip(tmp_path / "dup.zip", {"SlideMage": b"x", "a/icon.svg": b"1", "b/icon.svg": b"2"})
     with pytest.raises(updater.UpdateError, match="icon.svg"):
         updater.install_zip(zip_path, exe, "SlideMage")
     assert _state(install_dir) == before

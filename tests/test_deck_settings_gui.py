@@ -305,7 +305,7 @@ def test_saving_changed_tags_writes_them_and_the_settings_in_one_go(tmp_path, mo
         deck_groups=DEFAULT_GROUPS, refresh_open_deck_editors=lambda: None, reload_decks=lambda: None)
     deck_actions.on_deck_settings(window, deck)
     written = deck.path.read_text(encoding="utf-8")
-    assert f"\decktags{{{tag}}}" in written and "%% SlideMage open PDF: presenter" in written
+    assert f"\\decktags{{{tag}}}" in written and "%% SlideMage open PDF: presenter" in written
     assert any("Tagged" in line for line in logged)
 
 

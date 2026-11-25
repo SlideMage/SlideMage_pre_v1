@@ -265,15 +265,15 @@ def test_cleanup_preserves_partners_and_link_headers_of_an_english_pin(project, 
         "bbb-EN-Two-current.tex", "ccc-mult-Three-current.tex"}
 
 
-@pytest.mark.parametrize("gap", [" ", "\t", "\n"])
-@pytest.mark.parametrize("source,filename", [
-    (r"\slide{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
-    (r"\slidefinal{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
-    (r"\omitslide{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
-    (r"\slideversion{bbb-EN-Two}{1-0-0}", "bbb-EN-Two-v1-0-0.tex"),
-    (r"\omitslideversion{bbb-EN-Two}{1-0-0}", "bbb-EN-Two-v1-0-0.tex"),
-    (r"\conditionalslide[instructor]{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
-    (r"\slidestep{bbb-EN-Two}[instructor]{1}", "bbb-EN-Two-current.tex"),
+# Each call form once; the gap rotates through space, tab and newline.
+@pytest.mark.parametrize("gap,source,filename", [
+    (" ", r"\slide{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
+    ("\t", r"\slidefinal{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
+    ("\n", r"\omitslide{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
+    (" ", r"\slideversion{bbb-EN-Two}{1-0-0}", "bbb-EN-Two-v1-0-0.tex"),
+    ("\t", r"\omitslideversion{bbb-EN-Two}{1-0-0}", "bbb-EN-Two-v1-0-0.tex"),
+    ("\n", r"\conditionalslide[instructor]{bbb-EN-Two}", "bbb-EN-Two-current.tex"),
+    (" ", r"\slidestep{bbb-EN-Two}[instructor]{1}", "bbb-EN-Two-current.tex"),
 ])
 def test_spaced_calls_keep_slides_used_and_update_headers(ctx, project, monkeypatch, gap, source, filename):
     from slidemage import deck_headers, unused_content

@@ -18,7 +18,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QLabel, QMessageBox, QScrollArea, QWidget
+from PySide6.QtWidgets import QLabel, QScrollArea, QWidget
 
 from conftest import build_window, command_context, filled_menu, make_project, qapp as qapp, wait_until
 from slidemage.plugins import catalogue, installer, loader, session
@@ -31,6 +31,7 @@ from slidemage.ui.dialogs.settings import PLUGINS
 from slidemage.ui.dialogs.settings_plugins import InstalledRow, PluginsTab
 from slidemage.ui.kit import kit_qss as q
 from slidemage.ui.kit.theme import ThemeManager
+from conftest import answer
 
 FIXTURES = Path(__file__).parent / "fixtures" / "plugins"
 PACKAGES = ("hello", "raises", "future_api", "needs_newer")
@@ -142,17 +143,6 @@ def fake_download(monkeypatch, source):
 
     monkeypatch.setattr(installer, "download", download)
     return calls
-
-
-def answer(monkeypatch, yes):
-    asked = []
-
-    def question(parent, title, text, *a, **k):
-        asked.append(text)
-        return QMessageBox.StandardButton.Yes if yes else QMessageBox.StandardButton.No
-
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
-    return asked
 
 
 def idle(tab):

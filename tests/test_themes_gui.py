@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 import pytest
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QMessageBox, QWidget
+from PySide6.QtWidgets import QWidget
 
 from conftest import qapp as qapp, wait_until
 from slidemage import themes
@@ -24,6 +24,7 @@ from slidemage.ui.kit.theme import ThemeManager
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tools"))
 import make_theme_package  # noqa: E402
+from conftest import answer
 
 
 @pytest.fixture(autouse=True)
@@ -51,17 +52,6 @@ def package(tmp_path):
     folder = tmp_path / "src" / "sample-theme"
     shutil.copytree(REPO / "tests" / "fixtures" / "theme_package" / "sample-theme", folder)
     return make_theme_package.pack(folder, tmp_path / "dist")
-
-
-def answer(monkeypatch, yes):
-    asked = []
-
-    def question(parent, title, text, *a, **k):
-        asked.append(text)
-        return QMessageBox.StandardButton.Yes if yes else QMessageBox.StandardButton.No
-
-    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
-    return asked
 
 
 def idle(tab):

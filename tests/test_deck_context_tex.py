@@ -7,12 +7,12 @@ from __future__ import annotations
 import shutil
 import time
 
-import pymupdf
 import pytest
 
 from conftest import EXAMPLE
 from slidemage import compile_records, compiler, deck_context, deck_editor, deck_scan, preview_target
 from slidemage.project import ProjectContext, _ignore_template_build_output
+from conftest import pages_text
 
 pytestmark = [pytest.mark.skipif(shutil.which("latexmk") is None or shutil.which("lualatex") is None,
                                  reason="needs a TeX installation"),
@@ -52,11 +52,6 @@ def tiny(tmp_path_factory):
         time.sleep(1)                                    # the record is written when the PDF has been published
     assert compile_records.read_record(ctx.build_dir, job.jobname) is not None
     return ctx, deck_file
-
-
-def pages_text(pdf):
-    with pymupdf.open(pdf) as doc:
-        return [page.get_text().replace("\n", " ") for page in doc]
 
 
 def call_of(deck, slide_id):

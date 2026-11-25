@@ -52,13 +52,6 @@ def installed_sample(tmp_path, repo_folder):
     themes.install_file(make_theme_package.pack(repo_folder, tmp_path / "dist"))
 
 
-@pytest.fixture
-def project_dir(tmp_path):
-    root = tmp_path / "project"
-    root.mkdir()
-    return root
-
-
 # -- the setting
 
 def test_a_folder_with_the_template_can_be_the_source_folder(repo_folder, installed_sample, tmp_path):

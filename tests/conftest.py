@@ -1,7 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
 import atexit
+import importlib.util
 import os
+import sys
+import zipfile
 import shutil
 import tempfile
 import time
@@ -24,8 +27,10 @@ os.environ.setdefault("SLIDEMAGE_NO_STALL_MONITOR", "1")        # the stall moni
 os.environ.setdefault("SLIDEMAGE_NO_BACKGROUND_PREVIEWS", "1")      # a window under test renders nothing by itself
 
 
+import pymupdf  # noqa: E402
 import pytest  # noqa: E402 -- after the environment setup above
 from PySide6.QtCore import QCoreApplication, Qt  # noqa: E402
+from PySide6.QtWidgets import QApplication, QMessageBox  # noqa: E402
 
 # Qt WebEngine (the Claude Code terminal) needs this before any QApplication exists, as the real app sets it.
 QCoreApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
@@ -513,3 +518,82 @@ def fake_routes(_fresh_ai_session):
     routes.register(local)
     routes.register(cloud)
     return SimpleNamespace(local=local, cloud=cloud)
+
+
+# -- helpers shared by several test files --------------------------------------
+
+
+def answer(monkeypatch, yes):
+    asked = []
+
+    def question(parent, title, text, *a, **k):
+        asked.append(text)
+        return QMessageBox.StandardButton.Yes if yes else QMessageBox.StandardButton.No
+
+    monkeypatch.setattr(QMessageBox, "question", staticmethod(question))
+    return asked
+
+
+def sample_pdf(path: Path, pages: int = 3) -> Path:
+    doc = pymupdf.open()
+    for _ in range(pages):
+        doc.new_page(width=160, height=90)
+    doc.save(path)
+    doc.close()
+    return path
+
+
+def wait_for(qapp, condition, tries=300):
+    for _ in range(tries):
+        qapp.processEvents()
+        if condition():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def load_tool(name: str):
+    path = _REPO_ROOT / "tools" / f"{name}.py"
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module          # a dataclass looks its module up
+    sys.path.insert(0, str(path.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(path.parent))
+    return module
+
+
+def pages_text(pdf):
+    with pymupdf.open(pdf) as doc:
+        return [page.get_text().replace("\n", " ") for page in doc]
+
+
+def make_zip(path, files):
+    with zipfile.ZipFile(path, "w") as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+    return path
+
+
+def zip_members(path):
+    """name -> content with line endings normalised to LF (the checkout's eol setting must not matter)."""
+    with zipfile.ZipFile(path) as zf:
+        infos = zf.infolist()
+        return {i.filename: zf.read(i).replace(b"\r\n", b"\n") for i in infos}, [i.filename for i in infos]
+
+
+def focus_on(window, widget):
+    window.activateWindow()
+    QApplication.processEvents()
+    widget.setFocus(Qt.FocusReason.TabFocusReason)
+    assert QApplication.focusWidget() is widget
+    return widget
+
+
+@pytest.fixture
+def project_dir(tmp_path):
+    root = tmp_path / "project"
+    root.mkdir()
+    return root

@@ -15,7 +15,6 @@ from slidemage.project import ProjectContext
 from PySide6.QtWidgets import QMessageBox, QPlainTextEdit
 from conftest import SLIDE_TEXT, build_window, wait_until as _wait_until
 from fake_chat import FakeChatSurface, FakeTaskRunner
-from PySide6.QtWidgets import QApplication
 from slidemage.deck_scan import scan_decks
 
 from slidemage.slide_source import read_slide_source
@@ -26,6 +25,7 @@ from slidemage.ai.agent_types import EDIT_AUTO
 from slidemage.ui.kit.widgets import Button, ModalSheet
 from slidemage.ui.workspace import task_card_model as card_model
 from slidemage.ui.workspace import task_bubbles as tasks_module
+from assistant_accessibility_helpers import pump
 
 
 
@@ -39,14 +39,6 @@ GERMAN_NAME = "-DE-"
 
 
 wait_until = partial(_wait_until, seconds=20)
-
-
-def pump(seconds=0.0):
-    end = time.monotonic() + seconds
-    QApplication.processEvents()
-    while time.monotonic() < end:
-        QApplication.processEvents()
-        time.sleep(0.005)
 
 
 IMAGE_ANSWER = {"short": "A bar chart.", "long": "Two bars: A is higher than B.",

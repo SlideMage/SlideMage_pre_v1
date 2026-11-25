@@ -46,13 +46,6 @@ def template(root: Path, key: str, header: str = "") -> Path:
     return path
 
 
-@pytest.fixture
-def project_dir(tmp_path):
-    root = tmp_path / "project"
-    root.mkdir()
-    return root
-
-
 # -- the list
 
 def test_the_projects_templates_are_its_personal_themes(project_dir):
