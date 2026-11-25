@@ -501,7 +501,8 @@ def capture(ctx: ProjectContext, action: str, paths, *, jobs=(), approved: Propo
         read(path)
     scanned = _revision_decks(ctx, read, jobs)
     occurrences = tuple((deck.path, call) for deck, calls in scanned for call in calls)
-    choose_calls = action in ("patch", "minor", "major", "update", "new_slide")
+    # "overwrite" too: whether other decks (or pinned calls, or translations) are affected decides if it asks
+    choose_calls = action in ("patch", "minor", "major", "update", "new_slide", "overwrite")
     codes = languages.project_languages(ctx, reader=read).codes if choose_calls or jobs else ()
     changed = _job_slides(ctx, jobs, scanned, read, codes, compiling=action == "compile") if jobs else ()
 

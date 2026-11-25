@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
@@ -36,6 +36,7 @@ from PySide6.QtWidgets import (
 )
 
 from ...ai import routes
+from . import color_picker
 from .version_bar import VersionState
 from ... import languages, latex_edit, slide_templates, slide_versioning, theme_colors, view_themes
 from ...latex_edit import (ASKS, INSERT_BLOCK_COMMANDS, INSERT_EXTERNAL_COMMANDS, INSERT_LIST_COMMANDS,
@@ -81,6 +82,7 @@ class SourcePane(Surface):
     def __init__(self, app) -> None:
         super().__init__()
         self.app = app
+        self._color_picker = None        # the open screen color picker (color_picker.py)
         self._files: dict[Path, SourceFile] = {}
         self._held: dict[Path, int] = {}    # files a tab needs, and how many do: not dropped when out of view
         self._current: Optional[SourceFile] = None
@@ -760,6 +762,9 @@ class SourcePane(Surface):
         if routes.all():
             menu.add_item("chat", "Ask the chat…", meta="about this slide", enabled=file.is_slide,
                           tip="Ask the AI chat a question about this slide")
+        menu.add_item("color", "Pick color from screen…", meta="hex to clipboard",
+                      tip="Click any pixel on the screen: its hex color is shown and copied to the clipboard. "
+                          "Arrow keys move one pixel, Esc cancels.")
         menu.triggered.connect(self._on_tool_chosen)
         self._popup(menu, self._tools_button)
 
@@ -768,6 +773,20 @@ class SourcePane(Surface):
             self.reindent()
         elif key == "chat":
             self.app.focus_chat()
+        elif key == "color":
+            self.pick_color()
+
+    def pick_color(self) -> None:
+        """Tools → Pick color from screen: the picked pixel's "#RRGGBB" is copied to the clipboard and said."""
+        def done(color: Optional[str]) -> None:
+            self._color_picker = None
+            if color is None:
+                return
+            QGuiApplication.clipboard().setText(color)
+            self.app.log(f"Picked color {color} (copied to the clipboard)")
+            self.app.toast.show_message(f"{color} copied to the clipboard", timeout_ms=6000)
+
+        self._color_picker = color_picker.pick_color(done)     # kept alive until it ends
 
     def reindent(self) -> None:
         file = self._current

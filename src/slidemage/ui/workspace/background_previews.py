@@ -438,6 +438,7 @@ class BackgroundPreviews(QObject):
         self.store: Optional[render_store.RenderStore] = None
         self.renderer: Optional[BackgroundRenderer] = None
         self.chip = Chip("", "info", pressable=True, parent=central)
+        self.chip.setProperty("plain", True)      # a muted status is text on the card, not a black pill in dark mode
         self.chip.hide()
         self.chip.clicked.connect(self.show_status)
         self.dial = Dial(central, tokens=lambda: window.theme.tokens)
