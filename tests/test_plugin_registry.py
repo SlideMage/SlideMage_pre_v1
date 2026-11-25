@@ -45,13 +45,8 @@ def test_rules():
         r.add_slide_reference_check(lambda ids: [])
 
 
-def test_services_not_in_base():
-    with pytest.raises(NotImplementedError):
-        make().cache_dir()
-
-
-def test_reading_calls_are_not_in_base():
+def test_host_services_require_a_full_host():
     r = make()
-    for call in (r.project_root, r.deck_slides, r.slide_source, r.open_slide, r.deck_output_folder):
+    for call in (r.project_root, r.deck_slides, r.slide_source, r.open_slide, r.deck_output_folder, r.cache_dir):
         with pytest.raises(NotImplementedError):
             call()

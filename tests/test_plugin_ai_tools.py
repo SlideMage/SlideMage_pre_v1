@@ -7,11 +7,13 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from conftest import make_project
 
 from slidemage import plugin_api, project
+from slidemage.ai.agent_types import ToolCall
 from slidemage.ai.tools import CLAUDE_CODE_TOOLS, ToolBox
 from slidemage.plugins.host import PluginHost
 from slidemage.plugins.manifest import read_manifest
@@ -31,6 +33,7 @@ def test_ai_tools_is_the_claude_code_toolbox(host):
     assert isinstance(box, ToolBox)
     assert [s.name for s in box.specs] == [t.spec.name for t in CLAUDE_CODE_TOOLS]
     assert box.ctx.scope == "slide" and box.ctx.focus_slide is None
+    assert "Decks: test" in box.execute(ToolCall("1", "list_slides", {})).text
 
 
 def test_scope_and_focus_slide_reach_the_tools(host):
@@ -44,24 +47,11 @@ def test_scope_and_focus_slide_reach_the_tools(host):
         host.ai_tools(mode="sometimes")
 
 
-def test_the_toolbox_runs_a_tool(host):
-    from slidemage.ai.agent_types import ToolCall
-
-    result = host.ai_tools().execute(ToolCall("1", "list_slides", {}))
-    assert "Decks: test" in result.text        # the tool ran on the project's files
-
-
-def test_focus_without_a_window(host):
+def test_focus_defaults_and_follows_the_window(host):
     assert host.focus() == plugin_api.Focus(None, None, "slide")
-
-
-def test_focus_from_the_window(host):
-    class Ui:
-        def focus(self):
-            return plugin_api.Focus(Path("d.tex"), None, "deck")
-
-    host.ui = Ui()
-    assert host.focus().scope == "deck"
+    focus = plugin_api.Focus(Path("d.tex"), None, "deck")
+    host.ui = SimpleNamespace(focus=lambda: focus)
+    assert host.focus() == focus
 
 
 def test_the_ai_types_come_from_the_core():

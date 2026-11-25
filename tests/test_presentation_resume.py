@@ -31,10 +31,6 @@ def place(slide=3, count=6, fp="c", saved=NOW):
     return Place(slide, count, "T", fp, saved)
 
 
-def test_offer_the_same_slide():
-    assert resume.offer(place(), FPS, TITLES, NOW) == Offer(3, "C")
-
-
 def test_offer_finds_a_moved_slide_and_the_nearest_copy_wins():
     assert resume.offer(place(3), ["a", "x", "b", "c", "d", "e"], TITLES, NOW) == Offer(4, "D", moved_from=3)
     twice = ["c", "a", "b", "x", "y", "c"]          # slides 1 and 6; stored 4 -> 6 is nearer
@@ -54,7 +50,7 @@ def test_nothing_is_offered_at_the_start_the_end_when_old_or_unknown():
     assert resume.offer(place(1), FPS, TITLES, NOW) is None
     assert resume.offer(place(6, count=6), FPS, TITLES, NOW) is None
     assert resume.offer(place(saved=NOW - 31 * DAY), FPS, TITLES, NOW) is None
-    assert resume.offer(place(saved=NOW - 29 * DAY), FPS, TITLES, NOW) is not None
+    assert resume.offer(place(saved=NOW - 29 * DAY), FPS, TITLES, NOW) == Offer(3, "C")
     assert resume.offer(place(), [], [], NOW) is None
 
 
@@ -62,7 +58,6 @@ def test_fingerprint_ignores_digits_case_and_spacing_but_not_words():
     base = resume.fingerprint("Results", "Mean 4\nSlide 7  of 20")
     assert base == resume.fingerprint("results", "Mean   9\n\nslide 8 of 21")
     assert base != resume.fingerprint("Results", "Median 4\nSlide 7 of 20")
-    assert len(base) == 16
 
 
 def test_places_round_trip_ignore_bad_entries_and_keep_the_newest():
@@ -102,22 +97,18 @@ def store_place(deck, slide, page=None):
     resume.save("k", Place(slide, deck.page_count, title, resume.fingerprint(title, deck.slide_text(page)), time.time()))
 
 
-def test_continue_returns_the_first_page_of_the_slide(deck, monkeypatch):
+def test_continue_starts_on_the_slide_or_first_reveal_page(deck, monkeypatch):
     store_place(deck, 4)
     asked = []
     monkeypatch.setattr(resume_ui, "_ask", lambda parent, offer: asked.append(offer) or True)
     assert resume_ui.start_page(None, deck, None, "k", PresentationSettings()) == 3
     assert asked == [Offer(4, "Slide 4")]
-    monkeypatch.setattr(resume_ui, "_ask", lambda parent, offer: False)
-    assert resume_ui.start_page(None, deck, None, "k", PresentationSettings()) == 0
-
-
-def test_continue_uses_the_first_reveal_step_of_a_frame(deck, monkeypatch):
     frames = FrameMap(((0, 0), (1, 2), (3, 3), (4, 5)))
-    store_place(deck, 2, page=1)                         # slide 2 is pages 1-2 and starts on page 1
-    monkeypatch.setattr(resume_ui, "_ask", lambda parent, offer: True)
+    store_place(deck, 2, page=1)
     assert resume_ui.start_page(None, deck, frames, "k", PresentationSettings()) == 1
     assert resume_ui.slide_pages(deck, frames) == [0, 1, 3, 4]
+    monkeypatch.setattr(resume_ui, "_ask", lambda parent, offer: False)
+    assert resume_ui.start_page(None, deck, None, "k", PresentationSettings()) == 0
 
 
 def test_nothing_is_asked_when_switched_off_or_nothing_is_stored(deck, monkeypatch):

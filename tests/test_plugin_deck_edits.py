@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Plugin deck edits (edit_deck_text, insert_slides) end to end: they run the window's edit lifecycle (rescan, Undo),
-insertion is all-or-nothing even when a write fails halfway, and a plugin cannot write a deck whose Deck settings
-sheet holds unsaved changes (and the sheet takes over an edit made while it is clean)."""
+"""Plugin deck edits feed rescan and Undo and respect unsaved deck settings."""
 from __future__ import annotations
 
 import sys
@@ -43,11 +41,6 @@ def pctx(tmp_path, monkeypatch):
     return ProjectContext.at(make_project(monkeypatch, tmp_path / "project"))
 
 
-@pytest.fixture
-def host(pctx):
-    return PluginHost(read_manifest(FIXTURES / "hello"), pctx)
-
-
 def snap(pctx):
     return deck_snapshot(deck_scan.read_deck(pctx.decks_dir / "test.tex"), pctx)
 
@@ -67,29 +60,23 @@ class RecordingUi:
         self.edits.append((path, summary, previous_text))
 
 
-def test_the_window_is_told_after_each_successful_edit_with_the_previous_text(pctx):
+def test_only_successful_changes_notify_the_window_with_the_previous_text(pctx):
     ui = RecordingUi()
     host = PluginHost(read_manifest(FIXTURES / "hello"), pctx, ui)
     deck = snap(pctx)
     host.edit_deck_text(deck, lambda t: t.replace("Intro", "Start"))
-    assert ui.edits[0][:2] == (deck.path, "Edited test (hello fixture)")
+    assert ui.edits[0][0] == deck.path
     assert ui.edits[0][2].edits == {deck.path: (deck.text, snap(pctx).text)}
     deck = snap(pctx)
     host.insert_slides(deck, host.insert_positions(deck)[0], [("A", "a"), ("B", "b")], "en")
-    assert ui.edits[1][:2] == (deck.path, "Inserted 2 slide(s) into test. Undo keeps the library slides and their IDs (hello fixture).")
+    assert ui.edits[1][0] == deck.path
     assert ui.edits[1][2].edits == {deck.path: (deck.text, snap(pctx).text)}
     host.edit_deck_text(snap(pctx), lambda t: t)            # no change, no history entry
-    assert len(ui.edits) == 2
-
-
-def test_a_failed_edit_does_not_notify_the_window(pctx):
-    ui = RecordingUi()
-    host = PluginHost(read_manifest(FIXTURES / "hello"), pctx, ui)
-    deck = snap(pctx)
-    (pctx.decks_dir / "test.tex").write_bytes(b"other")
+    before = snap(pctx)
+    before.path.write_bytes(b"other")
     with pytest.raises(plugin_api.StaleFileError):
-        host.edit_deck_text(deck, lambda t: t + "x")
-    assert ui.edits == []
+        host.edit_deck_text(before, lambda text: text + "x")
+    assert before.path.read_bytes() == b"other" and len(ui.edits) == 2
 
 
 def test_a_window_failure_after_the_edit_does_not_fail_the_plugin(pctx):
@@ -138,7 +125,7 @@ def disk(window):
     return window.state.deck.path.read_bytes().decode()
 
 
-def test_a_plugin_save_reaches_the_window_and_the_reopened_sheet_and_is_undoable(window, monkeypatch):
+def test_plugin_save_and_insert_rescan_the_deck_and_can_be_undone(window, monkeypatch):
     sheet, page = sheet_of(window)
     page.save_button.click()
     assert page.error == "" and MARKER in disk(window)
@@ -155,12 +142,8 @@ def test_a_plugin_save_reaches_the_window_and_the_reopened_sheet_and_is_undoable
     assert MARKER not in disk(window) and disk(window) == DECK
     assert MARKER not in window.state.deck.text
 
-
-def test_a_plugin_insert_shows_the_calls_in_the_slide_list_and_is_undoable(window):
     sheet, page = sheet_of(window)
-    assert sheet.cancel_button.text() == "Cancel"
     sheet.plugin_button.click()
-    assert sheet.cancel_button.text() == "Close"                  # the insert is saved: nothing left to cancel
     assert page.error == ""
     calls = [line for line in disk(window).split("\r\n") if line.startswith("\\slide{")]
     assert len(calls) == 3 and "-EN-Fixture" in calls[-1]

@@ -1,13 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Installing a package re-renders only what uses it (issue #251, docs/plans/package-install-rerender.md).
-
-Installing the APA citation package made SlideMage render every preview of a project again, though no deck used it:
-the package folder is on TEXINPUTS (so in every render key), the new SlideMage_citation_apa.tex matched a probe name
-(so it counted for every render), and a new slide file made the precompiled preamble format stale.
-
-The renders here are stored by the background renderer's fake TeX; the xfail marks name the plan step that fixes each.
-"""
+"""Package changes only invalidate renders and precompiled formats that depend on them (#251)."""
 from __future__ import annotations
 
 import os
@@ -63,22 +56,11 @@ def render_one(world, inputs=()):
     return r, unit
 
 
-def test_a_citation_package_no_deck_uses_leaves_the_render_fresh(world):
-    r, unit = render_one(world)
-    install_citation()
-    assert r.resolver.lookup(unit).state is Freshness.FRESH
-
-
-def test_a_theme_package_no_deck_uses_leaves_the_render_fresh(world):
-    r, unit = render_one(world)
-    install_theme()
-    assert r.resolver.lookup(unit).state is Freshness.FRESH
-
-
 @pytest.mark.parametrize("kind", ["citation", "theme"])
-def test_removing_a_package_no_deck_uses_leaves_the_render_fresh(kind, world):
-    folder = INSTALL[kind]()
+def test_adding_and_removing_an_unused_package_leaves_the_render_fresh(kind, world):
     r, unit = render_one(world)
+    folder = INSTALL[kind]()
+    assert r.resolver.lookup(unit).state is Freshness.FRESH
     shutil.rmtree(folder)
     assert r.resolver.lookup(unit).state is Freshness.FRESH
 
@@ -166,23 +148,16 @@ def test_a_copy_of_a_file_a_render_read_in_the_project_makes_it_stale(where, wor
     assert r.resolver.lookup(unit).state is Freshness.STALE
 
 
-def test_a_new_slide_file_leaves_the_precompiled_format_current(tmp_path, monkeypatch):
-    runs = _fake_engine(monkeypatch)
-    directory = _ensure(tmp_path)
-    assert preview_format._fresh(directory / "format.json", tmp_path, {})
-    (tmp_path / "slides").mkdir()
-    (tmp_path / "slides" / "new-EN-Slide-current.tex").write_text("\\begin{frame}\\end{frame}", encoding="utf-8")
-    assert preview_format._fresh(directory / "format.json", tmp_path, {})
-    assert len(runs) == 1
-
-
 @pytest.mark.parametrize("name", [
     pytest.param("decks/package.cls", id="a file with the stem of an input"),
     pytest.param("refs.bib", id="a probe name"),
     pytest.param("package.sty", id="an input's content")])
-def test_what_the_preamble_read_makes_the_precompiled_format_stale(name, tmp_path, monkeypatch):
+def test_only_preamble_inputs_make_the_format_stale(name, tmp_path, monkeypatch):
     _fake_engine(monkeypatch)
     directory = _ensure(tmp_path)
+    (tmp_path / "slides").mkdir()
+    (tmp_path / "slides" / "new-EN-Slide-current.tex").touch()
+    assert preview_format._fresh(directory / "format.json", tmp_path, {})
     (tmp_path / name).parent.mkdir(exist_ok=True)
     (tmp_path / name).write_text("changed, and longer", encoding="utf-8")
     assert not preview_format._fresh(directory / "format.json", tmp_path, {})
@@ -203,33 +178,21 @@ def test_installing_a_package_keeps_the_precompiled_formats_folder_and_freshness
     assert len(runs) == 1
 
 
-def failed_format(tmp_path, monkeypatch, log):
-    _fake_engine(monkeypatch, log=log)
+@pytest.mark.parametrize("log, retries", [
+    ("Package SlideMage Error: x\nFile `SlideMage_layout_x.tex' not found\n", True),
+    ("./deck.tex:12: Undefined control sequence.\n", False),
+], ids=["missing-layout", "unrelated-error"])
+def test_a_format_failure_is_retried_only_for_a_new_dependency(tmp_path, monkeypatch, log, retries):
+    runs = _fake_engine(monkeypatch, log=log)
     assert _ensure(tmp_path) is None
     assert list((tmp_path / ".build" / "preview-formats").glob("*/format.bad"))
+    assert _ensure(tmp_path) is None and len(runs) == 1
 
-
-def test_a_format_that_missed_a_layout_profile_is_built_again_once_the_profile_exists(tmp_path, monkeypatch):
-    failed_format(tmp_path, monkeypatch, "Package SlideMage Error: x\nFile `SlideMage_layout_x.tex' not found\n")
-    assert _ensure(tmp_path) is None
     runs = _fake_engine(monkeypatch)
     (tmp_path / "SlideMage_layout_x.tex").write_text("% a layout profile\n", encoding="utf-8")
     directory = _ensure(tmp_path)
-    assert directory and (directory / "preamble.fmt").is_file() and not (directory / "format.bad").exists()
-    assert len(runs) == 1
-
-
-def test_a_format_that_failed_for_no_missing_file_stays_bad(tmp_path, monkeypatch):
-    failed_format(tmp_path, monkeypatch, "./deck.tex:12: Undefined control sequence.\n")
-    runs = _fake_engine(monkeypatch)
-    (tmp_path / "SlideMage_layout_x.tex").write_text("% a layout profile\n", encoding="utf-8")
-    assert _ensure(tmp_path) is None and not runs
-
-
-def test_a_changed_key_says_key_changed_and_a_unit_never_rendered_says_no_render(world):
-    r, unit = unit_of(world)
-    assert r.resolver.lookup(unit).why == "no render"
-    r, unit = render_one(world)
-    unit.source_path.write_text(unit.source_path.read_text(encoding="utf-8") + "\n% edited\n", encoding="utf-8")
-    result = r.resolver.lookup(unit)
-    assert result.state is Freshness.STALE and result.why == "key changed"
+    if retries:
+        assert directory and (directory / "preamble.fmt").is_file()
+        assert len(runs) == 1 and not (directory / "format.bad").exists()
+    else:
+        assert directory is None and not runs

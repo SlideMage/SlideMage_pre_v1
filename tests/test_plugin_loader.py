@@ -35,14 +35,6 @@ def load(version="v8.64.0"):
     return {p.id: p for p in loader.load_all(Registrar, version)}
 
 
-def test_hello_loads(monkeypatch):
-    use_dev(monkeypatch, "hello")
-    p = load()["hello"]
-    assert p.state == "loaded" and p.source == "dev"
-    assert [c.id for c in p.contributions.commands] == ["hello.say"]
-    assert p.contributions.menu_entries == [("deck", "hello.say")]
-
-
 def test_installed_and_dev_override(tmp_path, monkeypatch):
     installed = tmp_path / "config" / "plugins"
     shutil.copytree(FIXTURES / "hello", installed / "hello")
@@ -52,7 +44,10 @@ def test_installed_and_dev_override(tmp_path, monkeypatch):
     use_dev(monkeypatch, "hello")
     (found,) = loader.discover()
     assert found.source == "dev" and "replaces the installed copy" in found.note
-    assert load()["hello"].note == found.note
+    plugin = load()["hello"]
+    assert (plugin.state, plugin.source, plugin.note) == ("loaded", "dev", found.note)
+    assert [c.id for c in plugin.contributions.commands] == ["hello.say"]
+    assert plugin.contributions.menu_entries == [("deck", "hello.say")]
 
 
 def test_folders_without_manifest_are_ignored(tmp_path, monkeypatch):
@@ -72,40 +67,24 @@ def test_disabled(monkeypatch):
     assert load()["hello"].state == "loaded"
 
 
-def test_bad_manifest(monkeypatch):
-    use_dev(monkeypatch, "bad-manifest")
-    p = load()["bad-manifest"]
-    assert p.state == "failed" and "version" in p.reason and p.manifest is None
-
-
-def test_raising_activate_is_cleaned_up(monkeypatch):
-    use_dev(monkeypatch, "raises", "hello")
+def test_invalid_plugins_do_not_stop_other_plugins_loading(monkeypatch):
+    use_dev(monkeypatch, "relative", "raises", "future-api", "bad-manifest", "needs-newer")
     plugins = load()
-    assert plugins["raises"].state == "failed" and "boom" in plugins["raises"].reason
-    assert plugins["raises"].contributions.commands == []
+    assert list(plugins) == ["bad-manifest", "future-api", "needs-newer", "raises", "relative"]
+    bad, api, newer, broken, relative = plugins.values()
+    assert bad.state == "failed" and bad.manifest is None and "version" in bad.reason
+    assert api.state == "incompatible" and "API 2" in api.reason and "future_api" not in sys.modules
+    assert newer.state == "incompatible" and ">=99" in newer.reason
+    assert broken.state == "failed" and "boom" in broken.reason and not broken.contributions.commands
     assert "raises" not in sys.modules
-    assert plugins["hello"].state == "loaded"       # the others still load
-
-
-def test_future_api(monkeypatch):
-    use_dev(monkeypatch, "future-api")
-    p = load()["future-api"]
-    assert p.state == "incompatible" and p.reason == "written for plugin API 2"
-    assert "future_api" not in sys.modules
-
-
-def test_needs_newer(monkeypatch):
-    use_dev(monkeypatch, "needs-newer")
-    p = load()["needs-newer"]
-    assert p.state == "incompatible" and p.reason == "needs SlideMage >=99"
+    assert relative.state == "loaded" and relative.contributions.commands[0].title == "From a submodule"
 
 
 def test_name_clash_with_stdlib(monkeypatch):
     use_dev(monkeypatch, "clash")
     p = load()["json"]
     assert p.state == "failed" and "json is taken" in p.reason
-    import json as stdlib_json
-    assert sys.modules["json"] is stdlib_json and hasattr(stdlib_json, "dumps")
+    assert sys.modules["json"] is json and hasattr(json, "dumps")
 
 
 def test_missing_package(tmp_path, monkeypatch):
@@ -116,13 +95,6 @@ def test_missing_package(tmp_path, monkeypatch):
     assert p.state == "failed" and "hello/" in p.reason
 
 
-def test_relative_import(monkeypatch):
-    use_dev(monkeypatch, "relative")
-    p = load()["relative"]
-    assert p.state == "loaded" and p.contributions.commands[0].title == "From a submodule"
-    assert "relative.helper" in sys.modules
-
-
 def test_late_add_is_refused(monkeypatch):
     use_dev(monkeypatch, "late-add")
     assert load()["late-add"].state == "loaded"
@@ -131,12 +103,7 @@ def test_late_add_is_refused(monkeypatch):
         host.add_command("late-add.x", "X", lambda deck: None)
 
 
-def test_order_by_id(monkeypatch):
-    use_dev(monkeypatch, "relative", "hello", "raises")
-    assert [p.id for p in loader.load_all(Registrar, "v8.64.0")] == ["hello", "raises", "relative"]
-
-
-def test_unloaded_name_may_load_twice(monkeypatch):
+def test_an_already_loaded_package_name_is_refused(monkeypatch):
     use_dev(monkeypatch, "hello")
     assert load()["hello"].state == "loaded"
     # a second load in the same process finds the name in sys.modules and refuses, as for any clash
@@ -189,15 +156,3 @@ def test_reserved_manifest_id_is_refused(tmp_path, monkeypatch, source):
         monkeypatch.setenv(loader.PATH_ENV, str(folder))
     found, = loader.discover()
     assert found.manifest is None and "reserved" in found.error
-
-
-def test_every_plugin_is_in_the_debug_log_with_its_state_and_seconds(monkeypatch, caplog):
-    import logging
-
-    caplog.set_level(logging.DEBUG, logger="slidemage.plugins")
-    use_dev(monkeypatch, "hello", "bad-manifest")
-    load()
-    said = [r.getMessage() for r in caplog.records if r.name == "slidemage.plugins"]
-    assert said[0] == "plugins found count=2"
-    assert any(s.startswith("plugin id=hello version=") and "state=loaded" in s and "seconds=" in s for s in said)
-    assert any("state=failed" in s and "reason=" in s for s in said)

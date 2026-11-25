@@ -7,19 +7,17 @@ from __future__ import annotations
 import json
 import os
 import stat
-import sys
 
 import pytest
 
 from slidemage import project
 from slidemage.plugins import credentials as creds
 from slidemage.plugins.credentials import PluginCredentials
-from slidemage.project import ProjectContext
 
 
 class FakeKeyring:
-    def __init__(self, broken_delete=False):
-        self.store, self.broken_delete = {}, broken_delete
+    def __init__(self):
+        self.store = {}
 
     def get_password(self, service, user):
         return self.store.get((service, user))
@@ -28,8 +26,6 @@ class FakeKeyring:
         self.store[(service, user)] = value
 
     def delete_password(self, service, user):
-        if self.broken_delete:
-            raise RuntimeError("locked")
         self.store.pop((service, user), None)
 
 
@@ -41,29 +37,23 @@ def config(tmp_path, monkeypatch):
     return tmp_path / "config"
 
 
-def test_a_file_is_used_without_a_keychain(config):
+def test_file_credentials_round_trip_and_keep_names_separate(config):
     c = PluginCredentials("claude")
     assert c.get() is None and c.where() == ""
     assert c.set("sk-1") == "file"
     assert (c.get(), c.where()) == ("sk-1", "file")
     path = config / "plugins" / "secrets" / "claude.json"
-    assert json.loads(path.read_text()) == {"key": "sk-1"}
+    c.set("sk-2", name="admin")
+    assert json.loads(path.read_text()) == {"key": "sk-1", "admin": "sk-2"}
+    assert (c.get(), c.get("admin")) == ("sk-1", "sk-2")
+    c.clear("admin")
+    assert (c.get(), c.get("admin")) == ("sk-1", None)
     c.clear()
     assert c.get() is None and not path.exists()
 
 
-@pytest.mark.skipif(sys.platform == "win32", reason="no permission bits")
-def test_the_file_is_owner_only(config):
-    c = PluginCredentials("claude")
-    c.set("sk-1")
-    c.set("sk-2", name="other")
-    path = config / "plugins" / "secrets" / "claude.json"
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
-    assert not list(path.parent.glob("*.tmp"))
-
-
 @pytest.mark.skipif(os.name != "posix", reason="requires POSIX permission bits")
-def test_the_secret_is_owner_only_before_replacement(config, monkeypatch):
+def test_the_secret_is_owner_only_before_replacement(monkeypatch):
     c = PluginCredentials("claude")
     real_replace = os.replace
     modes = []
@@ -79,23 +69,14 @@ def test_the_secret_is_owner_only_before_replacement(config, monkeypatch):
     c.set("sk-2")
     assert modes == [0o600, 0o600]
     assert stat.S_IMODE(c.path.stat().st_mode) == 0o600
-    assert c.get() == "sk-2"
+    assert c.get() == "sk-2" and not list(c.path.parent.glob("*.tmp"))
 
 
-def test_plugins_do_not_share_secrets(config):
+def test_plugins_do_not_share_secrets():
     PluginCredentials("claude").set("a")
     PluginCredentials("ollama").set("b")
     assert PluginCredentials("claude").get() == "a" and PluginCredentials("ollama").get() == "b"
     assert PluginCredentials("third").get() is None
-
-
-def test_names_are_separate_secrets():
-    c = PluginCredentials("claude")
-    c.set("one")
-    c.set("two", name="admin")
-    assert (c.get(), c.get("admin")) == ("one", "two")
-    c.clear("admin")
-    assert (c.get(), c.get("admin")) == ("one", None)
 
 
 def test_the_environment_wins_for_the_default_name_only(monkeypatch):
@@ -132,10 +113,3 @@ def test_a_keychain_that_refuses_falls_back_to_the_file(monkeypatch):
     monkeypatch.setattr(creds, "_keyring", lambda: Refusing())
     c = PluginCredentials("claude")
     assert c.set("sk-1") == "file" and c.where() == "file"
-
-
-# -- the old Anthropic key -----------------------------------------------------------------------------------------
-
-@pytest.fixture
-def pctx(tmp_path):
-    return ProjectContext.at(tmp_path)
