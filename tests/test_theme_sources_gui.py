@@ -50,10 +50,10 @@ def test_add_theme_from_github_installs_the_newest_eligible_release_after_asking
     tab.add_theme_from_github("https://github.com/" + GH)
     idle(tab)
     assert themes.installed() == [] and f"from {GH}" in asked[0] and "Sample Theme 1.0.0" in asked[0]
-    monkeypatch.setattr(settings_plugins, "ask_auto_update", lambda parent, what: True)
-    answer(monkeypatch, True)
+    asked = answer(monkeypatch, True)
     tab.add_theme_from_github(GH)
     idle(tab)
+    assert len(asked) == 2 and "automatically" in asked[1] and "the theme Sample Theme" in asked[1]
     assert [t.key for t in themes.installed()] == ["sample-theme"] and tab.app.installed_keys == ["sample-theme"]
     row = tab.theme_rows["sample-theme"]
     assert GH in row.source_label.text() and row.update_button is not None and row.check_error_label is None

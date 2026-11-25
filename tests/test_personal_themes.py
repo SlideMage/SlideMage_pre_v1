@@ -99,6 +99,10 @@ def test_extensions_lists_personal_themes_and_defers_editing(qapp, project_dir, 
     later.pop()()
     assert app.opened == [path]
 
+    standalone = PluginsTab(app)
+    standalone.theme_rows["sample-theme"].copy_button.click()
+    assert app.copied == ["sample-theme", "sample-theme"] and later == []
+
 
 # -- copying an installed theme
 

@@ -121,7 +121,11 @@ def test_personal_theme_export_requires_valid_fields(qapp, project_dir, tmp_path
         assert button.isEnabled()
         return QDialog.DialogCode.Accepted
 
-    monkeypatch.setattr(QDialog, "exec", lambda self: answer(self))
+    monkeypatch.setattr(QDialog, "exec", lambda self: QDialog.DialogCode.Rejected)
+    tab.personal_rows[KEY].export_button.click()
+    assert list(out.iterdir()) == [] and said == []
+
+    monkeypatch.setattr(QDialog, "exec", answer)
     tab.personal_rows[KEY].export_button.click()
     assert tab.last_export == out / "my-look-1.0.0.smtheme" and tab.last_export.is_file()
     assert said and "my-look-1.0.0.smtheme" in said[0]
