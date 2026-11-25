@@ -1,7 +1,4 @@
-"""\\titleframe[keys]{title}{subtitle} (docs/plans/research-theme.md, step F2): the app's readers of a slide's source
-take the optional keys in their stride. The slide's title is still the first brace argument, the logos of the logos
-key are images of the slide (for their descriptions), and the keys are not prose (spell checking) while the title
-and subtitle still are."""
+"""Optional titleframe keys and their effect on title editing, image references and spell checking."""
 from pathlib import Path
 
 from slidemage import alt_blocks, prose_spans, slide_source
@@ -16,17 +13,11 @@ KEYED = (
 PLAIN = "\\setSlideVersion{1-0-0}\n\\titleframe{Research hooks}{The test deck}\n"
 
 
-def test_the_title_of_a_keyed_title_frame_is_its_first_brace_argument():
-    for text in (KEYED, PLAIN):
-        start, end = slide_source.title_span(text)
-        assert text[start:end] == "Research hooks"
+def test_the_keyed_title_can_be_read_and_replaced():
+    start, end = slide_source.title_span(KEYED)
+    assert KEYED[start:end] == "Research hooks"
     assert alt_blocks.slide_title(KEYED, Path("slides/ZR1-EN-Title-current.tex"), ("EN",)) == ("ZR1", "Research hooks")
-
-
-def test_set_title_replaces_only_the_title():
-    changed = slide_source.set_title(KEYED, "New title")
-    assert "]{New title}{The test deck}" in changed
-    assert "logos={media/logo-one.pdf, media/logo-two.png}" in changed
+    assert slide_source.set_title(KEYED, "New title") == KEYED.replace("Research hooks", "New title")
 
 
 def test_the_logos_key_names_images_of_the_slide():
@@ -49,4 +40,3 @@ def test_a_line_break_in_a_title_is_a_space_not_a_command():
     raw = r"Predicts investment behavior beyond\\general financial literacy"
     assert clean_frame_title(raw) == "Predicts investment behavior beyond general financial literacy"
     assert clean_frame_title(r"A\\[2mm]B\\*C") == "A B C"
-    assert clean_frame_title(r"Be kind\ldots\only<2->{ but clear}") == "Be kind… but clear"

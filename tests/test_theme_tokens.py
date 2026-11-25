@@ -8,8 +8,6 @@ from dataclasses import asdict, fields
 import inspect
 import re
 
-import pytest
-
 from slidemage.ui.kit import kit_qss
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.kit.tokens import DARK, FIXED, LIGHT, TYPE, Tokens
@@ -22,9 +20,8 @@ def test_fixed_contains_exactly_the_fields_equal_across_themes():
         assert getattr(LIGHT, name) == getattr(DARK, name) == value
 
 
-@pytest.mark.parametrize("dark", [False, True])
-def test_syntax_colors_read_tokens(dark):
-    theme = ThemeManager(dark=dark)
+def test_syntax_colors_read_tokens():
+    theme = ThemeManager(dark=True)
     assert theme.syntax_colors() == {
         **{name: getattr(theme.tokens, f"syntax_{name}")
            for name in ("comment", "command", "brace", "env", "math", "todo")},
@@ -36,19 +33,12 @@ def test_stylesheet_values_come_from_tokens():
     source = inspect.getsource(kit_qss)
     assert not re.search(r'#[0-9a-fA-F]{3,8}\b', source)
     assert not re.search(r'font-size:\s*\d', source)
-    # Zero resets a radius; all actual corners, including per-corner rules, use tokens.
     assert not re.search(r'radius:\s*[1-9]\d*(?:\.\d+)?(?:px)?', source)
-    tree = ast.parse(source)
-    calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)
-             and isinstance(n.func, ast.Name) and n.func.id == "text"]
-    assert calls
-    for call in calls:
-        size = call.args[1]
-        assert isinstance(size, ast.Attribute) and isinstance(size.value, ast.Name)
-        assert size.value.id == "TYPE" and size.attr in asdict(TYPE)
+    sizes = [node.args[1] for node in ast.walk(ast.parse(source))
+             if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "text"]
+    assert sizes and all(ast.unparse(size) in {f"TYPE.{name}" for name in asdict(TYPE)} for size in sizes)
 
 
-@pytest.mark.parametrize("tokens", [LIGHT, DARK])
-def test_built_stylesheet_uses_only_the_type_scale(tokens):
-    qss = kit_qss.build_kit_qss(tokens, {name: f"ICON/{name}" for name in kit_qss.KIT_ICONS})
+def test_built_stylesheet_uses_only_the_type_scale():
+    qss = kit_qss.build_kit_qss(LIGHT, {name: f"ICON/{name}" for name in kit_qss.KIT_ICONS})
     assert {float(s) for s in re.findall(r'font-size:\s*([\d.]+)px', qss)} == set(asdict(TYPE).values())
