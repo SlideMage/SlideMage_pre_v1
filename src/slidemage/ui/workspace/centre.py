@@ -168,6 +168,8 @@ class CentreColumn(QFrame):
         self._slide_file: Optional[Path] = None   # the slide tab's file: the focused slide's, or one opened on purpose
         self._opening = False               # open_file() is changing the focus itself
         self._edited: set[Path] = set()     # files written from the Source view since they were last left
+        self._leaving = False               # _before_focus_changes is asking: nothing nested asks again
+        self.state.leave_check = self._before_focus_changes
         self._switching = False             # a tab is being shown: its mode is set, then the views refresh once
         self.rescanning = False             # a deck rescan is under way: a focus it moves is not the user's, so no tab switch
         self._holding = 0                   # > 0: showing another tab does not refresh, the caller does
@@ -946,19 +948,38 @@ class CentreColumn(QFrame):
             # after the switch
             QTimer.singleShot(0, lambda: self._offer_version(left))
 
+    def _before_focus_changes(self, new_slide: Optional[str]) -> None:
+        """Another slide is about to take the focus: the slide tab's slide, if it was edited, is written and asked about
+        now, so the choice comes before the new slide is shown. The Update Version it may lead to follows the switch (the
+        slide list is still handling the selection). Switches that are not the user's own (opening a file, a deck switch,
+        a rescan) are left to `_set_path`, which asks after them."""
+        left = self._slide_path
+        if (left is None or self._leaving or self._opening or self._adopting or self.rescanning
+                or left.parent != self.state.project.slides_dir or bare_id(left.name) == new_slide):
+            return
+        self._leaving = True
+        try:
+            file = self.source.file_for(left)
+            if file is not None:
+                file.write_now()
+            self._offer_version(left, leaving=True)
+        finally:
+            self._leaving = False
+
     def offer_versions_on_close(self) -> None:
         """Closing the window (or switching projects, or restarting for an update) leaves every slide edited on
         this visit, the one on show included: each is offered Update Version as if it were left."""
         for path in sorted(self._edited):
             self._offer_version(path, closing=True)
 
-    def _offer_version(self, path: Path, *, closing: bool = False) -> None:
+    def _offer_version(self, path: Path, *, closing: bool = False, leaving: bool = False) -> None:
         """Settings -> General, "Ask about Update Version when leaving a changed slide": the slide's current
         file `path` was edited in the Source view and now carries a "+" -- ask whether to make it a version
         (Update Version, as its button does). Asked once per visit with edits; "Not now" leaves the "+".
         Edits that were discarded instead of saved (AutoSave off) are not asked about: they cannot be written."""
-        if path not in self._edited or (not closing and (path == self._slide_path or self.tabs.tab_for(path) is not None)):
-            return                         # not edited on this visit, or a tab shows it still (offered when that closes)
+        if path not in self._edited or (
+                not closing and ((path == self._slide_path and not leaving) or self.tabs.tab_for(path) is not None)):
+            return                        # not edited on this visit, or a tab shows it still (offered when that closes)
         self._edited.discard(path)
         if not app_settings.get(self.state.project, slide_versioning.ASK_ON_LEAVE_SETTING_KEY, False):
             return
@@ -973,7 +994,9 @@ class CentreColumn(QFrame):
         update, stop = ask_update_on_leave(self.app, bare_id(id_slug), marker[0])
         if stop:
             app_settings.set(self.state.project, slide_versioning.ASK_ON_LEAVE_SETTING_KEY, False)
-        if update:
+        if update and leaving:
+            QTimer.singleShot(0, lambda: self.revise("update", [path]))     # after the switch
+        elif update:
             self.revise("update", [path])
 
     # -- keeping the views in step -----------------------------------------------------

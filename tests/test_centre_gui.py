@@ -762,6 +762,23 @@ def test_leaving_an_edited_slide_asks_about_update_version_when_the_setting_is_o
     assert centre.state.focused_slide == "ccc"            # the switch itself happened
 
 
+def test_the_question_comes_before_the_new_slide_is_shown(centre, project, asked, monkeypatch):
+    from slidemage.ui.workspace import centre as centre_module
+
+    ask_on_leave(centre)
+    seen = []
+
+    def ask(_parent, slide_id, version):
+        seen.append((centre.state.focused_slide, centre.path))        # what is on show while the question is up
+        return True, False
+
+    monkeypatch.setattr(centre_module, "ask_update_on_leave", ask)
+    leave_after_editing(centre)
+    assert seen == [("aaa", project / "aaa-EN-One-current.tex")]        # still the slide being left
+    assert centre.state.focused_slide == "ccc"                         # shown after the answer
+    assert asked.updated == [project / "aaa-EN-One-current.tex"]       # the version itself follows the switch
+
+
 def test_leaving_asks_nothing_when_off_without_edits_or_once_not_now_was_answered(centre, asked):
     leave_after_editing(centre)                            # off by default
     assert asked.calls == []

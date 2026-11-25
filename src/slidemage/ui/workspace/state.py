@@ -89,6 +89,9 @@ class WorkspaceState(QObject):
         # is the work a deck comes back with when it is opened without one; `restoring` is the work being restored while
         # `deck_changed` and its companions are emitted, for the slide list to read.
         self.before_switch: Optional[Callable[[], None]] = None
+        # Runs just before another slide takes the focus (set_focused_slide), with that slide's id: the centre asks
+        # about Update Version for the slide being left, so the answer comes before the new slide is shown.
+        self.leave_check: Optional[Callable[[Optional[str]], None]] = None
         self.work_of: Optional[Callable[[Deck], Optional[DeckWork]]] = None
         self.restoring: Optional[DeckWork] = None
         self.dirty = False   # some source or side panel has unsaved edits
@@ -189,6 +192,8 @@ class WorkspaceState(QObject):
 
     def set_focused_slide(self, slide_id: Optional[str], *, occurrence_key: tuple | None = None) -> None:
         if slide_id != self.focused_slide or occurrence_key != self.focused_occurrence:
+            if slide_id != self.focused_slide and self.leave_check is not None:
+                self.leave_check(slide_id)
             self.focused_slide = slide_id
             self.focused_occurrence = occurrence_key
             self.focused_slide_changed.emit(slide_id)
