@@ -1045,6 +1045,13 @@ class PreviewPane(Surface):
                 current = result.status == 'current'
                 return label, "info" if current else "warning", not current
         if self._checking():
+            # An edit of the slide on show: keep its page on the screen, marked as older, until the answer comes.
+            # Swapping it for the message and back would flicker at every pause between keystrokes.
+            held = self.model.pixmaps.get((target.key, self.state.view, self.language))
+            if (held is not None and revision is not None and held.content_hash != revision.content_hash
+                    and self._page.pixmap is held.pixmap):
+                self._page.show_image(held.pixmap, SOURCE_CHANGED)
+                return SOURCE_CHANGED, "warning", True
             self._page.show_message(LOADING, False)
             return LOADING, "info", False
         if whole is not None:

@@ -1007,6 +1007,21 @@ def test_typing_keeps_the_last_page_marked_as_older(pane, qapp):
     assert view._page.badge == preview_view.SOURCE_CHANGED
 
 
+def test_typing_does_not_swap_the_page_for_the_loading_message_while_a_check_is_out(pane, qapp):
+    view, target, path = pane
+    page = page_record(request_for(view, target), 'blue')
+    assert view.publish_refresh(target, 'BODY', preview_view._mtime(path), view.state.view, view.language,
+                                (None, page['images'][0], (), None), view._generation) == 'displayed'
+    shown = view._page.pixmap
+    assert shown is not None
+    view.buffer[0] = 'BODY typed'
+    view._defer_checks = True                                     # the check of the edited text is still out
+    view.buffer_changed(path)
+    pause(170)
+    assert view._page.pixmap is shown and view._page.badge == preview_view.SOURCE_CHANGED
+    assert view._page.message != preview_view.LOADING
+
+
 def test_the_poll_recheck_keeps_the_step_list_until_the_store_answers(pane, qapp):
     view, target, _ = pane
     key = view._current_steps(target)[0]
