@@ -76,7 +76,7 @@ VARIANT_TITLES = {
     "slidefinal": "Final overlay state",
     "omitslide": "Instructor only",
     "conditionalslide": "Only in some views",
-    "slidestep": "Reveal steps…",
+    "slidestep": "Only some reveal steps…",
 }
 # Their hover texts.
 VARIANT_TIPS = {
@@ -84,7 +84,7 @@ VARIANT_TIPS = {
     "slidefinal": "Show only the final state of the slide's reveal steps",
     "omitslide": "Show the slide in the instructor deck only",
     "conditionalslide": "Show the slide only in the versions you choose",
-    "slidestep": "Show only some of the slide's reveal steps",
+    "slidestep": "Show only the reveal steps you list, e.g. step 1 here and the rest further on",
 }
 
 
@@ -1269,9 +1269,9 @@ class SlideList(QWidget):
         steps = None
         if macro == "slidestep":
             steps, accepted = QInputDialog.getText(
-                self, "Reveal steps",
-                "Steps typeset for this call (beamer overlay list, e.g. 1,2 or 2- or 1-2,4):",
-                text=call.steps or deck_editor.DEFAULT_STEPS)
+                self, "Only some reveal steps",
+                "Reveal steps this place of the deck shows (1- = all; 1 = only the first; 1,2 or 2- or 1-2,4):",
+                text=call.steps or deck_editor.FULL_STEPS)
             if not accepted:
                 return
         conditions = call.conditions if macro in deck_editor.CONDITIONAL_MACROS else None

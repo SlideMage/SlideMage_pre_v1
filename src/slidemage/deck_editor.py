@@ -691,7 +691,7 @@ def step_edit_problem(call: SlideCall, view: str) -> Optional[str]:
         return "The deck does not typeset this call in this version (the visibility matrix changes that)."
     if call.macro == "conditionalslide" and any(not call.included_in(v) for v in VIEWS):
         return ("Changing steps of a \\conditionalslide that is not in every version would change the frame "
-                "numbers of the others: use Call as \u2192 Reveal steps in the slide list first.")
+                "numbers of the others: use Call as \u2192 Only some reveal steps in the slide list first.")
     return None
 
 
