@@ -103,8 +103,8 @@ def media_snapshot(ctx: ProjectContext) -> dict[str, list[int]]:
 
 
 def _written_names(reference: str) -> set[str]:
-    """The files a slide's image reference can mean: as written, or with an image suffix added."""
-    name = Path(reference).as_posix().removeprefix("./")
+    """The files a slide's image reference can mean, in lower case: as written, or with an image suffix added."""
+    name = Path(reference).as_posix().casefold()
     return {name, *(name + suffix for suffix in alt_images.IMAGE_SUFFIXES)}
 
 
@@ -112,9 +112,10 @@ def mark_media_changes(ctx: ProjectContext, before: dict[str, list[int]], source
     """Mark the live slides that include an image added, replaced or removed since `before` (media_snapshot).
     A slide already marked keeps its kind; the marked slides' paths are returned."""
     now = media_snapshot(ctx)
-    changed = {name for name in before.keys() | now.keys() if before.get(name) != now.get(name)}
+    changed = {name.casefold(): name for name in before.keys() | now.keys() if before.get(name) != now.get(name)}
     if not changed:
         return []
+    kinds = {key: entry.get("kind", "edit") for key, entry in unreviewed(ctx).items()}
     marked = []
     for slide in sorted(ctx.slides_dir.glob("*.tex")):
         key = _key(ctx, slide)
@@ -124,9 +125,9 @@ def mark_media_changes(ctx: ProjectContext, before: dict[str, list[int]], source
             references = alt_blocks.referenced_images(fileio.read_text_exact(slide))
         except (OSError, UnicodeDecodeError):
             continue
-        used = sorted({name for reference in references for name in _written_names(reference) & changed})
+        used = sorted({changed[name] for reference in references for name in _written_names(reference) & changed.keys()})
         if used:
-            mark(ctx, slide, unreviewed(ctx).get(key, {}).get("kind", "edit"),
+            mark(ctx, slide, kinds.get(key, "edit"),
                  f"{source}: {', '.join(used[:3])}{', …' if len(used) > 3 else ''}")
             marked.append(slide)
     return marked

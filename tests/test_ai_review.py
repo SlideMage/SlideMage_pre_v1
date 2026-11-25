@@ -56,6 +56,13 @@ def test_a_replaced_image_file_marks_the_live_slides_that_include_it(project):
     assert "slides/img-EN-Other-current.tex" in ai_review.unreviewed(project)
 
 
+def test_image_names_are_compared_without_regard_to_case(project):
+    (project.root / "media").mkdir(exist_ok=True)
+    (project.slides_dir / "img-EN-Plot-current.tex").write_text("\\includegraphics{media/Plot}\n", encoding="utf-8")
+    (project.root / "media" / "plot.PNG").write_bytes(b"x")
+    assert [p.name for p in ai_review.mark_media_changes(project, {}, "terminal")] == ["img-EN-Plot-current.tex"]
+
+
 def test_an_image_change_keeps_the_kind_of_a_slide_already_marked(project):
     (project.root / "media").mkdir(exist_ok=True)
     (project.slides_dir / "img-EN-Plot-current.tex").write_text("\\includegraphics{media/plot.png}\n", encoding="utf-8")
