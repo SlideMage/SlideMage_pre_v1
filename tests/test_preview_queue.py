@@ -1022,6 +1022,20 @@ def test_typing_does_not_swap_the_page_for_the_loading_message_while_a_check_is_
     assert view._page.message != preview_view.LOADING
 
 
+def test_typing_again_keeps_a_temporary_page_that_the_page_cache_does_not_hold(pane, qapp):
+    view, target, path = pane
+    page = page_record(request_for(view, target), 'blue')
+    assert view.publish_refresh(target, 'BODY', preview_view._mtime(path), view.state.view, view.language,
+                                (None, page['images'][0], (), None), view._generation) == 'displayed'
+    shown = view._page.pixmap
+    view.model.pixmaps.clear()                                    # as with a render of the buffer: shown, not cached
+    view.buffer[0] = 'BODY typed again'
+    view._defer_checks = True
+    view.buffer_changed(path)
+    pause(170)
+    assert view._page.pixmap is shown and view._page.badge == preview_view.SOURCE_CHANGED
+
+
 def test_the_poll_recheck_keeps_the_step_list_until_the_store_answers(pane, qapp):
     view, target, _ = pane
     key = view._current_steps(target)[0]
