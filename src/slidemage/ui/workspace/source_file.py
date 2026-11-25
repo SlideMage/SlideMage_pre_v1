@@ -138,7 +138,7 @@ class SourceFile(Surface):
         # A frozen snapshot is a historical record: read-only until unlocked.
         self.editor.set_read_only(self.is_slide and not self.is_current_slide)
 
-        self.find_bar = FindBar(self.editor)
+        self.find_bar = FindBar(self.editor, permanent=self.is_bib)      # the .bib is searched and edited in place: always shown
         self.fold_button = Button("", "ghost", compact=True)
         self.fold_button.clicked.connect(self.toggle_header_fold)
         self.fix_panel = AiFixPanel(app, self.editor, path)
