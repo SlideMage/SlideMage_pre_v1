@@ -6,4 +6,5 @@ slide:delete, also in the command palette). Both act on the one selected slide a
 Rename… and Delete slide… buttons (DetailsPane.rename_slide / delete_slide take the slide's id-slug, so the Details view
 need not be showing). Test in test_menu_bar_gui.py.
 
-NEW: The Slide menu can rename a slide and delete it, next to Remove from the deck.
+NEW: The Slide menu can rename a slide and delete it.
+- Slide → Rename slide… and Slide → Delete slide… sit around Remove from the deck.
