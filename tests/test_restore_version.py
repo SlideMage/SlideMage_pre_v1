@@ -229,3 +229,12 @@ def test_revision_edits_are_computed_from_captured_text(tmp_path):
         (frozen, (None, "\\setSlideVersion{1-0-1}\r\nbody\r\n")),
         (selected, ("old\n", "old\n")),
         (current, (raw, "\\setSlideVersion{1-1-0}\r\nold\r\n"))]
+
+
+def test_a_batch_can_overwrite_the_version_each_slide_is_based_on(ctx, tmp_path):
+    slides = _slide(tmp_path, "\\setSlideVersion{1-0-0+}\nnew\n", {"1-0-0": "pinned\n"})
+    current, frozen = slides / "abc-EN-Demo-current.tex", slides / "abc-EN-Demo-v1-0-0.tex"
+    cap = sv.capture(ctx, "batch", [current])
+    write_texts(sv.batch_edits(cap, [current], "overwrite"))
+    assert frozen.read_bytes() == current.read_bytes() and "1-0-0+" not in current.read_text(encoding="utf-8")
+    assert not (slides / "abc-EN-Demo-v1-0-1.tex").exists()
