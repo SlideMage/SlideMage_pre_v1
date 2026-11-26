@@ -13,7 +13,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Callable, Optional
 
-from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
 from shiboken6 import isValid
 from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
@@ -224,6 +224,7 @@ class ThemeForm(QWidget):
     catalog gives defaults and the roles). Five tabs: Identity, Colors, Layout, Logo & notes, Advanced."""
 
     TABS = ("Identity", "Colors", "Layout", "Logo & notes", "Advanced")
+    edited = Signal()           # a change made in the form is in the editor's buffer (the file saves it by itself)
 
     def __init__(self, editor, path: Path, root: Path, setup_path: Optional[Path]) -> None:
         super().__init__()
@@ -305,6 +306,7 @@ class ThemeForm(QWidget):
             self.rebuild()
         else:
             self.refresh()
+        self.edited.emit()
 
     def _on_source_changed(self) -> None:
         if not self._pushing:
