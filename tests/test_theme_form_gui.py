@@ -150,6 +150,27 @@ def test_a_theme_file_shows_the_form_and_a_deck_does_not(qapp, tmp_path, monkeyp
     assert setup_file(EXAMPLE_PROJECT.root) is not None
 
 
+def test_a_change_in_the_form_saves_the_file_by_itself_even_with_autosave_off(qapp, ctx, tmp_path, monkeypatch):
+    from conftest import wait_until
+    settings = {source_file.AUTOSAVE_KEY: False}
+    for module in (source_file, theme_workspace):
+        monkeypatch.setattr(module.layout_settings, "get", lambda key, default=None: settings.get(key, default))
+        monkeypatch.setattr(module.layout_settings, "set", lambda key, value: settings.__setitem__(key, value))
+    monkeypatch.setattr(source_file, "AUTOSAVE_DELAY_MS", 20)
+    app = type("App", (), {"theme": ThemeManager(), "project": ctx, "log": lambda self, text: None})()
+    theme = tmp_path / "SlideMage_template_probe.tex"
+    theme.write_text(MODESHAPE.read_text(encoding="utf-8"), encoding="utf-8")
+    before = theme.read_text(encoding="utf-8")
+    file = SourceFile(app, theme)
+    form = file.theme_form
+    form.apply(lambda: form.model.set_name("A new name"))
+    assert file.dirty and theme.read_text(encoding="utf-8") == before        # in the buffer first
+    wait_until(lambda: theme.read_text(encoding="utf-8") != before, seconds=10)
+    assert "A new name" in theme.read_text(encoding="utf-8") and not file.dirty
+    file.editor.insertPlainText("% typed in the source\n")                    # typing still follows AutoSave
+    assert file.dirty and "typed in the source" not in theme.read_text(encoding="utf-8")
+
+
 def test_each_cell_names_its_color_beside_the_swatch(qapp):
     editor, form = make_form(MODESHAPE)
     cell = cell_for(form, "c_primary_highlight", "light")

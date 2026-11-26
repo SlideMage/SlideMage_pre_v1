@@ -44,10 +44,17 @@ function keyHandler(event) {
   // treats Ctrl+V as paste, so leaving it unbound here reads as "paste does nothing" (reported bug).
   const paste = (event.ctrlKey && key === "v") || (mac && event.metaKey && key === "v")
     || (event.shiftKey && key === "insert");
-  if (copy && term.hasSelection()) { bridge.copy_text(term.getSelection()); return false; }
-  if (paste) { bridge.paste_requested(); return false; }
+  // Returning false only keeps xterm from reading the key: the browser still runs its own paste for Ctrl+V,
+  // and xterm's listener for that paste event would insert the clipboard a second time (reported bug: every
+  // paste came out twice). So the default action is cancelled here, and Python pastes through the bridge once.
+  if (copy && term.hasSelection()) { event.preventDefault(); bridge.copy_text(term.getSelection()); return false; }
+  if (paste) { event.preventDefault(); bridge.paste_requested(); return false; }
   return true;
 }
+
+// Whatever else the browser would paste (its own context menu, a menu command) is dropped before xterm sees it:
+// every paste goes through bridge.paste_requested, which reads the system clipboard, text or an image.
+document.addEventListener("paste", (event) => { event.preventDefault(); event.stopPropagation(); }, true);
 
 // The lines on the screen, each as [shown, with its dim cells as spaces], for terminal/draft.py: Claude Code's
 // unsent prompt is the box's text that is not dim (its placeholder is).

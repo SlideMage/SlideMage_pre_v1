@@ -548,3 +548,17 @@ def test_a_pending_hover_never_reopens_a_flyout_a_click_decided_about(theme):
         assert menu._flyout is None and not menu._flyout_timer.isActive()
     finally:
         menu.close()
+
+
+def test_a_current_page_stack_asks_for_the_width_of_the_page_on_show_only(qapp):
+    from PySide6.QtWidgets import QWidget
+    from slidemage.ui.kit.widgets import CurrentPageStack
+    stack, narrow, wide = CurrentPageStack(), QWidget(), QWidget()
+    narrow.setMinimumWidth(200)
+    wide.setMinimumWidth(900)
+    stack.addWidget(narrow)
+    stack.addWidget(wide)
+    stack.setCurrentWidget(narrow)
+    assert stack.minimumSizeHint().width() == 200          # a QStackedWidget would say 900
+    stack.setCurrentWidget(wide)
+    assert stack.minimumSizeHint().width() == 900

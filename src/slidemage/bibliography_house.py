@@ -36,18 +36,22 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 % that up front instead of warning about it on every compile. Not needed
 % for correctness (our own custom drivers below don't use the
 % uniqueness-disambiguation machinery this controls at all), only for quiet.
-\renewcommand{\SMBiblatexOptions}{style=authoryear, backend=biber, giveninits=true, uniquename=init, maxcitenames=3, mincitenames=1, maxbibnames=3, minbibnames=1}
+\renewcommand{\SMBiblatexOptions}{style=authoryear, backend=biber, giveninits=true, uniquename=init, uniquelist=false, maxcitenames=3, mincitenames=1, maxbibnames=3, minbibnames=1}
 \renewcommand{\SMBibliographyStyle}{%
 % House citation format (not a stock biblatex style), built from scratch via
 % custom bibliography drivers rather than tweaking authoryear's: every author
 % as "Family, Initials." (not just the first), comma-separated with no "and"
 % before the last one, "et al." only past three authors (maxcitenames=3/
 % maxbibnames=3 above -- \fullcite goes through the bibliography-list code
-% path, not the citation one, hence setting both), year unparenthesized,
+% path, not the citation one, hence setting both; uniquelist=false because
+% authoryear's own uniquelist would otherwise lengthen the truncated list to
+% "Berk, Smith, et al." whenever another entry shares the first author and
+% year -- with it off it is always "Berk et al.", told apart by 2019a/2019b),
+% year unparenthesized,
 % title in quotes (not italic), then a type-specific tail: edition+publisher
 % for books, journal/volume(number)/pages/DOI for articles. Example targets:
-%   Berk, J., DeMarzo, P., 2019. "Corporate Finance", 5th global, Pearson.
-%   Fama, E., French, K. R., 1970. "Efficient Market Theory", Journal of
+%   Berk, J., DeMarzo, P., 2019. ``Corporate Finance'', 5th global, Pearson.
+%   Fama, E., French, K. R., 1970. ``Efficient Market Theory'', Journal of
 %   Finance 57(3), 115-120, https://doi.org/2929191992393.
 \DeclareNameAlias{author}{family-given}
 \renewcommand*{\multinamedelim}{\addcomma\space}
@@ -73,7 +77,7 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 % specifically for @article, since the entrytype-specific format takes
 % priority over the generic one above and would otherwise still auto-wrap
 % article titles in its own curly quotes, doubling up with the
-% \textquotedbl below (rock1986 in SlideMage.bib is the first @article
+% \textquotedblright below (rock1986 in SlideMage.bib is the first @article
 % entry exercising this branch).
 \DeclareFieldFormat{title}{##1}
 \DeclareFieldFormat[article]{title}{##1}
@@ -89,7 +93,7 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 % Punctuation below is all *immediate* (\addcomma, \addperiod, ...), not
 % biblatex's deferred \setunit{...} mechanism: \setunit only flushes its
 % pending punctuation from inside the next \print... macro call, so a bare
-% \textquotedbl (needed for a plain straight quote around the title, not
+% \textquotedblleft/\textquotedblright (typographic quotes around the title, not
 % \mkbibquote's language-sensitive curly one) sitting right after a \setunit
 % prints *before* that deferred punctuation flushes -- e.g. "2023" then
 % the quote, and only then the still-pending period, giving `2023". not
@@ -98,8 +102,8 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 % explicitly guarded by \iffieldundef (edition, doi/url, number).
 \DeclareBibliographyDriver{book}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\iffieldundef{edition}{}{\printfield{edition}\addcomma\space}%
 	\printlist{publisher}%
 	\iflistundef{location}{}{\addcomma\space\printlist{location}}%
@@ -109,8 +113,8 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 	\finentry}
 \DeclareBibliographyDriver{article}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\printfield{journaltitle}\space
 	\printfield{volume}%
 	\iffieldundef{number}{}{(\printfield{number})}%
@@ -134,13 +138,13 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 % type needs YYYY-MM-DD input and every other date-like field in this
 % deck's own two other drivers above is already a plain string, not a
 % real biblatex date, for the same reason. Example target:
-%   Yamashita, J., 2016. "The Big Short", Flickr,
+%   Yamashita, J., 2016. ``The Big Short'', Flickr,
 %   https://www.flickr.com/photos/bon_appetit/24901189243,
 %   accessed: 07.07.2026, CC BY SA 2.0.
 \DeclareBibliographyDriver{online}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\iffieldundef{organization}{}{\printfield{organization}\addcomma\space}%
 	\iffieldundef{url}{}{\href{\thefield{url}}{\thefield{url}}}%
 	\iffieldundef{note}{}{\addcomma\space\printfield{note}}%
@@ -155,8 +159,8 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 % "working paper") print plain, unitalicized, after the title -- distinct
 % from the "book"/"article" drivers' own dedicated field sets, since a
 % working paper has neither a publisher nor a journal/volume/pages. Example
-% target: Shetty, A., Manley, J., 2005. "Metallgesellschaft's Hedging
-% Debacle." Iona College working paper.
+% target: Shetty, A., Manley, J., 2005. ``Metallgesellschaft's Hedging
+% Debacle.'' Iona College working paper.
 %
 % `\iflistundef`, not `\iffieldundef` (2026-07-23, found while adding new
 % @report entries for slides/kuz-Shareholder-Pressure-current.tex/
@@ -177,8 +181,8 @@ FULL_TEXT = r"""% Bibliography (SlideMage v5.32.0, 2026-10-07, direct instructio
 % around it is fixed).
 \DeclareBibliographyDriver{report}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\iflistundef{institution}{}{\printlist{institution}\space}%
 	\iffieldundef{type}{}{\printfield{type}}%
 	\iffieldundef{doi}{}{%

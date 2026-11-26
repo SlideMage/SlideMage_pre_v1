@@ -47,8 +47,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox, 
                                QInputDialog, QLabel, QLineEdit, QMessageBox, QPlainTextEdit,
                                QScrollArea, QSizePolicy, QVBoxLayout, QWidget)
 
-from ... import (citation_sources, citations, open_path, packages, slide_templates, theme_export, theme_source_folder,
-                 theme_sources, themes, updater)
+from ... import (citation_sources, citations, deck_snapshot, open_path, packages, slide_templates, theme_export,
+                 theme_source_folder, theme_sources, themes, updater)
 from ...plugins import catalogue, installer, loader, session, updates
 from ...plugins.catalogue import (Catalogue, CatalogueCitation, CataloguePlugin, CatalogueError, CatalogueTooNew,
                                   CitationRelease, Release)
@@ -513,6 +513,14 @@ class ThemeRow(_ListRow):
             self.auto_check.setChecked(self.source.auto_update)
             self.auto_check.toggled.connect(partial(tab.set_theme_auto_update, theme.key))
             buttons.append(self.auto_check)
+        self.revert_button: Button | None = None
+        if self.source is not None and manifest is not None and not theme.problem:
+            self.revert_button = Button("Revert to online version", compact=True)
+            self.revert_button.setToolTip("Install the newest release from GitHub again over the installed theme, and "
+                                          "move the project's copy of the theme (if you made one) to the Recycle Bin, "
+                                          "so the decks use the online version.")
+            self.revert_button.clicked.connect(partial(tab.revert_theme_to_online, theme.key))
+            buttons.append(self.revert_button)
         self.copy_button: Button | None = None
         if not theme.problem:
             self.copy_button = Button("Copy to my project and edit", compact=True)
@@ -1115,6 +1123,47 @@ class PluginsTab(Page):
 
         self._start(partial(_check_package_update, theme_sources, key, source.repository, theme.manifest.version),
                     done, f"Checking {source.repository} for a newer release…")
+
+    def revert_theme_to_online(self, key: str) -> None:
+        """Put the GitHub theme `key` back to its newest online release: installed again over the installed one, and the
+        project's copy of it (from "Copy to my project and edit") in the Recycle Bin, so no edit stays in force."""
+        source = theme_sources.read_source(key)
+        theme = next((t for t in themes.installed() if t.key == key and t.manifest is not None), None)
+        if source is None or theme is None:
+            return
+        project = getattr(self.app, "project", None)
+        copies = themes.project_copies(key, project.root) if project is not None else []
+        wording = (f"The project's copy ({', '.join(p.name for p in copies)}) goes to the Recycle Bin: its edits are "
+                   "not kept in the theme.\n\n" if copies else "")
+        if QMessageBox.question(
+                self, "Revert to online version",
+                f"Install the newest release of {theme.manifest.name} from {source.repository} again over the "
+                f"installed theme?\n\n{wording}Decks that use the template {key!r} follow it at once."
+                ) != QMessageBox.StandardButton.Yes:
+            return
+
+        def installed(manifest, error) -> None:
+            if error is not None:
+                return self._theme_failed(error)
+            kept = [p.name for p in copies if p.exists() and not deck_snapshot.move_to_trash(p)]
+            self.refresh_themes()
+            self._say(f"The theme {manifest.name} {manifest.version} is back to the release on GitHub."
+                      + (f" Could not move to the Recycle Bin: {', '.join(kept)}." if kept else ""), error=bool(kept))
+            notify = getattr(self.app, "theme_installed", None)
+            if notify is not None:
+                notify(manifest.id)
+
+        def fetched_done(result, error) -> None:
+            if error is not None:
+                return self._theme_failed(error)
+            fetched, passed = result
+            if fetched is None:
+                why = (" Passed over: " + "; ".join(passed) + ".") if passed else ""
+                return self._say(f"{source.repository} has no release SlideMage can install.{why}", error=True)
+            self._start(partial(theme_sources.install, fetched), installed, f"Installing {fetched.manifest.name}…")
+
+        self._start(partial(theme_sources.newest_eligible, source.repository, key=key), fetched_done,
+                    f"Reading the releases of {source.repository}…")
 
     def _install_fetched(self, fetched: theme_sources.Fetched, *, ask_auto: bool = False) -> None:
         """Install the fetched theme on a worker. A new one (`ask_auto`) asks whether later releases install by

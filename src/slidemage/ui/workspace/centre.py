@@ -34,7 +34,7 @@ from typing import Callable, NamedTuple, Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFrame, QHBoxLayout, QMessageBox, QSplitter, QSplitterHandle, QStackedWidget, QVBoxLayout)
+    QApplication, QCheckBox, QFrame, QHBoxLayout, QMessageBox, QSplitter, QSplitterHandle, QVBoxLayout)
 
 from ... import app_settings, fileio, deck_editor, deck_language, deck_outline, languages, open_path, preview_build, slide_branch, slide_language, slide_source, slide_usage, slide_versioning
 from ...ai.tools.slidemage import slide_target
@@ -45,7 +45,7 @@ from ..dialogs.slide_usage_dialog import ask_deck_versions, ask_overwrite, revis
 from .. import layout_settings
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
-from ..kit.widgets import ResetSplitterHandle, Surface
+from ..kit.widgets import CurrentPageStack, ResetSplitterHandle, Surface
 from .centre_tabs import DECK, FILE, FOLLOW, CentreTab, CentreTabs, TabStrip
 from .details_view import DetailsPane
 from .preview_view import PreviewPane
@@ -206,7 +206,7 @@ class CentreColumn(QFrame):
         self._split.setObjectName(q.SURFACE)
         self._split.addWidget(self.source)
         self._split.addWidget(self.preview)
-        self._pages = QStackedWidget()
+        self._pages = CurrentPageStack()
         self._pages.setObjectName(q.SURFACE)
         self._pages.addWidget(self._split)
         self._pages.addWidget(self.details)

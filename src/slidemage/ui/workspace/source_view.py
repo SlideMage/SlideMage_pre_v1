@@ -30,7 +30,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
@@ -46,7 +45,7 @@ from ..dialogs import qr_code as qr_dialog
 from ..dialogs.citation import CitationDialog
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
-from ..kit.widgets import (Button, Chip, ElidedLabel, IconButton, Popover, PopoverMenu, SplitButton,
+from ..kit.widgets import (Button, Chip, CurrentPageStack, ElidedLabel, IconButton, Popover, PopoverMenu, SplitButton,
                            Surface, choose_color)
 from .insert_popovers import CitationPopover, CodeFilePopover, LinkPopover
 from .selection_tasks import PROOFREAD, REWRITE, add_menu_items
@@ -100,7 +99,7 @@ class SourcePane(Surface):
         layout.addWidget(self._jump_bar)
         self._frozen_bar = self._build_frozen_bar()
         layout.addWidget(self._frozen_bar)
-        self._stack = QStackedWidget()
+        self._stack = CurrentPageStack()
         self._stack.setObjectName(q.SURFACE)
         self._empty = QLabel()
         self._empty.setWordWrap(True)
