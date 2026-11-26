@@ -73,7 +73,7 @@ def test_the_insert_menu_offers_hyperlink_code_file_lists_blocks_and_both_langua
     assert [e[1] for e in menu._entries if e[0] == "header"] == ["External elements", "Visibility"]
     assert [e[2] for e in items] == [
         "Hyperlink…", "QR…", "Code file…", "Lists", "Blocks", "\\conditionalpause[instructor]",
-        "\\SMFinalStateForStudents", "\\only<2->{...}", "\\cornerfigure[corner=se]{...}", "\\SMTextBox[...]{...}",
+        "\\SMFinalStateForStudents", "\\only<2->{...}", "\\uncover<2->{...}", "\\cornerfigure[corner=se]{...}", "\\SMTextBox[...]{...}",
         "\\shrinklists{1}", "All project languages"]
     labels = {e[2]: e[3] for e in items}
     assert labels["All project languages"] == "\\multilingualtext{EN={...}, DE={...}}"
