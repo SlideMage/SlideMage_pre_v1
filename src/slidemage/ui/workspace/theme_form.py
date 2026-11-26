@@ -15,9 +15,8 @@ from typing import Callable, Optional
 
 from PySide6.QtCore import QEvent, QObject, QTimer, Qt, Signal
 from shiboken6 import isValid
-from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (
-    QColorDialog, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel,
     QLineEdit, QMessageBox, QScrollArea, QStackedWidget, QTabBar, QVBoxLayout, QWidget,
 )
 
@@ -29,7 +28,7 @@ from ...theme_form_model import (ADVANCED_SECTIONS, BULLETS, CODE_COLORS, DERIVE
                                  parse_size_pair, split_length)
 from ..kit.tokens import SPACE
 from ..kit.widgets import (Badge, Button, Card, Chip, ColorSwatchButton, SegmentedControl, Surface, caption,
-                           text_label)
+                           choose_color, text_label)
 
 REFRESH_DELAY_MS = 400      # after the last keystroke in the source
 REVEAL_MS = 1400            # how long a field a click on the sample slides went to stays tinted
@@ -110,6 +109,11 @@ class _Cell(Surface):
             row.addWidget(self.edit)
             self.edit.setEnabled(enabled)
         self.edit.editingFinished.connect(self._commit)
+        # The name of the color the swatch shows (c_primary_highlight, not only its label or hex), small and grey.
+        self.color_name = caption("")
+        self.color_name.setWordWrap(False)
+        self.color_name.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
+        row.addWidget(self.color_name)
         self.tag = Chip("", "muted")
         row.addWidget(self.tag)
         self.strip = QHBoxLayout()
@@ -154,6 +158,7 @@ class _Cell(Surface):
     def update_value(self) -> None:
         written, follows, color = self.read()
         self.swatch.show_color(color)
+        self._show_color_name(written, color)
         if not self.edit.hasFocus():
             self.edit.setText(written or "")
         self.edit.setPlaceholderText(follows)
@@ -192,6 +197,20 @@ class _Cell(Surface):
             dot.setToolTip(f"{label}: {value or 'no color of its own'}")
             dot.show()
 
+    def _show_color_name(self, written: Optional[str], color: Optional[str]) -> None:
+        """The palette name beside the swatch: the cell's own palette color, else the palette color the value is or
+        comes to (a name written in the field is already in the field, so it is not repeated)."""
+        model = self.form.model
+        name = ""
+        if self.source is not None and self.source[0] == "palette":
+            name = self.source[1]
+        elif model is not None and color and not (written or "").strip().startswith("c_"):
+            mode = self.usage[2] if self.usage else ""
+            name = next((n for n in model.palette_names()
+                         if (model.palette_hex(n, mode) or "").lower() == color.lower()), "")
+        self.color_name.setText(name)
+        self.color_name.setVisible(bool(name))
+
     def _commit(self) -> None:
         if not isValid(self.edit):      # the form was rebuilt while the field had the focus
             return
@@ -203,8 +222,8 @@ class _Cell(Surface):
 
     def _pick(self) -> None:
         _, _, color = self.read()
-        chosen = QColorDialog.getColor(QColor(color or "#ffffff"), self, "Choose a color")
-        if chosen.isValid():
+        chosen = choose_color(self, color)
+        if chosen is not None:
             self.form.apply(lambda: self.write(chosen.name()))
 
 

@@ -169,3 +169,14 @@ def test_a_change_in_the_form_saves_the_file_by_itself_even_with_autosave_off(qa
     assert "A new name" in theme.read_text(encoding="utf-8") and not file.dirty
     file.editor.insertPlainText("% typed in the source\n")                    # typing still follows AutoSave
     assert file.dirty and "typed in the source" not in theme.read_text(encoding="utf-8")
+
+
+def test_each_cell_names_its_color_beside_the_swatch(qapp):
+    editor, form = make_form(MODESHAPE)
+    cell = cell_for(form, "c_primary_highlight", "light")
+    assert cell.color_name.text() == "c_primary_highlight" and not cell.color_name.isHidden()
+    role = cell_for(form, "title_fill", "light")
+    written = role.edit.text()
+    assert role.color_name.isHidden() or role.color_name.text().startswith("c_")
+    if written.startswith("c_"):
+        assert role.color_name.isHidden()                  # the field already says it

@@ -695,3 +695,22 @@ def test_line_endings_alone_can_make_a_mixed_source_snapshot_stale(pane, slides)
     assert (slides / "xyz-EN-Mixed-v1-0-0.tex").read_bytes() == raw
     assert next((pane.app.project.slide_backups_dir / path.name).glob("*.tex")).read_bytes() == raw
     assert file.raw_text.encode() == path.read_bytes()
+
+
+def test_custom_color_asks_for_any_color_and_wraps_the_selection_with_its_hex(pane, slides, monkeypatch):
+    from PySide6.QtGui import QColor
+    from PySide6.QtWidgets import QColorDialog
+    from slidemage.ui.workspace.source_view import CUSTOM_COLOR
+
+    shown = _color_menu(pane, monkeypatch)
+    assert CUSTOM_COLOR in shown                                    # the menu's last entry
+    pane.show_path(slides / "abc-EN-Demo-current.tex", lambda *_: None)
+    editor = pane.current.editor
+    editor.setPlainText("a word b")
+    select(editor, 2, 6)
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *a, **k: QColor("#1a2b3c"))
+    pane._on_color_chosen(CUSTOM_COLOR)
+    assert editor.text() == "a \\textcolor[HTML]{1A2B3C}{word} b"
+    monkeypatch.setattr(QColorDialog, "getColor", lambda *a, **k: QColor())      # cancelled: nothing changes
+    pane._on_color_chosen(CUSTOM_COLOR)
+    assert editor.text() == "a \\textcolor[HTML]{1A2B3C}{word} b"

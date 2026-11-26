@@ -46,13 +46,14 @@ from ..dialogs.citation import CitationDialog
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
 from ..kit.widgets import (Button, Chip, CurrentPageStack, ElidedLabel, IconButton, Popover, PopoverMenu, SplitButton,
-                           Surface)
+                           Surface, choose_color)
 from .insert_popovers import CitationPopover, CodeFilePopover, LinkPopover
 from .selection_tasks import PROOFREAD, REWRITE, add_menu_items
 from .source_file import REPLACE_KEY, SourceFile, autosave_on
 from . import spell_check
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CUSTOM_COLOR = "custom-color"        # the Color menu's key for "Custom color…" (no theme color has a dash)
 # The Tools menu's note on what Reindent does, per SourceFile.reindent_kind.
 REINDENT_META = {"slide": "one tab per \\begin level", "deck": "per \\begin, \\if and { level",
                  "bib": "one tab per field"}
@@ -663,8 +664,22 @@ class SourcePane(Surface):
         for name, swatch in swatches.items():
             if name not in roles:
                 menu.add_item(name, name, swatch=swatch)
-        menu.triggered.connect(lambda name: self._wrap(f"textcolor{{{name}}}"))
+        menu.add_separator()
+        menu.add_item(CUSTOM_COLOR, "Custom color…", meta="any color, as \\textcolor[HTML]{RRGGBB}",
+                      tip="Pick any color, or type its hex code in the dialog's HTML field. It is written into the "
+                          "slide as it is, so it does not follow the theme or the color mode.")
+        menu.triggered.connect(self._on_color_chosen)
         self._popup(menu, self._color_button)
+
+    def _on_color_chosen(self, name: str) -> None:
+        if name != CUSTOM_COLOR:
+            self._wrap(f"textcolor{{{name}}}")
+            return
+        if self._current is None or not self._current.is_slide or self._current.editor.is_read_only():
+            return
+        chosen = choose_color(self)
+        if chosen is not None:
+            self._wrap(f"textcolor[HTML]{{{chosen.name().removeprefix('#').upper()}}}")
 
     # The Insert menu's sections (2026-11-24, direct request): the menu key prefix and the entries of each.
     INSERT_SECTIONS = {"ext": INSERT_EXTERNAL_COMMANDS, "list": INSERT_LIST_COMMANDS, "block": INSERT_BLOCK_COMMANDS,
