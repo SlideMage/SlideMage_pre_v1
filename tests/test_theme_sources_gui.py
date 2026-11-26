@@ -6,6 +6,7 @@ setting, offered with the release notes (Install now / Not now / Skip this versi
 and the previews of decks using the key re-rendered after an install. The fake GitHub API is test_theme_sources'."""
 from __future__ import annotations
 
+import shutil
 import threading
 from types import SimpleNamespace
 
@@ -271,3 +272,37 @@ def test_help_check_for_updates_says_when_the_themes_are_up_to_date(window, gith
     offered = choose(monkeypatch, "install")
     maintenance.on_theme_updates_done(window, theme_sources.check_updates(), manual=True)
     assert offered == [] and any("up to date" in str(shown) for shown in window.toast.shown)
+
+
+def test_revert_to_online_installs_the_release_again_and_trashes_the_projects_copy(tab, github, monkeypatch, tmp_path):
+    github.release("1.0.0", ASSET.read_bytes())
+    answer(monkeypatch, True)
+    tab.add_theme_from_github(GH)
+    idle(tab)
+    folder = next(f for f in themes.installed_dirs() if f.name == "sample-theme")
+    template = folder / themes.template_file("sample-theme")
+    online = template.read_bytes()
+    template.write_text("edited in the installed folder", encoding="utf-8")
+    copy = themes.copy_to_project("sample-theme", tab.app.project.root)
+    copy.write_text("edited in the project", encoding="utf-8")
+    trashed = []
+    monkeypatch.setattr(settings_plugins.deck_snapshot, "move_to_trash",
+                        lambda path: trashed.append(path.name) or (shutil.rmtree(path) if path.is_dir() else path.unlink()) or True)
+    row = tab.theme_rows["sample-theme"]
+    assert row.revert_button is not None
+    asked = answer(monkeypatch, False)
+    row.revert_button.click()
+    assert template.read_text(encoding="utf-8") == "edited in the installed folder" and copy.exists()   # asked, declined
+    assert themes.template_file("sample-theme") in asked[0]
+    answer(monkeypatch, True)
+    row.revert_button.click()
+    idle(tab)
+    assert template.read_bytes() == online and not copy.exists()
+    assert themes.template_file("sample-theme") in trashed and "back to the release" in tab.status.text()
+    assert tab.app.installed_keys == ["sample-theme", "sample-theme"]
+
+
+def test_a_file_installed_theme_has_no_revert_button(tab):
+    themes.install_file(ASSET)
+    tab.refresh()
+    assert tab.theme_rows["sample-theme"].revert_button is None
