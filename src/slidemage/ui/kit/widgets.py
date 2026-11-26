@@ -29,6 +29,7 @@ except ImportError:
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QColorDialog,
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -241,6 +242,13 @@ class _EnterPresses:
             self.click()
         else:
             super().keyPressEvent(event)
+
+
+def choose_color(parent, current: str | None = None, title: str = "Choose a color") -> QColor | None:
+    """The one color picker of the app (the theme form's swatches, the Color menu's "Custom color..."): Qt's dialog,
+    starting at `current` (any QColor name; white when None). None when cancelled."""
+    chosen = QColorDialog.getColor(QColor(current or "#ffffff"), parent, title)
+    return chosen if chosen.isValid() else None
 
 
 class ColorSwatchButton(QPushButton):

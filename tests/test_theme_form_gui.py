@@ -148,3 +148,14 @@ def test_a_theme_file_shows_the_form_and_a_deck_does_not(qapp, tmp_path, monkeyp
     assert not side.form.isVisibleTo(side) and shown[theme_workspace.VIEW_KEY] == "source"
     assert SourceFile(app, deck).theme_form is None
     assert setup_file(EXAMPLE_PROJECT.root) is not None
+
+
+def test_each_cell_names_its_color_beside_the_swatch(qapp):
+    editor, form = make_form(MODESHAPE)
+    cell = cell_for(form, "c_primary_highlight", "light")
+    assert cell.color_name.text() == "c_primary_highlight" and not cell.color_name.isHidden()
+    role = cell_for(form, "title_fill", "light")
+    written = role.edit.text()
+    assert role.color_name.isHidden() or role.color_name.text().startswith("c_")
+    if written.startswith("c_"):
+        assert role.color_name.isHidden()                  # the field already says it
