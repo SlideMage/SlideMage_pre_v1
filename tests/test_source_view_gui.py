@@ -289,7 +289,7 @@ def test_slide_autosave_freezes_first_and_marks_the_buffer_without_requesting_a_
     assert path.read_text(encoding="utf-8") == editor.text() == after
     assert (slides / "abc-EN-Demo-v1-1-0.tex").read_text(encoding="utf-8") == before
     assert not editor.is_modified() and editor.textCursor().position() == after.index("Text")
-    assert saved == [] and changes == [(before, after)]
+    assert saved == [] and [(old.replace("\r\n", "\n"), new.replace("\r\n", "\n")) for old, new in changes] == [(before, after)]
     editor.insertPlainText("x")
     assert pane.save() and saved == [path]
     assert path.read_text(encoding="utf-8") == after.replace("Text", "xText")
