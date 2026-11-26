@@ -163,23 +163,27 @@ def resolve_output_location(ctx: project.ProjectContext, job: "CompileJob") -> t
     job with no [presenter]-specific line of its own; every version
     sharing one bare, unqualified \\deckoutputfolder{...}) -- see
     run_jobs()'s own collision check for what happens then; this function
-    always returns the literal name as declared, uninvolved in that."""
+    always returns the literal name as declared, uninvolved in that. A file name given for all outputs (no version
+    key) is the exception to "literal": it gets each job's ending, so "Handout.pdf" becomes "Handout-instructor.pdf",
+    "Handout-after-course.pdf" and so on (2026-11-26, direct instruction)."""
     if project.is_snapshot(ctx.root):
         # A deck snapshot's \deckoutputfolder paths belong to the project it
         # was taken from; its PDFs stay inside the snapshot.
         return ctx.pdf_dir, job.jobname
     version_key = job.version or "instructor"
-    if job.presenter:
-        raw = (job.deck.output_folders.get("presenter")
-                or job.deck.output_folders.get(version_key)
-                or job.deck.output_folders.get(None))
-    else:
-        raw = job.deck.output_folders.get(version_key) or job.deck.output_folders.get(None)
+    folders = job.deck.output_folders
+    keys = ["presenter", version_key, None] if job.presenter else [version_key, None]
+    key = next((k for k in keys if folders.get(k)), None)
+    raw = folders.get(key)
     if raw is None:
         return ctx.pdf_dir, job.jobname
     path = Path(raw)
     resolved = path if path.is_absolute() else ctx.root / path
     if resolved.suffix:
+        if key is None:
+            # One file name for every output: each version, the presenter PDF, a chapter, a language and a colour
+            # mode keep their own ending (what follows the deck's name in the default file name).
+            return resolved.parent, resolved.stem + job.jobname[len(job.deck.name):]
         return resolved.parent, resolved.stem + (f"-{job.mode}" if job.mode else "")
     return resolved, job.jobname
 

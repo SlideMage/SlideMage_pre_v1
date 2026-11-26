@@ -307,3 +307,13 @@ def test_saving_changed_tags_writes_them_and_the_settings_in_one_go(tmp_path, mo
     written = deck.path.read_text(encoding="utf-8")
     assert f"\decktags{{{tag}}}" in written and "%% SlideMage open PDF: presenter" in written
     assert any("Tagged" in line for line in logged)
+
+
+def test_a_file_name_next_to_a_folder_is_stored_as_one_path_and_shown_split(tmp_path, monkeypatch, qapp):
+    sheet = make_sheet(tmp_path, monkeypatch)
+    assert sheet.output_names[None].text() == "" and not sheet.dirty()
+    sheet.output_names[None].setText("Handout.pdf")                # with the extension, which is dropped
+    sheet.output_names["transcript"].setText("Notes")
+    assert sheet.dirty()
+    sheet.save_button.click()
+    assert sheet.result_settings().output_folders == {None: "D:/Out/Handout.pdf", "transcript": "D:/Out/Notes.md"}

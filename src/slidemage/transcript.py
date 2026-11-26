@@ -2227,13 +2227,16 @@ def resolve_transcript_location(ctx: ProjectContext, deck: Deck, deck_path: Path
     same "full filename, not just a folder" rule as
     compiler.resolve_output_location()."""
     default_stem = f"{deck_path.stem}-{version}-transcript"
-    raw = deck.output_folders.get("transcript") or deck.output_folders.get(None)
+    own = deck.output_folders.get("transcript")
+    raw = own or deck.output_folders.get(None)
     if raw is None:
         return ctx.root / "transcripts", default_stem
     path = Path(raw)
     resolved = path if path.is_absolute() else ctx.root / path
     if resolved.suffix:
-        return resolved.parent, resolved.stem
+        # The name is a stem: its extension is ignored, as .md and .html are both written. A name given for all outputs
+        # gets the version's ending, as the PDFs' does, so the versions' transcripts do not overwrite each other.
+        return resolved.parent, resolved.stem + (f"-{version}" if not own and deck.supports_version else "")
     return resolved, default_stem
 
 

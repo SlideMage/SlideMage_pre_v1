@@ -277,3 +277,20 @@ def test_dark_mode_support_is_discovered_from_template_headers(tmp_path):
     template.write_text("% SlideMage dark mode: true\n")          # the header of before v0.16.0 means nothing
     assert not deck_settings.template_supports_dark_mode(tmp_path, "custom-college")
     assert not deck_settings.template_supports_dark_mode(tmp_path, "missing")
+
+
+def test_an_output_path_splits_into_folder_and_file_name_and_joins_back():
+    assert deck_settings.split_output("D:/Out/Handout.pdf") == ("D:/Out", "Handout")
+    assert deck_settings.split_output("D:/Out") == ("D:/Out", "")
+    assert deck_settings.split_output("D:/Out.v2/Handout.md") == ("D:/Out.v2", "Handout")
+    assert deck_settings.split_output("/Handout.pdf") == ("/", "Handout")
+    assert deck_settings.split_output("Teacher.pdf") == (".", "Teacher")                 # relative to the project root
+    assert deck_settings.join_output("instructor", ".", "Teacher", "D:/Out") == "./Teacher.pdf"
+    join = deck_settings.join_output
+    assert join(None, "D:/Out", "Handout") == "D:/Out/Handout.pdf"
+    assert join(None, "D:/Out/", "Handout.PDF") == "D:/Out/Handout.pdf"          # an extension typed works too
+    assert join("transcript", "D:/Out", "Notes.html") == "D:/Out/Notes.md"
+    assert join("instructor", "", "Teacher", "D:/Out") == "D:/Out/Teacher.pdf"   # no folder: the one for all outputs
+    assert join(None, "", "Handout") == "pdf/Handout.pdf" and join("transcript", "", "N") == "transcripts/N.md"
+    assert join(None, "D:/Out", "") == "D:/Out" and join("instructor", "", "") == ""
+    assert join(None, "D:/Out", "v1.2 notes") == "D:/Out/v1.2 notes.pdf"         # only the output extensions are dropped
