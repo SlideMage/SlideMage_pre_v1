@@ -5041,3 +5041,36 @@ NEW:
 - Overwrite replaces the version each changed slide is based on, instead of freezing a new one.
 - Going forward, a slide opens at its first included step; going back, at its last included one.
 - A path such as U:/#CurrentWork/Presentations can now be set in the deck settings.
+
+v0.18.4 (2026-11-26, release of 3 changes): Output folder and file name are separate fields per output, a file name for all outputs gets each version's ending, and the pre-build check accepts a # in output paths.
+
+Fixed (test_stray_windows_gui failed on develop: clicking slides in the Source view flashed small windows): FindBar (ui/workspace/source_editor.py) called close.setVisible(not permanent) before its row had a parent, so
+every new slide editor showed its "Close (Esc)" button as a window of its own for a moment (since 4fa4ef7f, the
+always-shown .bib find bar). The button is now only hidden for the permanent bar. Test:
+tests/test_stray_windows_gui.py.
+
+Fixed (direct request: the check before a build flagged the # of an output folder and the converted tables): The static check before a build called the "#" in `\deckoutputfolder{U:/#Work/...}` an error, although that path is never
+typeset (the previous release allowed it in the settings, but not in the check). It also warned "SMTable rules will run
+past the text" for tables whose column spec starts with `@{\hspace{..}}`, which is how the converted Word tables set
+their edge by hand; it now accepts any `@{...}` at the start. Tests in test_latex_lint.py.
+
+Fixed (direct request: a file name in Deck settings, All outputs, left every version with the same name): A file name (with an extension) declared for all outputs was used literally for every output, so compiling several
+versions together made them collide and SlideMage fell back to its own default names, dropping the typed name.
+compiler.resolve_output_location now gives such a name each job's ending (what follows the deck's name in the default
+file name): Handout.pdf becomes Handout-instructor.pdf, Handout-after-course.pdf, Handout-instructor-presenter.pdf, with
+a chapter, language or colour mode where those apply. A name given for one version, the presenter PDF or the transcript
+stays as typed. The transcript takes the same ending for a name given for all outputs (version-aware decks), and its
+extension is ignored since it writes .md and .html.
+
+The PDF Output tab now has a Folder and a File name field per output (the deck file still holds one \deckoutputfolder
+path per output, so existing decks read as before). The name needs no extension; one typed (.pdf, .md, .html) is
+dropped. deck_settings.split_output and join_output convert between the two; a path left untouched keeps its text byte
+for byte; a name without a folder goes to the folder for all outputs, else to pdf/ (transcripts/ for the transcript).
+Tests in test_compile_mode.py, test_deck_settings.py and test_deck_settings_gui.py.
+
+NEW: Output folder and file name are separate fields per output, a file name for all outputs gets each version's ending, and the pre-build check accepts a # in output paths.
+- Clicking through slides in the Source view no longer flashes small empty windows.
+- A deck with \deckoutputfolder{U:/#Work/Talks} builds without the "unescaped #" error.
+- SMTable column specs starting with @{\hspace{..}} no longer get the "rules will run past the text" warning.
+- Type the file name with or without its extension.
+- Handout becomes Handout-instructor.pdf and Handout-after-course.pdf; the transcript's .md and .html follow the same naming.
