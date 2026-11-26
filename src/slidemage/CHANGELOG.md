@@ -5074,3 +5074,78 @@ NEW: Output folder and file name are separate fields per output, a file name for
 - SMTable column specs starting with @{\hspace{..}} no longer get the "rules will run past the text" warning.
 - Type the file name with or without its extension.
 - Handout becomes Handout-instructor.pdf and Handout-after-course.pdf; the transcript's .md and .html follow the same naming.
+
+v0.18.5 (2026-11-26, release of 8 changes): New: an uncover entry in the Insert menu, reverting GitHub themes to their online version, color names and a custom color; fixes for the theme form, the Source divider, pasting in the Claude panel and citations.
+
+New (direct request: an \uncover entry in the Insert menu, under \only): The Insert menu of the Source and split view (latex_edit.INSERT_VISIBILITY_COMMANDS) now lists
+`\uncover<2->{...}` right after `\only<2->{...}`. It wraps the selection like \only does; unlike \only the content keeps
+its space before the step. Test in test_insert_popovers_gui.py.
+
+New (direct request: a way to put an edited GitHub theme back to its online version): Settings → Plugins has no way to undo edits of a theme: "Check for update" only offers newer versions. A theme row of a
+theme from GitHub now has "Revert to online version": after asking, it installs the newest eligible release again over
+the installed theme (the same download and checks as an update, also when the version is the same) and moves the
+project's copy of the theme (the template, its layout profile and its scheme folder, as "Copy to my project and edit"
+makes them; themes.project_copies) to the Recycle Bin, so the decks follow the online version. Tests in
+test_theme_sources_gui.py.
+
+New (direct request: show the colors' names in the theme form, and let the Color menu insert any color): The theme form's color cells (Palette, roles, optional colors) now show the name of the color next to the swatch, small and
+grey: a palette cell its own name (c_primary_highlight, not only its label "Highlight"), a role or optional cell the
+palette color its value comes to when the value is a hex that matches one (a name written in the field is not repeated).
+The Color menu of the Source and split view ends in "Custom color…": it opens the color dialog (with its HTML field for a
+typed hex) and wraps the selection in \textcolor[HTML]{RRGGBB}{...}, or leaves the cursor between the braces; a
+cancelled dialog changes nothing. The literal color does not follow the theme or the color mode, and the static check has
+no rule against it. Tests in test_theme_form_gui.py and test_source_view_gui.py.
+
+Fixed (direct request: a smaller test suite that keeps its coverage): Internal: the test suite is 17.8% shorter (73,430 -> 60,351 lines, 5,367 -> 3,764 tests): tests whose asserts
+another test makes were removed, tests sharing a setup merged, full-product parametrize matrices reduced,
+cosmetic label and tooltip asserts dropped, copied helpers moved to tests/conftest.py. Line coverage stays at
+91% (branches unchanged); regression tests for races, data loss, rendering and CRLF, real local HTTP servers,
+real LaTeX runs and subprocesses stay. The unused src/slidemage/compat_util.py and compat_setup.py (left over
+from the removed pre-v0.17 migrations) are deleted. No change in behaviour.
+
+Fixed (direct request: pasting with Ctrl+V in the Claude panel inserted the text twice): The terminal page's key handler (assets/terminal/terminal.js) answered Ctrl+V by asking Python to paste through the
+bridge and returned false, which only keeps xterm from reading the key: the browser still ran its own paste into
+xterm's hidden textarea, and xterm's listener for that paste event inserted the clipboard a second time. The handler now
+calls preventDefault() for paste and copy, and a capture-phase listener drops any paste event of the browser before xterm
+sees it, so every paste comes through bridge.paste_requested once (text, or an image). Test in test_terminal_page.py (the
+page cannot run in the tests, so it checks the script's source).
+
+Fixed (direct request: the standard citation style named two authors before "et al." and set the title in straight quotes): The house citation format (latex/SlideMage_citation_default.tex, mirrored in bibliography_house.py and the generic
+preamble of slide_preview.py) already asked for at most three names and one name before "et al." (maxcitenames=3,
+mincitenames=1, maxbibnames=3, minbibnames=1). biblatex's authoryear style, however, turns uniquelist on, which
+lengthens a truncated list to tell apart entries with the same first author and year: "Berk, Smith, et al. 2019" and
+"Berk, Miller, et al. 2019". The options now carry uniquelist=false, so such a list is always "Berk et al." and the
+entries are told apart by 2019a and 2019b. The title is now set in typographic quotes (\textquotedblleft and
+\textquotedblright in the four custom drivers, book, article, online and report) instead of the straight \textquotedbl;
+the example comments follow. Checked with LuaLaTeX and biber runs on four-author entries, citations and bibliography,
+and the PDF text (U+201C, U+201D). A deck that redefines \SMBiblatexOptions, or a project citation file made from the
+old default, adds uniquelist=false and the new quotes there.
+
+The four drivers also print the a/b letter after the year (\printfield{extradate}): the citations in the text showed
+"2025a" while the references of \fullcite and the bibliography showed a bare "2025". biber gives the letter only when the
+works cited in that PDF share authors and year, in title order; a single-slide preview that cites one of them shows none.
+
+Fixed (direct request: the theme form should save its changes by itself, as many users do not know Ctrl+S): A change made in the theme form went into the editor's buffer and was written by the file's autosave, which obeys the
+AutoSave switch: with AutoSave off the form's edits stayed unsaved until Ctrl+S, and the form has no save button.
+ThemeForm now emits `edited` after each change and SourceFile writes the file shortly afterwards (AUTOSAVE_DELAY_MS,
+`write_now(force=True)`) whatever AutoSave says. Typing in the theme's source view still follows AutoSave. Test in
+test_theme_form_gui.py.
+
+Fixed (direct request: the divider between Source and Preview could not be dragged left while a theme tab was open): The Source pane keeps its files in a QStackedWidget, and Qt's size hints for a stack are the largest of all its pages,
+hidden ones too. The theme tab (form, sample slides and source) is much wider than an editor, so for as long as one was
+open the Source pane could not be made narrower, and the divider stopped where it was. CurrentPageStack
+(ui/kit/widgets.py) asks for the size of the page on show only; the Source pane and the centre column use it. Test in
+test_ui_kit_gui.py.
+
+NEW: New: an uncover entry in the Insert menu, reverting GitHub themes to their online version, color names and a custom color; fixes for the theme form, the Source divider, pasting in the Claude panel and citations.
+- \uncover<2->{...} wraps the selection so that it is invisible before step 2 but keeps its space.
+- "Revert to online version" installs the release again and sends the project's edited copy of the theme to the Recycle Bin.
+- Palette colors show their c_ names, such as c_primary_highlight.
+- Color, Custom color… asks for any color and inserts it as \textcolor[HTML]{RRGGBB}{...}.
+- Nothing changes for you; SlideMage's own tests are smaller and run faster.
+- Ctrl+Shift+V and Shift+Insert paste once as well.
+- With more than three authors the citation reads "Berk et al. 2019", also when another entry shares the first author and year (told apart as 2019a and 2019b).
+- Titles in references are in curly quotes, not straight ones.
+- Two works of the same authors in one year are marked 2025a and 2025b in the references too, when the PDF cites both.
+- The form has no save button; each change is written to the theme file a moment after you make it.
+- The Source pane's minimum width no longer depends on the widest tab you have open.
