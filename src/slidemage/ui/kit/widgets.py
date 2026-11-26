@@ -29,6 +29,7 @@ except ImportError:
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QColorDialog,
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -166,6 +167,20 @@ def show_problem(label: QLabel, text: str) -> None:
     label.setVisible(bool(text))
 
 
+class CurrentPageStack(QStackedWidget):
+    """A QStackedWidget whose size hints are those of the page on show only. Qt's own take the largest of all the pages,
+    hidden ones too, so one wide page (a theme form) kept a splitter around the stack from being dragged narrower for
+    as long as that page was open."""
+
+    def minimumSizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.minimumSizeHint().expandedTo(page.minimumSize()) if page is not None else super().minimumSizeHint()
+
+    def sizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.sizeHint() if page is not None else super().sizeHint()
+
+
 class ResetSplitterHandle(QSplitterHandle):
     """Ask the owning splitter to restore its default sizes through its `reset_requested` signal."""
 
@@ -241,6 +256,13 @@ class _EnterPresses:
             self.click()
         else:
             super().keyPressEvent(event)
+
+
+def choose_color(parent, current: str | None = None, title: str = "Choose a color") -> QColor | None:
+    """The one color picker of the app (the theme form's swatches, the Color menu's "Custom color..."): Qt's dialog,
+    starting at `current` (any QColor name; white when None). None when cancelled."""
+    chosen = QColorDialog.getColor(QColor(current or "#ffffff"), parent, title)
+    return chosen if chosen.isValid() else None
 
 
 class ColorSwatchButton(QPushButton):

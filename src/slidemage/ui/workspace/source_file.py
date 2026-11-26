@@ -161,6 +161,13 @@ class SourceFile(Surface):
             self.theme_side = ThemeWorkspace(self.editor, path, app.project,
                                              theme_fields.setup_file(app.project.root))
             self.theme_form, self.theme_sample = self.theme_side.form, self.theme_side.sample
+            # A change made in the form saves the file by itself, whatever AutoSave says: the form has no save button
+            # and most users do not know Ctrl+S. (Typing in the theme's source follows AutoSave like any file.)
+            self._form_save_timer = QTimer(self)
+            self._form_save_timer.setSingleShot(True)
+            self._form_save_timer.setInterval(AUTOSAVE_DELAY_MS)
+            self._form_save_timer.timeout.connect(lambda: self.write_now(force=True))
+            self.theme_form.edited.connect(self._form_save_timer.start)
             layout.addWidget(self.theme_side, 1)
         else:
             layout.addWidget(self.editor, 1)

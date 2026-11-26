@@ -387,6 +387,8 @@ INSERT_VISIBILITY_COMMANDS = [
                "slide file before the frame."),
     Insert("\\only<2->{...}", "wrap_macro", "only<2->",
            tip="The selection only from step 2 on (change the 2 for another step); it takes no space before."),
+    Insert("\\uncover<2->{...}", "wrap_macro", "uncover<2->",
+           tip="The selection invisible before step 2, but keeping its space (change the 2 for another step)."),
 ]
 
 INSERT_PLACEMENT_COMMANDS = [

@@ -12,7 +12,7 @@ from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.kit.widgets import Badge, Chip
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
 from slidemage.ui.workspace.source_file import SourceFile
-from slidemage.ui.workspace import theme_workspace
+from slidemage.ui.workspace import source_file, theme_workspace
 from slidemage.ui.workspace.theme_form import ThemeForm, _Cell
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -133,3 +133,35 @@ def test_a_theme_file_shows_the_form_and_a_deck_does_not(qapp, tmp_path, monkeyp
     side.set_view("source")
     assert not side.form.isVisibleTo(side) and shown[theme_workspace.VIEW_KEY] == "source"
     assert SourceFile(app, deck).theme_form is None
+
+
+def test_a_change_in_the_form_saves_the_file_by_itself_even_with_autosave_off(qapp, ctx, tmp_path, monkeypatch):
+    from conftest import wait_until
+    settings = {source_file.AUTOSAVE_KEY: False}
+    for module in (source_file, theme_workspace):
+        monkeypatch.setattr(module.layout_settings, "get", lambda key, default=None: settings.get(key, default))
+        monkeypatch.setattr(module.layout_settings, "set", lambda key, value: settings.__setitem__(key, value))
+    monkeypatch.setattr(source_file, "AUTOSAVE_DELAY_MS", 20)
+    app = type("App", (), {"theme": ThemeManager(), "project": ctx, "log": lambda self, text: None})()
+    theme = tmp_path / "SlideMage_template_probe.tex"
+    theme.write_text(MODESHAPE.read_text(encoding="utf-8"), encoding="utf-8")
+    before = theme.read_text(encoding="utf-8")
+    file = SourceFile(app, theme)
+    form = file.theme_form
+    form.apply(lambda: form.model.set_name("A new name"))
+    assert file.dirty and theme.read_text(encoding="utf-8") == before        # in the buffer first
+    wait_until(lambda: theme.read_text(encoding="utf-8") != before, seconds=10)
+    assert "A new name" in theme.read_text(encoding="utf-8") and not file.dirty
+    file.editor.insertPlainText("% typed in the source\n")                    # typing still follows AutoSave
+    assert file.dirty and "typed in the source" not in theme.read_text(encoding="utf-8")
+
+
+def test_each_cell_names_its_color_beside_the_swatch(qapp):
+    editor, form = make_form(MODESHAPE)
+    cell = cell_for(form, "c_primary_highlight", "light")
+    assert cell.color_name.text() == "c_primary_highlight" and not cell.color_name.isHidden()
+    role = cell_for(form, "title_fill", "light")
+    written = role.edit.text()
+    assert role.color_name.isHidden() or role.color_name.text().startswith("c_")
+    if written.startswith("c_"):
+        assert role.color_name.isHidden()                  # the field already says it
