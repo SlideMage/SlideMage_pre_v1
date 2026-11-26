@@ -211,7 +211,7 @@ def test_saving_changed_tags_writes_them_and_the_settings_in_one_go(tmp_path, mo
 
 
 def test_a_file_name_next_to_a_folder_is_stored_as_one_path_and_shown_split(tmp_path, monkeypatch, qapp):
-    sheet = make_sheet(tmp_path, monkeypatch)
+    sheet = make_sheet(tmp_path)
     assert sheet.output_names[None].text() == "" and not sheet.dirty()
     sheet.output_names[None].setText("Handout.pdf")                # with the extension, which is dropped
     sheet.output_names["transcript"].setText("Notes")
