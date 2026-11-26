@@ -50,8 +50,20 @@ def test_a_one_off_mode_gets_its_own_pdf_name_and_label(tmp_path):
     assert compiler.resolve_output_location(ctx, job) == (ctx.pdf_dir, "course-instructor-dark")
     named = _deck(tmp_path, DOC.replace("\\begin{document}", "\\deckoutputfolder{D:/Out/Handout.pdf}\n\\begin{document}"))
     folder, stem = compiler.resolve_output_location(ctx, compiler.CompileJob(named, "instructor", None, mode="dark"))
-    assert stem == "Handout-dark" and folder.name == "Out"                         # a fixed file name keeps apart too
-    assert compiler.resolve_output_location(ctx, compiler.CompileJob(named, "instructor", None))[1] == "Handout"
+    assert stem == "Handout-instructor-dark" and folder.name == "Out"              # a name for all outputs keeps apart too
+    assert compiler.resolve_output_location(ctx, compiler.CompileJob(named, "instructor", None))[1] == "Handout-instructor"
+
+
+def test_a_file_name_for_all_outputs_gets_the_ending_of_each_version_and_the_presenter_pdf(tmp_path):
+    ctx = ProjectContext.at(tmp_path)
+    text = DOC.replace("\\begin{document}", "\\deckoutputfolder{D:/Out/Handout.pdf}\n\\begin{document}")
+    named = _deck(tmp_path, text)
+    stems = [compiler.resolve_output_location(ctx, job)[1] for job in (
+        compiler.CompileJob(named, "instructor", None), compiler.CompileJob(named, "after-course", None),
+        compiler.CompileJob(named, "instructor", None, presenter=True))]
+    assert stems == ["Handout-instructor", "Handout-after-course", "Handout-instructor-presenter"]
+    own = _deck(tmp_path, text.replace("\\deckoutputfolder{", "\\deckoutputfolder[after-course]{"))
+    assert compiler.resolve_output_location(ctx, compiler.CompileJob(own, "after-course", None))[1] == "Handout"
 
 
 def test_other_modes_leave_out_the_one_the_view_compiles_in(tmp_path):
@@ -73,3 +85,14 @@ def test_the_decks_pdf_list_finds_a_one_off_mode_pdf(tmp_path):
         (ctx.pdf_dir / f"{name}.pdf").write_bytes(b"%PDF-1.4\n")
     labels = {pdf.label for pdf in compiler.deck_pdfs(ctx, deck)}
     assert labels == {"Instructor", "Instructor · dark colors"}
+
+
+def test_a_file_name_for_all_outputs_names_each_versions_transcript_and_ignores_its_extension(tmp_path):
+    from slidemage import transcript
+    ctx = ProjectContext.at(tmp_path)
+    text = DOC.replace("\\begin{document}", "\\deckoutputfolder{D:/Out/Handout.pdf}\n\\begin{document}")
+    deck = replace(_deck(tmp_path, text), supports_version=True)
+    folder, stem = transcript.resolve_transcript_location(ctx, deck, deck.path, "after-course")
+    assert folder.name == "Out" and stem == "Handout-after-course"
+    own = replace(deck, output_folders={"transcript": "D:/Out/Notes.html"})
+    assert transcript.resolve_transcript_location(ctx, own, deck.path, "after-course")[1] == "Notes"

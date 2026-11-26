@@ -94,7 +94,8 @@ class DeckSettingsSheet(ModalSheet):
         self.template_combo.currentIndexChanged.connect(self._sync_mode_combo)
         for widget in (self.template_combo, self.language_combo, self.open_pdf_combo):
             widget.currentIndexChanged.connect(self._sync_footer)
-        for widget in (self.footer_edit, *self.output_edits.values(), *self.deck_label_edits.values()):
+        for widget in (self.footer_edit, *self.output_edits.values(), *self.output_names.values(),
+                       *self.deck_label_edits.values()):
             widget.textChanged.connect(self._sync_footer)
         self.mode_combo.currentIndexChanged.connect(self._sync_footer)
         self.appendix_check.toggled.connect(self._sync_footer)
@@ -141,7 +142,9 @@ class DeckSettingsSheet(ModalSheet):
         self.appendix_check.setChecked(settings.appendix_toc)
         self.open_pdf_combo.setCurrentIndex(max(0, self.open_pdf_combo.findData(settings.open_pdf)))
         for key, edit in self.output_edits.items():
-            edit.setText(settings.output_folders.get(key, ""))
+            folder, name = deck_settings.split_output(settings.output_folders.get(key, ""))
+            edit.setText(folder)
+            self.output_names[key].setText(name)
         for key, check in self.footer_checks.items():
             check.setChecked(key not in settings.footer_hide)
         for version, edit in self.deck_label_edits.items():
@@ -265,21 +268,33 @@ class DeckSettingsSheet(ModalSheet):
         grid = QGridLayout(grid_box)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setColumnStretch(1, 1)
-        self.output_edits: dict[str | None, QLineEdit] = {}
-        for index, key in enumerate(deck_settings.OUTPUT_KEYS):
-            edit = QLineEdit(settings.output_folders.get(key, ""))
+        self.output_edits: dict[str | None, QLineEdit] = {}        # the folders
+        self.output_names: dict[str | None, QLineEdit] = {}        # the file names, without extension
+        grid.setColumnStretch(3, 1)
+        for column, heading in ((1, "Folder"), (3, "File name")):
+            grid.addWidget(QLabel(heading), 0, column)
+        for index, key in enumerate(deck_settings.OUTPUT_KEYS, start=1):
+            folder, name = deck_settings.split_output(settings.output_folders.get(key, ""))
+            edit = QLineEdit(folder)
             edit.setCursorPosition(0)       # long paths show from their start
             edit.setPlaceholderText("(the project's pdf folder)" if key is None else "(as for all outputs)")
+            file_name = QLineEdit(name)
+            file_name.setPlaceholderText("(the deck's name and version)" if key is None else "(as for all outputs)")
+            file_name.setToolTip("Without an extension (.pdf, or .md and .html for the transcript); one you type is "
+                                 "dropped. For all outputs each version adds its own ending.")
             browse = Button("Browse…", compact=True)
             browse.clicked.connect(lambda _checked=False, k=key: self._browse(k))
             grid.addWidget(QLabel(f"{OUTPUT_LABELS[key]}"), index, 0)
             grid.addWidget(edit, index, 1)
             grid.addWidget(browse, index, 2)
+            grid.addWidget(file_name, index, 3)
             self.output_edits[key] = edit
+            self.output_names[key] = file_name
         layout.addWidget(Field("Where the PDFs go", grid_box))
         layout.addWidget(caption(
-            "A folder, or a file name ending in .pdf. An output with no entry of its own goes where "
-            "\"All outputs\" says."))
+            "A folder and, if you like, a file name; the extension is added (the transcript writes .md and .html). "
+            "An output with no entry of its own goes where \"All outputs\" says; a file name there gets each "
+            "version's ending, e.g. Handout-after-course.pdf."))
         layout.addStretch(1)
         return page
 
@@ -305,6 +320,7 @@ class DeckSettingsSheet(ModalSheet):
     def _values(self) -> tuple:
         return (self.template_combo.currentData(), self.language_combo.currentData(), self.footer_edit.text(),
                 tuple(edit.text() for edit in self.output_edits.values()),
+                tuple(edit.text() for edit in self.output_names.values()),
                 self.appendix_check.isChecked(), self.open_pdf_combo.currentData(), self._footer_hide(),
                 tuple(edit.text() for edit in self.deck_label_edits.values()),
                 self._mode_settings(),
@@ -330,7 +346,7 @@ class DeckSettingsSheet(ModalSheet):
             template=self.template_combo.currentData() or "",
             language=self.language_combo.currentData() or "en",
             footer_text=self.footer_edit.text(),
-            output_folders={key: edit.text() for key, edit in self.output_edits.items()},
+            output_folders=self._output_paths(),
             appendix_toc=self.appendix_check.isChecked(),
             open_pdf=self.open_pdf_combo.currentData() or "instructor",
             footer_hide=self._footer_hide(),
@@ -455,11 +471,23 @@ class DeckSettingsSheet(ModalSheet):
         self.cancel_button.setText("Close" if self.acted and not dirty else "Cancel")
         self._say(DIRTY_SHEET_MESSAGE if action is not None and dirty else "")
 
+    def _output_paths(self) -> dict[str | None, str]:
+        """The stored path of each output: its folder and file name joined. One left as it was keeps its text byte for
+        byte (a path such as D:\\Old\\Way is not rewritten)."""
+        paths = {}
+        all_folder = self.output_edits[None].text()
+        for key, edit in self.output_edits.items():
+            folder, name = edit.text(), self.output_names[key].text()
+            original = self.original.output_folders.get(key, "")
+            if (folder.strip(), name.strip()) == deck_settings.split_output(original):
+                paths[key] = original
+            else:
+                paths[key] = deck_settings.join_output(key, folder, name, "" if key is None else all_folder)
+        return paths
+
     def _browse(self, key: str | None) -> None:
         edit = self.output_edits[key]
         start = edit.text().strip()
-        if start.lower().endswith(".pdf"):
-            start = str(Path(start).parent)
         chosen = QFileDialog.getExistingDirectory(self, f"Folder for: {OUTPUT_LABELS[key]}", start)
         if chosen:
             edit.setText(chosen.replace("\\", "/"))
