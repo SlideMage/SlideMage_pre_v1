@@ -3,7 +3,7 @@
 
 import pytest
 
-from slidemage import project
+from slidemage import deck_scan, project
 
 from conftest import EXAMPLE_PROJECT, EXAMPLE
 
@@ -15,6 +15,7 @@ def test_project_discovery(monkeypatch, tmp_path, available):
         assert project.find_upward(EXAMPLE / "decks") == EXAMPLE
         monkeypatch.setenv(project.ENV_VAR, str(EXAMPLE))
         assert project.discover() == EXAMPLE
+        assert any(deck.name == "slidemage-manual" for deck in deck_scan.scan_decks(EXAMPLE_PROJECT))
     else:
         # 2026-09-23: an unrelated cwd must not invent a last project on first run.
         monkeypatch.setattr(project, "config_dir", lambda: tmp_path / "config")
@@ -23,12 +24,3 @@ def test_project_discovery(monkeypatch, tmp_path, available):
         unrelated.mkdir()
         monkeypatch.chdir(unrelated)
         assert project.discover() is None
-
-
-def test_scan_finds_demo_decks():
-    from slidemage import deck_scan
-
-    names = {deck.path.name for deck in deck_scan.scan_decks(EXAMPLE_PROJECT)}
-    assert "slidemage-manual.tex" in names
-
-

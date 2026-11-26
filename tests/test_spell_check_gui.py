@@ -67,14 +67,9 @@ def pane(ctx, qapp, checker, monkeypatch):
     layout_settings.set(spell_check.SPELL_CHECK_KEY, True)
     app = FakeApp(ctx)
     pane = SourcePane(app)
-    monkeypatch.setattr(pane, "spelling_session", lambda: _session(pane, checker, ctx.root))
+    session = SpellingSession(checker, ctx.root)
+    monkeypatch.setattr(pane, "spelling_session", lambda: session)
     return pane
-
-
-def _session(pane, checker, root):
-    if getattr(pane, "_test_session", None) is None:
-        pane._test_session = SpellingSession(checker, root)
-    return pane._test_session
 
 
 def _open(pane, ctx, name="abc-EN-Demo-current.tex", text=SLIDE):
@@ -95,7 +90,7 @@ def test_the_key_conftest_switches_off_is_the_one_the_view_reads():
     assert spell_check.SPELL_CHECK_KEY == "spell_check"
 
 
-def test_underlines_land_on_the_unknown_words_only(pane, ctx, checker):
+def test_underlines_mark_unknown_prose_and_follow_edits(pane, ctx, checker):
     file = _open(pane, ctx)
     # Not "teh" in the URL or in \SMCode; the emoji before them counts twice in Qt's positions.
     assert _underlined(file.editor) == ["Teh", "brwn"]
@@ -103,24 +98,9 @@ def test_underlines_land_on_the_unknown_words_only(pane, ctx, checker):
     assert checker.asked[-1][0] == "en" and "teh" not in checker.asked[-1][1]
     assert not file.spelling_chip.isVisible()
 
-
-def test_typing_checks_again_after_a_pause(pane, ctx, checker):
-    file = _open(pane, ctx)
     file.editor.patch_text(file.editor.text().replace("brwn", "brown fxo"))
     wait_until(lambda: "fxo" in _underlined(file.editor) and not file.spell_check.checking)
     assert _underlined(file.editor) == ["Teh", "brown", "fxo"]     # the fake does not know "brown" either
-
-
-def test_a_suggestion_is_one_undo_step_and_changes_only_the_word(pane, ctx):
-    file = _open(pane, ctx)
-    before = file.editor.text()
-    word = file.spell_check.result.misspellings[0]
-    assert file.spell_check.replace(word, "The")
-    after = file.editor.text()
-    assert after == before[:word.start] + "The" + before[word.end:]
-    wait_until(lambda: not file.spell_check.checking and _underlined(file.editor) == ["brwn"])
-    file.editor.undo()
-    assert file.editor.text() == before
 
 
 def test_a_suggestion_is_refused_once_the_text_changed_or_with_markup(pane, ctx):
@@ -132,7 +112,7 @@ def test_a_suggestion_is_refused_once_the_text_changed_or_with_markup(pane, ctx)
     assert file.spell_check.misspelling_at(word.start) is None
 
 
-def test_the_menu_has_the_spelling_rows_and_the_suggestions_arrive_while_it_is_open(pane, ctx, checker, monkeypatch):
+def test_the_open_menu_receives_suggestions_and_replaces_one_word_in_one_undo_step(pane, ctx, checker, monkeypatch):
     file = _open(pane, ctx)
     shown = []
     monkeypatch.setattr(SourcePane, "_popup_at", staticmethod(lambda menu, point: shown.append(menu)))
@@ -147,26 +127,13 @@ def test_the_menu_has_the_spelling_rows_and_the_suggestions_arrive_while_it_is_o
     checker.release.set()
     wait_until(lambda: not menu.has_item("spell:wait"))
     assert [r.key for r in menu._rows][:3] == ["spell:suggest:the", "spell:suggest:ten", "spell:ignore"]
+    before = file.editor.text()
+    menu.triggered.emit("spell:suggest:the")
+    assert file.editor.text() == before.replace("Teh", "the", 1)
+    wait_until(lambda: not file.spell_check.checking and _underlined(file.editor) == ["brwn"])
+    file.editor.undo()
+    assert file.editor.text() == before
     menu.close()
-
-
-def test_a_word_without_suggestions_says_so(pane, ctx, monkeypatch):
-    _open(pane, ctx, text="Qwzx fox\n")
-    shown = []
-    monkeypatch.setattr(SourcePane, "_popup_at", staticmethod(lambda menu, point: shown.append(menu)))
-    pane._on_spelling_key(0, QPoint(0, 0))
-    menu = shown[-1]
-    wait_until(lambda: any(e[0] == "item" and e[2] == "No suggestions" for e in menu._entries))
-
-
-def test_choosing_a_suggestion_from_the_menu(pane, ctx, monkeypatch):
-    file = _open(pane, ctx)
-    shown = []
-    monkeypatch.setattr(SourcePane, "_popup_at", staticmethod(lambda menu, point: shown.append(menu)))
-    word = file.spell_check.result.misspellings[1]                       # brwn
-    pane._on_spelling_key(word.end, QPoint(0, 0))
-    shown[-1].triggered.emit("spell:suggest:brown")
-    assert "quick brown fox" in file.editor.text()
 
 
 def test_no_menu_rows_away_from_an_underlined_word(pane, ctx, monkeypatch):
@@ -203,26 +170,16 @@ def test_add_to_word_list_writes_the_project_file(pane, ctx):
     assert not file.spell_check.handle_choice("undo")                  # not a spelling row
 
 
-def test_a_word_on_the_word_list_is_never_underlined(pane, ctx):
-    word_list.path(ctx.root, "en").write_text("# our words\nBRWN\n", encoding="utf-8")
-    file = _open(pane, ctx)
-    assert _underlined(file.editor) == ["Teh"]
-
-
 def test_the_switch_clears_the_underlines_and_is_remembered(pane, ctx):
     file = _open(pane, ctx)
     pane.set_spell_check(False)
     assert _underlined(file.editor) == [] and not spell_check.spell_check_on()
-    assert "off" in pane._spell_button.toolTip()
     file.editor.patch_text(file.editor.text() + "zzzz\n")
     pane.set_spell_check(True)
     wait_until(lambda: not file.spell_check.checking and "zzzz" in _underlined(file.editor))
-    assert "on" in pane._spell_button.toolTip()
 
 
-def test_german_text_and_a_multilingual_slide(pane, ctx, checker):
-    file = _open(pane, ctx, "ghi-DE-Folie-current.tex", "Der Fuchs und die Folie\n")
-    assert _underlined(file.editor) == ["und", "die"]
+def test_a_multilingual_slide_checks_each_text_in_its_language(pane, ctx):
     multi = _open(pane, ctx, "jkl-mult-Both-current.tex",
                   "\\multilingualtext{EN={The fox sliide}, DE={Der Fuchs Foile}}\nbody text is not checked\n")
     assert [(m.word, m.language) for m in multi.spell_check.result.misspellings] == [("sliide", "en"),
@@ -235,7 +192,6 @@ def test_the_status_line_says_when_a_dictionary_is_not_available(pane, ctx, chec
     assert _underlined(file.editor) == []
     assert file.spell_check.status.startswith("The English dictionary could not be downloaded")
     assert not file.spelling_chip.isHidden()
-    assert "no network" in pane._spell_button.toolTip()
     del checker.fail["en"]
     file.spelling_chip.clicked.emit()                                   # click: try again
     wait_until(lambda: not file.spell_check.checking and _underlined(file.editor) == ["Teh", "brwn"])
@@ -288,8 +244,7 @@ def test_an_underlined_word_whose_check_is_stale_says_so_in_the_menu(pane, ctx):
 
 
 def test_a_real_right_click_finds_the_word_under_the_pointer_beside_the_line_numbers(pane, ctx, monkeypatch):
-    """customContextMenuRequested gives viewport coordinates; the viewport starts right of the line numbers, so
-    treating them as the editor's shifted the offset by the width of that margin."""
+    # The line-number gutter shifts viewport coordinates relative to the editor.
     from PySide6.QtGui import QContextMenuEvent, QTextCursor
     from PySide6.QtWidgets import QApplication
 

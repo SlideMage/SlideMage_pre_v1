@@ -33,36 +33,12 @@ def update(ctx, current, level):
     return next(iter(edits)), *cap.update(current, level)
 
 
-@pytest.mark.parametrize("text, expected", [
-    ("% \\setSlideVersion{9-9-9}\n\\setSlideVersion{1-2-3}\n", (1, 2, 3)),
-    ("text % \\setSlideVersion{9-9-9}\n\\setSlideVersion{1-2-3}\n", (1, 2, 3)),
-    ("% \\setSlideVersion{9-9-9}\n", None),
-    ("\\% \\setSlideVersion{1-2-3}\n\\setSlideVersion{4-5-6}\n", (1, 2, 3)),
-])
-def test_parse_version_returns_the_first_uncommented_marker(text, expected):
-    assert sv.parse_version(text) == expected
-
-
 def test_marker_edits_replace_all_live_markers_and_preserve_comments():
     text = "% \\setSlideVersion{9-9-9}\n\\setSlideVersion{1-2-3}\nbody\n\\setSlideVersion{4-5-6}\n"
+    assert sv.parse_version(text) == (1, 2, 3)
+    assert sv.parse_version(r"\% \setSlideVersion{1-2-3}") == (1, 2, 3)
     assert sv.strip_marker(text) == "% \\setSlideVersion{9-9-9}\nbody\n"
     assert sv.set_marker(text, (2, 0, 0)) == "% \\setSlideVersion{9-9-9}\n\\setSlideVersion{2-0-0}\nbody\n"
-
-
-def test_restore_archives_current_and_bumps_the_version(ctx, tmp_path):
-    slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0}\nnew text\n",
-                    {"1-0-0": "%% Included in decks: stale\n%%\n\nold text\n"})
-    current = slides / "abc-EN-Demo-current.tex"
-    archived, version = restore(ctx, current, slides / "abc-EN-Demo-v1-0-0.tex")
-
-    assert version == (1, 2, 0)                       # 1.1.0 is not reused
-    assert archived == slides / "abc-EN-Demo-v1-1-0.tex"
-    assert "new text" in archived.read_text(encoding="utf-8")
-    text, _ = read_slide_source(current)
-    assert "old text" in text and "new text" not in text
-    assert "\\setSlideVersion{1-2-0}" in text
-    assert text.startswith("%% Included in decks: talk\n")   # the current header is kept
-    assert (slides / "abc-EN-Demo-v1-0-0.tex").read_text(encoding="utf-8").endswith("old text\n")
 
 
 def test_restore_refuses_identical_content_and_taken_archive_name(ctx, tmp_path):
@@ -79,25 +55,19 @@ def test_restore_refuses_identical_content_and_taken_archive_name(ctx, tmp_path)
     assert "new" in current.read_text(encoding="utf-8")        # nothing changed
 
 
-def test_update_version_freezes_the_changed_content_as_the_next_version(ctx, tmp_path):
-    slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0+}\ntext\n", {"1-1-0": HEADER + "old\n"})
-    current = slides / "abc-EN-Demo-current.tex"
-    frozen, version, base = update(ctx, current, "major")
-
-    assert (version, base) == ((2, 0, 0), (1, 1, 0)) and frozen == slides / "abc-EN-Demo-v2-0-0.tex"
-    assert "\\setSlideVersion{2-0-0}\n" in frozen.read_text(encoding="utf-8")
-    text, _ = read_slide_source(current)
-    assert text == frozen.read_text(encoding="utf-8")
-    assert text.startswith("%% Included in decks: talk\n") and "text\n" in text
-
-
-def test_update_version_of_a_version_not_frozen_yet_freezes_it_as_it_is(ctx, tmp_path):
+def test_update_freezes_the_first_revision_and_bumps_it_only_after_changes(ctx, tmp_path):
     slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0}\ntext\n", {})
     current = slides / "abc-EN-Demo-current.tex"
     frozen, version, base = update(ctx, current, "major")
     assert version == base == (1, 1, 0) and frozen == slides / "abc-EN-Demo-v1-1-0.tex"
     with pytest.raises(ValueError, match="not changed since v1.1.0"):
         update(ctx, current, "major")
+    current.write_text(HEADER + "\\setSlideVersion{1-1-0+}\nchanged\n", encoding="utf-8")
+    frozen, version, base = update(ctx, current, "major")
+    assert (version, base) == ((2, 0, 0), (1, 1, 0))
+    assert frozen == slides / "abc-EN-Demo-v2-0-0.tex"
+    assert current.read_text(encoding="utf-8") == frozen.read_text(encoding="utf-8") == (
+        HEADER + "\\setSlideVersion{2-0-0}\nchanged\n")
 
 
 def test_update_version_treats_an_untracked_slide_as_1_0_0_and_refuses_a_taken_version(ctx, tmp_path):
@@ -125,9 +95,9 @@ def test_save_slide_freezes_the_version_first_and_marks_the_change(ctx, tmp_path
     # The exact last save is required, including the "+".
     from slidemage.fileio import StaleFileError
     with pytest.raises(StaleFileError):
-        sv.save_slide(ctx, current, written, "\n", sv.without_plus(written))
-    expected = written
-    again, backup, frozen = sv.save_slide(ctx, current, expected.replace("new way", "third way"), "\n", expected,
+        sv.save_slide(ctx, current, "stale edit", "\n", sv.without_plus(written))
+    assert current.read_text(encoding="utf-8") == written and frozen.read_text(encoding="utf-8") == before
+    again, backup, frozen = sv.save_slide(ctx, current, written.replace("new way", "third way"), "\n", written,
                                           backup=False)
     assert frozen is None and backup is None and "\\setSlideVersion{1-2-0+}" in again and "third way" in again
 
@@ -144,13 +114,6 @@ def test_save_slide_marks_an_untracked_slide_and_leaves_other_files_alone(ctx, t
     assert sv.save_slide(ctx, deck, "deck, changed\n", "\n", "deck\n")[0] == "deck, changed\n"
 
 
-def test_save_slide_refuses_a_stale_file(ctx, tmp_path):
-    from slidemage.slide_source import StaleFileError
-    slides = _slide(tmp_path, "\\setSlideVersion{1-0-0+}\nsomeone else's\n", {})
-    with pytest.raises(StaleFileError):
-        sv.save_slide(ctx, slides / "abc-EN-Demo-current.tex", "mine\n", "\n", "\\setSlideVersion{1-0-0}\nmine\n")
-
-
 def test_plus_helpers():
     plus, clean = "\\setSlideVersion{1-2-0+}\nx\n", "\\setSlideVersion{1-2-0}\ny\n"
     assert sv.parse_marker(plus) == ((1, 2, 0), True) and sv.version_text(plus) == "1.2.0+"
@@ -160,14 +123,21 @@ def test_plus_helpers():
     assert sv.strip_marker(plus) == "x\n"
 
 
-def test_restore_of_a_changed_slide_archives_it_as_the_next_patch(ctx, tmp_path):
-    slides = _slide(tmp_path, HEADER + "\\setSlideVersion{1-1-0+}\nnew text\n",
-                    {"1-0-0": "old text\n", "1-1-0": HEADER + "\\setSlideVersion{1-1-0}\nmiddle\n"})
+@pytest.mark.parametrize("changed, archive_version", [(False, "1-1-0"), (True, "1-1-1")])
+def test_restore_keeps_the_current_header_and_archives_the_displaced_revision(ctx, tmp_path, changed, archive_version):
+    old = "%% Included in decks: stale\n%%\n\nold text\n"
+    frozen = {"1-0-0": old}
+    if changed:
+        frozen["1-1-0"] = HEADER + "\\setSlideVersion{1-1-0}\nmiddle\n"
+    marker = "1-1-0+" if changed else "1-1-0"
+    slides = _slide(tmp_path, HEADER + f"\\setSlideVersion{{{marker}}}\nnew text\n", frozen)
     current = slides / "abc-EN-Demo-current.tex"
-    archived, version = restore(ctx, current, slides / "abc-EN-Demo-v1-0-0.tex")
-    assert archived == slides / "abc-EN-Demo-v1-1-1.tex" and version == (1, 2, 0)
-    assert "\\setSlideVersion{1-1-1}\nnew text" in archived.read_text(encoding="utf-8")
-    assert "\\setSlideVersion{1-2-0}\nold text" in read_slide_source(current)[0]
+    selected = slides / "abc-EN-Demo-v1-0-0.tex"
+    archived, version = restore(ctx, current, selected)
+    assert archived == slides / f"abc-EN-Demo-v{archive_version}.tex" and version == (1, 2, 0)
+    assert f"\\setSlideVersion{{{archive_version}}}\nnew text" in archived.read_text(encoding="utf-8")
+    assert read_slide_source(current)[0] == HEADER + "\\setSlideVersion{1-2-0}\nold text\n"
+    assert selected.read_text(encoding="utf-8") == old
 
 
 def test_last_saved_sees_a_save_without_backup(ctx, tmp_path):

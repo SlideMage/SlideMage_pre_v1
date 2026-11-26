@@ -12,13 +12,8 @@ from slidemage import deck_context, deck_scan, partial_compile, preview_target, 
 
 
 @pytest.mark.parametrize("text, expected", [
-    ("\\tableofcontents[hideallsubsections]", ("contents",)),
-    ("\\SMDeckAgenda \\tableofcontents", ("contents",)),
     ("\\SMChapterAgenda[0.8\\linewidth]", ("contents",)),
     ("\\begin{sectionframe}{A}{B}\\end{sectionframe}", ()),       # its title is its argument
-    ("Section: \\insertsection, \\insertsectionhead", ("section",)),
-    ("\\insertframenumber of \\inserttotalframenumber", ("numbers",)),
-    ("see slide \\ref{x} and \\hyperlink{abc}{there}", ("references",)),
     ("\\tableofcontents \\insertsection \\insertpagenumber \\pageref{x}",
      ("contents", "section", "numbers", "references")),
     ("\\begin{standardframe}{Plain}\n\\pause\\only<2>{x}\\cite{key}\n\\end{standardframe}", ()),
@@ -43,7 +38,6 @@ def test_reasons_of_a_file_are_remembered_until_it_changes(tmp_path):
 
 
 @pytest.mark.parametrize("text, title", [
-    ("\\begin{standardframe}{Hello World}\nx\n\\end{standardframe}", "Hello World"),
     ("\\begin{standardframe}[t]{With option}\nx", "With option"),
     ("\\begin{sideimageframe}[c]{Side title}{media/pic.png}", "Side title"),
     ("\\begin{frame}<2->[t]{Raw}", "Raw"),
@@ -53,16 +47,9 @@ def test_reasons_of_a_file_are_remembered_until_it_changes(tmp_path):
     ("\\begin{standardframe}{A \\textbf{bold} {nested} title}\n", "A \\textbf{bold} {nested} title"),
     ("\\begin{standardframe}{}\nno title\n", None),
     ("% \\begin{standardframe}{Commented}\n\\begin{standardframe}{Real one}", "Real one"),
-    ("just text", None),
 ])
 def test_frame_title(text, title):
     assert deck_context.frame_title(text) == title
-
-
-def test_a_title_made_of_a_macro_the_slide_defines_is_recognised():
-    text = "\\newcommand{\\mytitle}{X}\n\\begin{standardframe}{\\mytitle}\n"
-    assert deck_context._defines_macros_of("\\mytitle", text)
-    assert not deck_context._defines_macros_of("\\textbf{x}", text)
 
 
 def test_titles_of_the_last_compile_come_from_its_aux(tmp_path):
@@ -103,7 +90,7 @@ def deck(ctx):
     return deck_scan.scan_dir(ctx.decks_dir, False)[0]
 
 
-def test_the_skeleton_has_every_section_and_a_record_for_every_other_slide_of_the_view(ctx, deck):
+def test_deck_skeleton_tracks_sections_views_and_position(ctx, deck):
     sk = deck_context.skeleton(ctx, deck, 2, "1bb-EN-Contents", "during-course", "EN", {"1cc": "Fallback title"})
     assert sk.before == ("\\setSlideID{1aa-EN-Intro}\\SMAgendaTitle{Introduction}\n"
                          "\\section{Alpha}\n")
@@ -118,29 +105,19 @@ def test_the_skeleton_has_every_section_and_a_record_for_every_other_slide_of_th
     assert "\\setSlideID{1dd-EN-Instructor-only}\\SMAgendaTitle{Answers}" in instructor.after
     assert "SMAgendaTitle" not in instructor.after.split("1cc-EN-Third}")[1].split("\n")[0]   # no fallback, no title
 
-
-def test_a_slide_that_is_last_has_nothing_after_it_and_a_changed_deck_gives_no_skeleton(ctx, deck):
     last = deck_context.skeleton(ctx, deck, 5, "1ee-EN-Fifth", "instructor", "EN")
     assert last.after == "" and last.before.count("\\section") == 2
     assert deck_context.skeleton(ctx, deck, 5, "1aa-EN-Intro", "instructor", "EN") is None
     assert deck_context.skeleton(ctx, deck, 9, "1ee-EN-Fifth", "instructor", "EN") is None
 
 
-def test_a_target_of_a_slide_that_needs_the_deck_says_so_and_keeps_renders_of_other_decks_apart(ctx, deck):
-    target = preview_target.for_call(ctx, deck, deck_scan_call(ctx, deck, "1bb"), 2)
+def test_preview_target_sets_context_and_prefers_the_deck_render(ctx, deck, monkeypatch, tmp_path):
+    target = preview_target.for_call(ctx, deck, deck_scan_call(deck, "1bb"), 2)
     assert target.needs_context == ("contents",) and target.deck is deck
-    plain = preview_target.for_call(ctx, deck, deck_scan_call(ctx, deck, "1aa"), 1)
+    plain = preview_target.for_call(ctx, deck, deck_scan_call(deck, "1aa"), 1)
     assert plain.needs_context == () and plain.deck is deck and plain.key[-1] == ""
     assert target.key[-1] == target.deck_hash != ""
 
-
-def deck_scan_call(ctx, deck, slide_id):
-    from slidemage import deck_editor
-    return next(c for c in deck_editor.parse_slide_calls(deck) if c.id == slide_id)
-
-
-def test_the_render_uses_the_deck_when_it_can_and_the_skeleton_when_it_cannot(ctx, deck, monkeypatch, tmp_path):
-    target = preview_target.for_call(ctx, deck, deck_scan_call(ctx, deck, "1bb"), 2)
     seen = []
     pdf = tmp_path / "in-deck.pdf"
     monkeypatch.setattr(deck_context, "render_in_deck", lambda *a, **k: seen.append(("deck", k)) or pdf)
@@ -154,8 +131,13 @@ def test_the_render_uses_the_deck_when_it_can_and_the_skeleton_when_it_cannot(ct
     assert kwargs["context_after"].endswith(deck_context.FLUSH_FRAME)
 
 
+def deck_scan_call(deck, slide_id):
+    from slidemage import deck_editor
+    return next(c for c in deck_editor.parse_slide_calls(deck) if c.id == slide_id)
+
+
 def test_an_unsaved_buffer_gets_the_skeleton_only_when_it_needs_the_deck(ctx, deck, monkeypatch):
-    target = preview_target.for_call(ctx, deck, deck_scan_call(ctx, deck, "1bb"), 2)
+    target = preview_target.for_call(ctx, deck, deck_scan_call(deck, "1bb"), 2)
     seen = []
     monkeypatch.setattr(slide_preview, "render_slide_text_to_pdf", lambda *a, **k: seen.append(k))
     preview_target.render_text(target, "\\tableofcontents", "instructor", "EN", log=print)

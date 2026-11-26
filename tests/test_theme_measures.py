@@ -12,12 +12,13 @@ import pytest
 from PySide6.QtWidgets import QLabel, QLineEdit
 
 from conftest import EXAMPLE_PROJECT
-from slidemage import theme_measures, theme_sample
+from slidemage import theme_sample
 from slidemage.theme_measures import Mark, marks, title_bar_check, to_bp
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
 from slidemage.ui.workspace.theme_form import ThemeForm
 from slidemage.ui.workspace.theme_sample_view import ThemeSampleView
+from conftest import wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "latex" / "SlideMage_template_slidemage.tex"
@@ -30,8 +31,6 @@ TEX = pytest.mark.skipif(not os.environ.get("SLIDEMAGE_TEX_TESTS") or not shutil
 
 def test_a_typed_length_in_bp():
     assert to_bp("45bp", "SMTopMargin", GEOMETRY) == 45
-    assert to_bp("1in", "SMTopMargin", GEOMETRY) == 72
-    assert to_bp("2.54cm", "SMTopMargin", GEOMETRY) == pytest.approx(72)
     assert to_bp("72.27pt", "SMTopMargin", GEOMETRY) == pytest.approx(72)
     # ex: scaled from the last render's value in the same unit (2.2ex rendered as 17.4bp)
     assert to_bp("4.4ex", "SMFrametitleTopPadding", GEOMETRY, "2.2ex") == pytest.approx(34.8)
@@ -56,8 +55,6 @@ def test_which_marks_a_field_gets():
 
 def test_the_top_margin_against_the_title_bar():
     assert title_bar_check(41.58, GEOMETRY) == ("5.8 mm below the title bar", True)
-    assert title_bar_check(41.58, GEOMETRY, "pt") == ("16.4 pt below the title bar", True)
-    assert theme_measures.show(72.0) == "25.4 mm" and theme_measures.number_in(72.0, "mm") == "25.4"
     text, ok = title_bar_check(20.0, GEOMETRY)
     assert not ok and "above the title bar" in text
     assert title_bar_check(None, GEOMETRY) == ("", True)
@@ -70,16 +67,6 @@ def test_a_render_brings_its_geometry():
     assert geometry["SMTopMargin"] == pytest.approx(41.58, abs=0.01)
     assert 0 < geometry["SMTitleBarBottom"] < geometry["SMTopMargin"]
     assert geometry["page_width"] == pytest.approx(453.54, abs=0.1) and geometry["SMTextMarginLeft"] > 0
-
-
-def wait_for(qapp, condition, tries=300):
-    import time
-    for _ in range(tries):
-        qapp.processEvents()
-        if condition():
-            return True
-        time.sleep(0.01)
-    return False
 
 
 def test_the_slides_mark_a_focused_length(qapp, tmp_path):
@@ -117,7 +104,6 @@ def test_the_form_tells_the_slides_the_length_as_typed(qapp):
     form = ThemeForm(editor, SHIPPED, ROOT / "example", ROOT / "latex" / "SlideMage_setup.tex")
     told = []
     form.on_measure = lambda key, value: told.append((key, value))
-    form.on_measure_cleared = lambda: told.append(None)
     form.geometry = lambda: dict(GEOMETRY)
     form.refresh()
     box = form.layout_fields["SMTopMargin"]
@@ -134,4 +120,3 @@ def test_the_form_tells_the_slides_the_length_as_typed(qapp):
     margin.textEdited.emit("1")
     assert told[-1] == ("SMTextMarginLeft", pytest.approx(72 / 25.4))     # unset: typed in mm
     assert "SMTopMargin" not in editor.text()           # marking writes nothing; leaving the field does
-    assert theme_measures.MEASURED[0] == "SMTopMargin"

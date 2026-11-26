@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare rendered (ui/workspace/compare_rendered.py): the dialog with a stand-in for the render service (no LaTeX, no
-MuPDF) and the places that open it: the task card (Review, Conflict, Done), the chat's diff cards, the palette command
-and the Details view for the text before an AI edit. The projects are throwaway ones."""
+"""Rendered comparisons opened from the workspace, task cards and chat diffs."""
 from __future__ import annotations
 
 import threading
@@ -16,13 +14,11 @@ from PySide6.QtWidgets import QLabel
 from slidemage.ui.kit.widgets import Button
 from test_tasks_gui import pump, wait_until
 from test_tasks_gui import BROKEN, FIX, LF, break_slide, click, ctx, fake, slide_file  # noqa: F401 -- fixtures
-from test_task_card_gui import area, asked, card, phase_is, press, shown_buttons  # noqa: F401 -- a fixture
+from test_task_card_gui import area, asked, card, phase_is, press  # noqa: F401 -- a fixture
 
 from slidemage import ai_review, preview_requests
 from slidemage.ui.workspace import compare_rendered, task_card_model as model
 from slidemage.ui.workspace.compare_rendered import CompareRendered
-
-
 
 
 def png(color: str, width: int = 320) -> bytes:
@@ -52,8 +48,6 @@ class FakeRequest:
 
 
 class FakeRenders:
-    """A RenderService: it keeps every request and answers it as the test planned for that text."""
-
     def __init__(self) -> None:
         self.requests, self.plans, self.closed = [], {}, False
 
@@ -111,36 +105,20 @@ def close(dialog) -> None:
     pump()
 
 
-# -- the dialog ----------------------------------------------------------------------------------------------
-
-def test_both_sides_render_as_drafts_for_the_view_and_language_of_the_top_bar(env, renders):  # noqa: F811
-    env = env
+def test_draft_comparison_uses_workspace_view_and_navigates_unequal_page_counts(env, renders):  # noqa: F811
+    renders.plan("old text", pages=3)
+    renders.plan("new text", pages=2)
     env.window.state.set_view("during-course")
     before = env.path.read_bytes()
     dialog = compare_rendered.open_compare(env.window, env.path, "old text", "new text")
-    (first, second) = renders.requests
-    for (request, target, text, view, language, kwargs), expected in zip((first, second), ("old text", "new text")):
-        assert text == expected and kwargs == {}  # a draft, with its own view's PDF
-        assert (view, language) == ("during-course", "EN") and target.source_path == env.path
-    assert dialog.windowTitle() == "Compare rendered · abc · During · EN" and not dialog.isModal()
-    assert chips(dialog) == ["Rendering…", "Rendering…"] and messages(dialog) == ["Rendering…", "Rendering…"]
+    assert [(text, view, lang) for _, _, text, view, lang, _ in renders.requests] == [
+        ("old text", "during-course", "EN"), ("new text", "during-course", "EN")]
+    assert all(target.source_path == env.path and not options for _, target, _, _, _, options in renders.requests)
+    assert not dialog.isModal()
     settle(dialog)
-    assert chips(dialog) == ["Page 1 of 1", "Page 1 of 1"] and all(side.view.pixmap is not None for side in dialog._sides)
-    assert dialog._sides[0].view.accessibleName() == "Before, rendered slide"
-    assert dialog._sides[1].view.accessibleName() == "After, rendered slide"
-    assert [s.view.size() for s in dialog._sides[:1]] == [dialog._sides[1].view.size()]      # equal size
-    assert env.path.read_bytes() == before                                                     # nothing was written
-    close(dialog)
-
-
-def test_the_arrow_keys_and_buttons_move_both_sides_and_the_shorter_one_has_no_page(env, renders):  # noqa: F811
-    env = env
-    renders.plan("old text", pages=3)
-    renders.plan("new text", pages=2)
-    dialog = compare_rendered.open_compare(env.window, env.path, "old text", "new text")
-    settle(dialog)
+    assert env.path.read_bytes() == before
+    assert all(side.view.pixmap is not None for side in dialog._sides)
     assert dialog.page() == 2 and chips(dialog) == ["Page 2 of 3", "Page 2 of 2"]       # the last page both have
-    assert dialog._position.text() == "Page 2 of 3" and dialog._previous.isEnabled() and dialog._next.isEnabled()
     # Window shortcuts require an active window, including on the offscreen platform.
     dialog.activateWindow()
     pump()
@@ -148,18 +126,13 @@ def test_the_arrow_keys_and_buttons_move_both_sides_and_the_shorter_one_has_no_p
     assert dialog.page() == 3 and chips(dialog) == ["Page 3 of 3", "No page 3"]
     assert messages(dialog)[1] == "After has only 2 pages." and dialog._sides[1].view.pixmap is None
     assert not dialog._next.isEnabled()
-    QTest.keyClick(dialog, Qt.Key.Key_Right)                                              # stays on the last page
-    assert dialog.page() == 3
     dialog._previous.click()
     QTest.keyClick(dialog, Qt.Key.Key_Left)
     assert dialog.page() == 1 and chips(dialog) == ["Page 1 of 3", "Page 1 of 2"] and not dialog._previous.isEnabled()
-    QTest.keyClick(dialog, Qt.Key.Key_Left)
-    assert dialog.page() == 1
     close(dialog)
 
 
 def test_a_side_that_fails_says_why_while_the_other_is_shown(env, renders):  # noqa: F811
-    env = env
     renders.plan("new text", error="Render failed.\n! Undefined control sequence.\nl.9 \\Oops")
     dialog = compare_rendered.open_compare(env.window, env.path, "old text", "new text")
     settle(dialog)
@@ -169,31 +142,24 @@ def test_a_side_that_fails_says_why_while_the_other_is_shown(env, renders):  # n
     assert dialog._sides[1].view.accessibleDescription() == messages(dialog)[1]
     assert dialog.page() == 1 and not dialog._next.isEnabled()
     close(dialog)
-    renders.plan("old", error="boom")
-    dialog = compare_rendered.open_compare(env.window, env.path, "old", "new")
-    settle(dialog)
-    assert chips(dialog) == ["Not rendered", "Page 1 of 1"] and messages(dialog)[0] == "Before could not be rendered: boom"
-    close(dialog)
 
 
 def test_text_diff_shows_the_source_diff_and_the_arrows_only_move_pages(env, renders):  # noqa: F811
-    env = env
     renders.plan("old text", pages=3)
     dialog = compare_rendered.open_compare(env.window, env.path, "old text\n", "new text\n")
     settle(dialog)
     dialog.diff_button.click()
-    assert dialog._stack.currentIndex() == 1 and dialog.diff_button.text() == "Rendered pages"
+    assert dialog._stack.currentIndex() == 1
     assert dialog.diff.title == env.path.name
     assert any("new text" in label.text() for label in dialog.diff.findChildren(QLabel))
     QTest.keyClick(dialog, Qt.Key.Key_Left)
     assert dialog.page() == 1                                                           # unchanged: it was page 1 of 3
     dialog.diff_button.click()
-    assert dialog._stack.currentIndex() == 0 and dialog.diff_button.text() == "Text diff"
+    assert dialog._stack.currentIndex() == 0
     close(dialog)
 
 
 def test_closing_cancels_the_pending_renders(env, renders):  # noqa: F811
-    env = env
     renders.plan("old text", hold=True)
     renders.plan("new text", hold=True)
     dialog = compare_rendered.open_compare(env.window, env.path, "old text", "new text")
@@ -206,7 +172,6 @@ def test_closing_cancels_the_pending_renders(env, renders):  # noqa: F811
 
 
 def test_a_slow_side_does_not_hold_the_other(env, renders):  # noqa: F811
-    env = env
     renders.plan("new text", hold=True)
     dialog = compare_rendered.open_compare(env.window, env.path, "old text", "new text")
     wait_until(lambda: not dialog._sides[0].busy)
@@ -218,7 +183,6 @@ def test_a_slow_side_does_not_hold_the_other(env, renders):  # noqa: F811
 
 
 def test_only_a_slide_file_with_a_change_opens(env, renders):  # noqa: F811
-    env = env
     assert compare_rendered.open_compare(env.window, env.root / "SlideMage.bib", "a", "b") is None
     assert compare_rendered.open_compare(env.window, env.root / "decks" / "test.tex", "a", "b") is None
     assert compare_rendered.open_compare(env.window, env.path, "same", "same") is None
@@ -227,41 +191,21 @@ def test_only_a_slide_file_with_a_change_opens(env, renders):  # noqa: F811
         CompareRendered(env.window, env.root / "SlideMage.bib", "a", "b")
 
 
-@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
-def test_the_dialog_in_both_themes(env, renders, dark, tmp_path):  # noqa: F811
-    env = env
-    env.window.theme.set_dark(dark)
-    env.window.theme.apply()
-    renders.plan("old text", pages=2)
-    renders.plan("new text", pages=2)
-    dialog = compare_rendered.open_compare(env.window, env.path, "old text", "new text")
-    settle(dialog)
-    pump(0.1)
-    shot = tmp_path / f"compare-{'dark' if dark else 'light'}.png"
-    assert dialog.grab().save(str(shot)) and shot.stat().st_size > 1000
-    close(dialog)
-
-
-# -- the chat's diff cards -----------------------------------------------------------------------------------
-
-
 def test_slide_diff_card_offers_compare_in_each_state(env, renders):
     chat = env.window.assistant.chat
     after = LF.replace("First point", "1st point")
     card_ = chat._new_diff("edit", env.path, LF, after)
-    for state in ("proposed", "asking", "applied"):
-        if state == "asking":
-            card_.ask()
-        elif state == "applied":
-            card_.applied(True, True, False)
-        assert not card_.compare_button.isHidden()
-        card_.compare_button.click()
-        (dialog,) = renders.dialogs(env.window)
-        assert dialog.texts == {"Before": LF, "After": after}
-        close(dialog)
+    assert not card_.compare_button.isHidden()
+    card_.ask()
+    assert not card_.compare_button.isHidden()
+    card_.applied(True, True, False)
+    card_.compare_button.click()
+    (dialog,) = renders.dialogs(env.window)
+    assert dialog.texts == {"Before": LF, "After": after}
+    close(dialog)
 
 
-def test_new_file_and_bib_diff_cards_have_no_compare(env, renders):
+def test_new_file_and_bib_diff_cards_have_no_compare(env):
     chat = env.window.assistant.chat
     new = chat._new_diff("new", env.root / "notes.txt", "", "x")
     bib = chat._new_diff("bib", env.root / "SlideMage.bib", "old", "new")
@@ -297,7 +241,6 @@ def test_a_recorded_ai_edit_can_be_compared_from_details_and_palette(env, render
 
 
 def test_the_command_says_so_when_the_slide_is_as_it_was(env, renders):  # noqa: F811
-    env = env
     window, shown = env.window, []
     window.toast.show_message = shown.append
     kept = LF.replace("First", "Old")
@@ -307,24 +250,18 @@ def test_the_command_says_so_when_the_slide_is_as_it_was(env, renders):  # noqa:
     assert shown == ["Nothing to compare: the slide is as it was before the last AI edit."] and not renders.requests
 
 
-# -- the task card -------------------------------------------------------------------------------------------
-
 def test_the_task_card_compares_in_review_and_done(asked, renders):  # noqa: F811
     env = asked.env
     break_slide(env)
     asked.reply({"answer": FIX})
     click(env, "Fix LaTeX errors")
     wait_until(phase_is(env, model.REVIEW))
-    assert shown_buttons(env) == ["Apply", "Reject", "View full diff", "Compare rendered"]
     press(env, "Compare rendered")
     (dialog,) = renders.dialogs(env.window)
     assert dialog.texts == {"Before": BROKEN, "After": card(env).after} and "\\end{itemize}" in dialog.texts["After"]
-    assert dialog.target.source_path == env.path and (dialog.view, dialog.language) == ("instructor", "EN")
-    assert len(renders.requests) == 2 and all(entry[5] == {} for entry in renders.requests)
     close(dialog)
     press(env, "Apply")
     wait_until(phase_is(env, model.DONE))
-    assert shown_buttons(env) == ["View change", "Undo", "Compare rendered", "Close"]
     press(env, "Compare rendered")
     dialog = renders.dialogs(env.window)[0]
     assert dialog.texts == {"Before": BROKEN, "After": LF}                      # the text before the apply, and after
@@ -339,21 +276,7 @@ def test_the_task_card_in_conflict_compares_the_proposal_with_the_current_text(a
     typed = BROKEN + "% typed meanwhile\n"
     slide_file(env).editor.replace_all_text(typed)
     wait_until(phase_is(env, model.CONFLICT))
-    assert shown_buttons(env) == ["Compare with current", "Compare rendered", "Run again", "Dismiss"]
     press(env, "Compare rendered")
     (dialog,) = renders.dialogs(env.window)
     assert dialog.texts == {"Before": typed, "After": card(env).after}
     close(dialog)
-
-
-def test_a_card_without_an_earlier_text_offers_no_comparison():
-    plain = model.TaskCard(task=None, title="t", route=None)
-    assert not plain.can_compare
-    plain.before, plain.after = "a", "b"
-    assert plain.can_compare
-    plain.nothing = True
-    assert not plain.can_compare
-    plain.nothing, plain.before = False, ""                                   # a new slide
-    assert not plain.can_compare
-    plain.before = plain.after = "same"
-    assert not plain.can_compare

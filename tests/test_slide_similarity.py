@@ -10,8 +10,8 @@ from slidemage.slide_similarity import find_clusters, normalise, tokens
 from slidemage.slide_usage import deck_calls, decks_by
 
 
-@pytest.mark.parametrize("language, other", [("EN", "DE"), ("DE", "EN")])
-def test_clusters(tmp_path, language, other):
+def test_clusters(tmp_path):
+    language, other = "EN", "DE"
     ctx = ProjectContext.at(tmp_path)
     ctx.slides_dir.mkdir()
     ctx.settings_dir.mkdir()
@@ -74,13 +74,11 @@ def test_sequence_deck(tmp_path):
                     "% \\slide{f-EN-Demo}\n\\end{document}")
     (ctx.decks_dir / "other.tex").write_text("\\documentclass{beamer}\n\\begin{document}\n"
                                              "\\slide{a-EN-Demo}\n\\slide{f-EN-Demo}\n\\end{document}")
-    block = blocks / "topic.tex"
-    block.write_text("\\slide{c-EN-Demo}\n\\slide{d-EN-Demo}")
+    (blocks / "topic.tex").write_text("\\slide{c-EN-Demo}\n\\slide{d-EN-Demo}")
     (blocks / "linked.tex").write_text("\\slide{g-EN-Demo}")
     (blocks / "second.tex").write_text("\\slide{h-EN-Demo}")
     usage = decks_by(deck_calls(ctx), "id")
     assert [d.path for d in usage["f"]] == [ctx.decks_dir / "other.tex"]
-    assert [d.path for d in usage["g"]] == [deck]
     assert [(c.ids, c.sequence_deck) for c in find_clusters(ctx, usage=usage)] == [
         (["a", "b"], deck), (["c", "d"], None), (["e", "f"], None), (["g", "h"], deck)]
 

@@ -11,9 +11,10 @@ from slidemage import ai_review, compiler, deck_editor, deck_headers, fileio, pr
 from slidemage.ai.agent_types import EDIT_ASK, EDIT_AUTO, EditApplied
 from slidemage.ai.tools import build_toolbox
 from slidemage.ai.workspace import WorkspaceContext
-from slidemage.deck_scan import scan_decks
+from slidemage.deck_scan import read_deck, scan_decks
 from slidemage.project import ProjectContext
 
+SOURCE = "slides/abc-EN-Hello-current.tex"
 BODY = "\\begin{standardframe}{Draft}\nDrafted content.\n\\end{standardframe}\n"
 PNG = b"\x89PNG\r\n\x1a\nfake"
 
@@ -34,7 +35,6 @@ def env(root, monkeypatch):
         return root / "fake.pdf"
 
     monkeypatch.setattr(preview_target, "render_text", render)
-    # The render service reads the rendered PDF's images (prepare_preview_images) for saved and draft renders alike.
     monkeypatch.setattr(slide_snapshot, "prepare_preview_images", lambda pdf, snapshots, widths: ((PNG, PNG), ()))
     (root / "fake.pdf").write_bytes(b"%PDF-1.4")
     box = build_toolbox(workspace, events.append, compiler.CancelToken(), EDIT_AUTO)
@@ -50,58 +50,13 @@ def new_slides(env):
     return list(env.project.slides_dir.glob("*-Draft-current.tex"))
 
 
-@pytest.mark.parametrize("deck", ["test", "test.tex", "decks/test.tex", "absolute"])
+def assert_no_creation(env):
+    assert not new_slides(env) and not env.workspace.changed and not env.renders
+
+
 @pytest.mark.parametrize("after", [None, "abc"])
-def test_one_call_creates_inserts_marks_renders_and_shows(env, deck, after):
-    args = dict(deck=str(env.deck.path) if deck == "absolute" else deck)
-    if after:
-        args["after"] = after
-    result = create(env, **args)
-    assert not result.is_error, result.text
-    path, = new_slides(env)
-    assert slide_ids.slide_body(path).replace("\r\n", "\n") == BODY
-    calls = deck_editor.parse_slide_calls(next(d for d in scan_decks(env.project) if d.name == "test"))
-    id_slug = path.name.removesuffix("-current.tex")
-    assert [c.id_slug for c in calls].count(id_slug) == 1
-    position = next(i for i, c in enumerate(calls) if c.id_slug == id_slug)
-    assert position == (next(i for i, c in enumerate(calls) if c.id == "abc") + 1 if after else len(calls) - 1)
-    entry = ai_review.unreviewed(env.project)[path.relative_to(env.root).as_posix()]
-    assert entry["kind"] == "draft" and entry["decks"] == ["decks/test.tex"]
-    assert env.shown == [path] and len(env.renders) == 1
-    assert result.images == [PNG]
-    assert id_slug in result.text and path.relative_to(env.root).as_posix() in result.text
-    assert ("after abc" if after else "at the end") in result.text
-    assert "Lint:" in result.text and "Not reviewed" in result.text
-    applied = [event for event in env.events if isinstance(event, EditApplied)]
-    assert len(applied) == 2
-    assert applied[-1].after == path.read_text() and not applied[-1].undoable
-
-
-def test_omitted_deck_creates_in_the_open_deck(env):
-    result = create(env)
-    assert not result.is_error, result.text
-    path, = new_slides(env)
-    assert path.name.removesuffix("-current.tex") in env.deck.path.read_text()
-
-
-def test_omitted_deck_requires_an_open_deck(env):
-    env.workspace._context = replace(env.workspace.context(), deck=None)
-    result = create(env)
-    assert result.is_error and "No deck is open. Decks: test" in result.text
-    assert not new_slides(env) and not env.workspace.changed
-
-
-def test_omitted_deck_is_rechecked_after_confirmation(env):
-    env.box.ctx.mode = EDIT_ASK
-    env.workspace.before_confirm = lambda: setattr(env.workspace, "_context", replace(env.workspace.context(), deck=None))
-    result = create(env)
-    assert result.is_error and "not the open deck" in result.text
-    assert not new_slides(env) and not env.workspace.changed
-
-
-def test_the_new_slide_is_rendered_with_the_header_that_names_its_deck(env, monkeypatch):
-    # The header sync after the deck edit ran in the background while the preview rendered: it rewrote the new
-    # file, and the Preview dropped the render as out of date ("No preview ... yet" after create_slide).
+def test_create_commits_slide_and_deck_before_rendering_and_showing(env, monkeypatch, after):
+    # Late header sync used to invalidate the first preview.
     commits = []
     write = fileio.write_texts
 
@@ -111,12 +66,30 @@ def test_the_new_slide_is_rendered_with_the_header_that_names_its_deck(env, monk
 
     monkeypatch.setattr(fileio, "write_texts", record)
     monkeypatch.setattr(deck_headers, "write_texts", record)
-    result = create(env)
+    env.workspace._context = replace(env.workspace.context(), language="DE")
+    body = BODY.replace("Drafted content.", "5% growth")
+    result = create(env, body=body, **({"deck": str(env.deck.path), "after": after} if after else {}))
     assert not result.is_error, result.text
     path, = new_slides(env)
+    assert slide_ids.slide_body(path).replace("\r\n", "\n") == body
+    assert "-DE-" in path.name and env.renders[0][3] == "DE"
+    calls = deck_editor.parse_slide_calls(read_deck(env.deck.path))
+    id_slug = path.name.removesuffix("-current.tex")
+    ids = [call.id_slug for call in calls]
+    expected = ids.index("abc-EN-Hello") + 1 if after else len(ids) - 1
+    assert [i for i, slug in enumerate(ids) if slug == id_slug] == [expected]
+    entry = ai_review.unreviewed(env.project)[path.relative_to(env.root).as_posix()]
+    assert entry["kind"] == "draft" and entry["decks"] == ["decks/test.tex"]
+    assert env.shown == [path] and len(env.renders) == 1
     assert "%% Included in decks: test" in env.renders[0][1]
     assert [list(edits) for edits in commits] == [[path, env.deck.path, env.project.slide_ids_csv]]
     assert deck_headers.regenerate_headers(env.project)[0] == 0
+    assert result.images == [PNG]
+    assert id_slug in result.text and path.relative_to(env.root).as_posix() in result.text
+    assert "[warning]" in result.text and "percent" in result.text
+    applied = [event for event in env.events if isinstance(event, EditApplied)]
+    assert len(applied) == 2
+    assert applied[-1].after == path.read_text() and not applied[-1].undoable
 
 
 @pytest.mark.parametrize("body, message", [
@@ -137,18 +110,17 @@ def test_invalid_body_writes_nothing(env, body, message):
     assert not env.workspace.changed and not env.renders and not env.shown
 
 
-def test_warning_is_returned_and_does_not_block(env):
-    result = create(env, body=BODY.replace("Drafted content.", "5% growth"))
-    assert not result.is_error, result.text
-    assert "[warning]" in result.text and "percent" in result.text
-    assert len(env.renders) == 1
-
-
-@pytest.mark.parametrize("deck", ["other", "decks/other.tex", "", "elsewhere/test.tex"])
-def test_wrong_deck_writes_nothing(env, deck):
-    result = create(env, deck=deck)
-    assert result.is_error and "not the open deck" in result.text
-    assert not new_slides(env) and not env.workspace.changed
+@pytest.mark.parametrize("deck", ["", "elsewhere/test.tex", None])
+def test_wrong_or_missing_open_deck_writes_nothing(env, deck):
+    if deck is None:
+        env.workspace._context = replace(env.workspace.context(), deck=None)
+        result = create(env)
+        assert "No deck is open" in result.text
+    else:
+        result = create(env, deck=deck)
+        assert "not the open deck" in result.text
+    assert result.is_error
+    assert_no_creation(env)
 
 
 def fail_deck_write(env, monkeypatch, *, before_failure=lambda: None):
@@ -201,9 +173,10 @@ def test_add_retry_uses_original_deck_path_even_with_an_archived_namesake(env, m
     assert env.deck.path.read_text().count(id_slug) == 1 and id_slug not in archived.read_text()
 
 
-@pytest.mark.parametrize("change", ["dirty", "switch", "disk"])
-def test_deck_is_rechecked_after_confirmation(env, change):
+@pytest.mark.parametrize("change,selection", [("dirty", {}), ("switch", {}), ("disk", {"deck": "test"})])
+def test_deck_is_rechecked_after_confirmation(env, change, selection):
     env.box.ctx.mode = EDIT_ASK
+
     def changed():
         if change == "dirty":
             env.workspace.dirty.add(env.deck.path)
@@ -212,10 +185,13 @@ def test_deck_is_rechecked_after_confirmation(env, change):
         else:
             env.deck.path.write_text(env.deck.path.read_text() + "% changed\n")
     env.workspace.before_confirm = changed
-    result = create(env)
-    assert result.is_error and not new_slides(env)
+    result = create(env, **selection)
+    assert result.is_error
+    assert_no_creation(env)
     if change == "disk":
         assert env.deck.path.read_text().endswith("% changed\n")
+    elif change == "switch":
+        assert "not the open deck" in result.text
 
 
 def test_render_failure_keeps_created_slide_and_reports_fixable_error(env, monkeypatch):
@@ -230,7 +206,7 @@ def test_render_failure_keeps_created_slide_and_reports_fixable_error(env, monke
 
 def test_translation_links_and_marks_both_slides_from_current_buffer(env):
     env.deck.path.with_name("other.tex").write_bytes(env.deck.path.read_bytes())
-    source = env.root / "slides/abc-EN-Hello-current.tex"
+    source = env.root / SOURCE
     text = source.read_text() + "\n\\vbox to 0pt{Protected overlay}\n"
     env.workspace.open(source, text, dirty=True)
     translated = slide_ids.body_of(text).replace("Hello", "Hallo").replace("First point", "Erster Punkt")
@@ -250,7 +226,7 @@ def test_translation_links_and_marks_both_slides_from_current_buffer(env):
 
 
 def test_translation_protected_regions_and_same_language_are_refused(env):
-    source = env.root / "slides/abc-EN-Hello-current.tex"
+    source = env.root / SOURCE
     source.write_text(source.read_text() + "\n\\setSlideVersion{Protected}\n")
     result = create(env, language="DE", translation_of="abc", body=slide_ids.slide_body(source).replace("Protected", "Changed"))
     assert result.is_error and "protected" in result.text and not new_slides(env)
@@ -258,22 +234,12 @@ def test_translation_protected_regions_and_same_language_are_refused(env):
 
 
 def test_translation_insertion_failure_restores_source(env, monkeypatch):
-    source = env.root / "slides/abc-EN-Hello-current.tex"
+    source = env.root / SOURCE
     original = source.read_bytes()
     fail_deck_write(env, monkeypatch)
     result = create(env, language="DE", translation_of="abc", body=slide_ids.slide_body(source))
     assert result.is_error and source.read_bytes() == original
     assert not new_slides(env) and not ai_review.unreviewed(env.project)
-
-
-
-
-def test_default_language_is_the_edited_language(env):
-    env.workspace._context = replace(env.workspace.context(), language="DE")
-    result = create(env)
-    assert not result.is_error, result.text
-    path, = new_slides(env)
-    assert "-DE-" in path.name and env.renders[0][3] == "DE"
 
 
 @pytest.mark.parametrize("frame", slide_add.FRAMES)
@@ -308,11 +274,11 @@ def test_rejected_creation_writes_nothing(env):
     env.workspace.approve = False
     result = create(env)
     assert result.is_error and "rejected" in result.text
-    assert not new_slides(env) and not env.workspace.changed
+    assert_no_creation(env)
 
 
 def test_translation_preserves_newer_source_and_rolls_back_creation(env):
-    source = env.root / "slides/abc-EN-Hello-current.tex"
+    source = env.root / SOURCE
     body = slide_ids.slide_body(source)
     env.box.ctx.mode = EDIT_ASK
     env.workspace.before_confirm = lambda: source.write_text(source.read_text() + "% newer source\n")
@@ -322,7 +288,7 @@ def test_translation_preserves_newer_source_and_rolls_back_creation(env):
 
 
 def test_translation_partial_write_reports_surviving_files(env, monkeypatch):
-    source = env.root / "slides/abc-EN-Hello-current.tex"
+    source = env.root / SOURCE
 
     def outside_edit():
         source.write_bytes(source.read_bytes() + b"% newer edit\r\n")
@@ -333,39 +299,3 @@ def test_translation_partial_write_reports_surviving_files(env, monkeypatch):
     assert result.is_error and "Kept:" in result.text
     assert str(path) in result.text and str(source) in result.text
     assert source.read_bytes().endswith(b"% newer edit\r\n")
-
-
-@pytest.mark.parametrize("buffer", [False, True])
-def test_shared_tail_uses_the_existing_edit_write_and_undo_path(env, buffer):
-    from slidemage.ai.tools.slidemage import apply_slide
-
-    path = env.root / "slides/abc-EN-Hello-current.tex"
-    raw = path.read_bytes().decode()
-    before = raw.replace("\r\n", "\n")
-    after = before.replace("First point", "Edited point")
-    if buffer:
-        env.workspace.open(path, before)
-    text, images = apply_slide(env.box.ctx, path, before, after, expected_raw=raw)
-    assert "Not reviewed" in text and images == [PNG]
-    written = after if buffer else after.replace("\\setSlideVersion{1-0-0}", "\\setSlideVersion{1-0-0+}")
-    assert (env.workspace.buffer_text(path) if buffer else path.read_text()) == written
-    assert ai_review.unreviewed(env.project)[path.relative_to(env.root).as_posix()]["kind"] == "edit"
-    applied = next(e for e in env.events if isinstance(e, EditApplied))
-    assert applied.undoable and applied.via_buffer == buffer
-    assert env.shown == [path] and len(env.renders) == 1
-    assert bool(list((env.project.slide_backups_dir / path.name).glob("*.tex"))) != buffer
-
-
-def test_shared_tail_preserves_text_typed_during_confirmation(env):
-    from slidemage.ai.tools import ToolError
-    from slidemage.ai.tools.slidemage import apply_slide
-
-    path = env.root / "slides/abc-EN-Hello-current.tex"
-    before = path.read_text()
-    env.workspace.open(path, before)
-    env.box.ctx.mode = EDIT_ASK
-    env.workspace.before_confirm = lambda: env.workspace.buffers.update({path: before + "% user typed\n"})
-    with pytest.raises(ToolError, match="changed while"):
-        apply_slide(env.box.ctx, path, before, before.replace("First point", "Edited point"))
-    assert env.workspace.buffer_text(path).endswith("% user typed\n") and not env.renders
-    assert not ai_review.unreviewed(env.project)

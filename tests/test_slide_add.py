@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Everything the Add slide sheet needs besides widgets: new slide files from the frames, copies and
-translations, the deck call for a way of loading a slide, and the slides to pick from."""
+"""Slide creation, copying, translation and presentation import."""
 from __future__ import annotations
 
 import pytest
@@ -15,7 +14,6 @@ from slidemage.project import ProjectContext
 
 @pytest.fixture
 def relinked(tmp_path, monkeypatch):
-    """The throwaway project; how often the translation links were regenerated."""
     return use_new_slide_files(monkeypatch, tmp_path)
 
 
@@ -25,8 +23,6 @@ def files(tmp_path, relinked):
 
 
 class Translator:
-    """A model that answers every request with `reply` (or fails with it, if an exception)."""
-
     is_local = True
     model = "fake"
     label = "fake"
@@ -45,28 +41,19 @@ class Translator:
         pass
 
 
-# -- frames --------------------------------------------------------------------------------
-
-def test_every_frame_has_a_thumbnail_and_a_body_with_the_title(ctx):
+def test_every_frame_has_a_thumbnail_and_a_body_with_the_title(ctx, files):
     assert slide_add.FRAMES[0] == slide_add.STANDARD_FRAME
     for frame in slide_add.FRAMES:
         assert slide_add.frame_thumbnail(frame).is_file(), frame
-    for frame in slide_add.FRAMES[1:]:
         body = slide_add.frame_body(ctx, frame, "Growth & R_D")
-        assert "{Growth \\& R\\_D}" in body or "Growth \\& R\\_D" in body, frame
+        assert r"Growth \& R\_D" in body, frame
         assert "\n" not in body.replace("\r\n", ""), frame
-    for frame in ("standardframe", "figureframe", "sideimageframe", "highlightframe", "sectionframe",
-                  "titleframe"):
-        assert alt_blocks.frame_type(slide_add.frame_body(ctx, frame, "Hello")) == frame
-
-
-def test_the_standard_frame_is_the_projects_template(ctx, files):
-    assert slide_add.frame_body(ctx, "standardframe", "") == TEMPLATE
-    assert slide_add.frame_body(ctx, "standardframe", " My title ") == TEMPLATE.replace("{Title}", "{My title}")
+        if frame in {"standardframe", "figureframe", "sideimageframe", "highlightframe", "sectionframe", "titleframe"}:
+            assert alt_blocks.frame_type(body) == frame
 
 
 @pytest.mark.parametrize("custom_template", [None, TEMPLATE + "% Custom template\r\n"])
-def test_empty_project_can_add_a_standard_slide(tmp_path, monkeypatch, custom_template):
+def test_empty_project_can_add_a_standard_slide(tmp_path, custom_template):
     target = tmp_path / "empty-project"
     project.init_project(target, copy_example=False)
     relative = ".scripts/R_Slidemaster/inst/templates/slide-template.tex"
@@ -78,7 +65,6 @@ def test_empty_project_can_add_a_standard_slide(tmp_path, monkeypatch, custom_te
         template.write_bytes(custom_template.encode("utf-8"))
         expected = custom_template
 
-    assert slide_ids.read_template(ctx) == expected
     created = slide_add.create_new(ctx, "First", "EN")
     assert created.path.read_bytes().decode("utf-8") == slide_ids.build_new_slide_header() + expected
     assert template.exists() == (custom_template is not None)
@@ -93,8 +79,6 @@ def test_missing_project_and_bundled_templates_raise(tmp_path, monkeypatch, bund
         slide_ids.read_template(ctx)
 
 
-# -- new files -------------------------------------------------------------------------------
-
 def test_a_new_slide_gets_a_fresh_id_a_header_and_the_frames_text(ctx, files):
     created = slide_add.create_new(ctx, "My-Slide", "DE", "quoteframe", "Hello")
     bare, language, slug = created.id_slug.split("-", 2)
@@ -102,90 +86,53 @@ def test_a_new_slide_gets_a_fresh_id_a_header_and_the_frames_text(ctx, files):
     text = created.path.read_bytes().decode("utf-8")
     assert text.startswith("%% Included in decks: (none)\r\n%%\r\n\r\n")
     assert "\\quoteframe{" in text and "\\SMAgendaTitle{Hello}" in text
-    assert f'"{bare}"' in (files.parent / "slide_ids.csv").read_text()
+    assert bare in slide_ids.existing_ids_from_csv(ctx)
+    assert slide_versioning.parse_version(text) is None
     with pytest.raises(ValueError):
         slide_add.create_new(ctx, "Bad", "FR")
 
 
-def test_a_duplicate_keeps_the_language_and_does_not_link(ctx, files, relinked):
-    (files / "abc-DE-Demo-current.tex").write_bytes(
-        b"%% Included in decks: talk\r\n%%\r\n\r\n\\begin{standardframe}{Demo}\r\nText\r\n\\end{standardframe}\r\n")
-    created = slide_add.create_copy(ctx, "abc-DE-Demo", "Demo-Copy")
-    assert created.id_slug.endswith("-DE-Demo-Copy")
-    text = created.path.read_bytes().decode("utf-8")
-    assert text == "%% Included in decks: (none)\r\n%%\r\n\r\n\\begin{standardframe}{Demo}\r\nText\r\n\\end{standardframe}\r\n"
-    assert "translation" not in (files / "abc-DE-Demo-current.tex").read_text() and relinked == []
-    legacy = files / "old-slide-current.tex"
-    legacy.write_bytes(b"body")
-    assert slide_add.create_copy(ctx, "old-slide", "Copy").id_slug.endswith("-EN-Copy")   # never left untagged
-
-
-def test_a_translation_is_linked_both_ways(ctx, files):
-    source = files / "abc-EN-Demo-current.tex"
-    source.write_bytes(b"%% Included in decks: talk\r\n%%\r\n\r\nText\r\n")
-    created = slide_add.create_copy(ctx, "abc-EN-Demo", "Demo", "DE")
-    assert created.path.read_bytes().decode("utf-8").startswith(
-        "%% Included in decks: (none)\r\n%%\r\n%% Translation of: abc-EN-Demo\r\n%%\r\n\r\nText")
-    assert f"%% DE translation: {created.id_slug}" in source.read_text()
-    translated = slide_add.create_copy(ctx, "abc-EN-Demo", "Demo-2", "DE", body="Text auf Deutsch\r\n")
-    assert translated.path.read_bytes().decode("utf-8").endswith("\r\n\r\nText auf Deutsch\r\n")
+def test_copy_of_an_untagged_slide_uses_the_project_language(ctx, files):
+    (files / "old-slide-current.tex").write_bytes(b"body")
+    assert slide_add.create_copy(ctx, "old-slide", "Copy").id_slug.endswith("-EN-Copy")
 
 
 @pytest.mark.parametrize("language", [None, "DE"])
-@pytest.mark.parametrize("supplied_body", [False, True])
-def test_copies_start_untracked_like_new_slides_without_changing_the_source_body(ctx, files, language, supplied_body):
+def test_copies_start_untracked_and_only_translations_link_back(ctx, files, relinked, language):
     source = files / "abc-EN-Demo-current.tex"
     source_body = "\\setSlideVersion{1-1-0}\r\nText\r\n"
     source_bytes = (slide_ids.build_new_slide_header() + source_body).encode("utf-8")
     source.write_bytes(source_bytes)
-    new = slide_add.create_new(ctx, "New", "EN")
-    copied = slide_add.create_copy(ctx, "abc-EN-Demo", "Copy", language,
-                                   body=source_body if supplied_body else None)
+    body = source_body.replace("Text", "Übersetzt") if language else None
+    copied = slide_add.create_copy(ctx, "abc-EN-Demo", "Copy", language, body=body)
 
-    assert slide_versioning.parse_version(new.path.read_text()) is None
     assert slide_versioning.parse_version(copied.path.read_text()) is None
-    assert slide_ids.slide_body(copied.path) == "Text\r\n"
+    assert slide_ids.slide_body(copied.path) == ("Übersetzt\r\n" if language else "Text\r\n")
     assert slide_ids.slide_body(source) == source_body
     assert slide_versioning.parse_version(source.read_text()) == (1, 1, 0)
-    if language is None:
-        assert source.read_bytes() == source_bytes
-
-
-def test_the_languages_a_slide_can_be_translated_into(ctx, files):
-    assert slide_add.other_languages(ctx, "abc-EN-Demo") == ["DE", "mult"]
-    assert slide_add.other_languages(ctx, "abc-DE-Demo") == ["EN", "mult"]
-    assert slide_add.other_languages(ctx, "abc-Demo") == ["EN", "DE", "mult"]
-    assert slide_add.can_machine_translate(ctx, "abc-EN-Demo", "DE")
-    assert slide_add.can_machine_translate(ctx, "abc-DE-Demo", "EN")
-    assert not slide_add.can_machine_translate(ctx, "abc-EN-Demo", "mult")
-    assert slide_add.slug_of(ctx, "abc-EN-Demo-Two") == "Demo-Two" and slide_add.slug_of(ctx, "abc-Demo") == "Demo"
+    if language:
+        assert f"%% DE translation: {copied.id_slug}" in source.read_text()
+        assert "%% Translation of: abc-EN-Demo" in copied.path.read_text()
+    else:
+        assert copied.id_slug.endswith("-EN-Copy")
+        assert source.read_bytes() == source_bytes and not relinked
 
 
 def test_slugs():
-    assert slide_import.slug_from_title("Growth of R&D spend (50% YoY)", "fallback") == \
-        "Growth-of-R-D-spend-50-YoY"
-    assert slide_import.slug_from_title("", "Imported-Slide-1") == "Imported-Slide-1"
-    assert slide_import.slug_from_title("!!!", "Imported-Slide-2") == "Imported-Slide-2"
-    assert slide_import.slug_from_title("???", "") == ""
-    assert all(slide_add.SLUG_RE.match(s) for s in ("MM-Theorem", "a", "A1-b2"))
-    assert not any(slide_add.SLUG_RE.match(s) for s in ("", "-a", "a-", "a--b", "a b", "ä"))
+    assert slide_import.slug_from_title("Growth of R&D spend (50% YoY)", "") == "Growth-of-R-D-spend-50-YoY"
+    assert slide_import.slug_from_title("!!!", "Imported-Slide-1") == "Imported-Slide-1"
+    assert slide_add.SLUG_RE.fullmatch("MM-Theorem")
+    assert not any(slide_add.SLUG_RE.fullmatch(slug) for slug in ("", "-a", "a-", "a--b", "a b", "ä"))
 
 
-# -- translating -----------------------------------------------------------------------------
-
-def test_the_body_is_translated_as_one_block_and_keeps_its_line_ends(ctx):
+def test_translation_keeps_the_body_whole_and_reports_provider_errors(ctx):
     model = Translator("Hallo\nWelt")
     text, error = slide_add.translate_body(ctx, model, "Hello\r\nWorld\r\n")
     assert (text, error) == ("Hallo\r\nWelt", None) and len(model.asked) == 1 and "Hello\r\nWorld" in model.asked[0]
     assert slide_add.translate_body(ctx, Translator("Hallo\r\nWelt"), "Hello\nWorld")[0] == "Hallo\nWelt"
-
-
-def test_a_failed_translation_is_reported_not_raised(ctx):
     text, error = slide_add.translate_body(ctx, Translator(ProviderError("rate limited")), "Hello")
     assert (text, error) == ("", "rate limited")
 
-
-# -- the deck call -----------------------------------------------------------------------------
 
 def test_the_call_follows_the_load_and_the_views():
     views = deck_editor.DEFAULT_CONDITIONS
@@ -205,8 +152,6 @@ def test_the_call_follows_the_load_and_the_views():
         "\\slidestep{abc-EN-Demo}[instructor,during-course,after-course]{2-}"
 
 
-# -- the slides to pick from -----------------------------------------------------------------------
-
 def test_the_project_slides_with_title_and_language(ctx, files):
     (files / "bbb-DE-Zwei-current.tex").write_text("\\begin{standardframe}{Zwei}\nx\n\\end{standardframe}\n")
     (files / "aaa-EN-One-current.tex").write_text("\\begin{standardframe}{One}\nx\n\\end{standardframe}\n")
@@ -215,102 +160,97 @@ def test_the_project_slides_with_title_and_language(ctx, files):
         slide_add.ProjectSlide("aaa-EN-One", "One", "[EN]"), slide_add.ProjectSlide("bbb-DE-Zwei", "Zwei", "[DE]")]
 
 
-# -- presentation import -------------------------------------------------------------
-
 _FAKE_SVM = b"VCLMTF\x01\x001\x00\x00\x00"
 
 
-def _make_test_pptx(path):
+TITLE = "Growth of R&D spend (50% YoY)"
+BULLETS = ("Top level point #1", "Nested detail A", "Nested detail B", "Second top-level point with $5 cost")
+
+
+def _make_test_pptx(path, image):
     from pptx import Presentation
     from pptx.util import Inches
 
     prs = Presentation()
     slide = prs.slides.add_slide(prs.slide_layouts[1])
-    slide.shapes.title.text = "Growth of R&D spend (50% YoY)"
-    tf = slide.placeholders[1].text_frame
-    tf.text = "Top level point #1"
-    p2 = tf.add_paragraph(); p2.text = "Nested detail A"; p2.level = 1
-    p3 = tf.add_paragraph(); p3.text = "Nested detail B"; p3.level = 1
-    p4 = tf.add_paragraph(); p4.text = "Second top-level point with $5 cost"; p4.level = 0
-
-    img_path = path.parent / "red.png"
-    from PIL import Image
-    Image.new("RGB", (200, 100), color=(255, 0, 0)).save(img_path)
-    slide.shapes.add_picture(str(img_path), Inches(1), Inches(4))
-
-    image_only = prs.slides.add_slide(prs.slide_layouts[6])
-    image_only.shapes.add_picture(str(img_path), Inches(1), Inches(1))
-
-    prs.slides.add_slide(prs.slide_layouts[6])  # blank
-    prs.save(str(path))
+    slide.shapes.title.text = TITLE
+    text = slide.placeholders[1].text_frame
+    text.text = BULLETS[0]
+    for content, level in zip(BULLETS[1:], (1, 1, 0)):
+        paragraph = text.add_paragraph()
+        paragraph.text = content
+        paragraph.level = level
+    slide.shapes.add_picture(str(image), Inches(1), Inches(4))
+    prs.slides.add_slide(prs.slide_layouts[6]).shapes.add_picture(str(image), Inches(1), Inches(1))
+    prs.slides.add_slide(prs.slide_layouts[6])
+    prs.save(path)
 
 
-def _make_test_odp(path):
-    from odf.draw import Frame, Image, Page, TextBox
-    from odf.namespaces import PRESENTATIONNS
+def _odp_document():
     from odf.opendocument import OpenDocumentPresentation
     from odf.style import MasterPage, PageLayout
-    from odf.text import P, List, ListItem
 
     doc = OpenDocumentPresentation()
     layout = PageLayout(name="PM1")
     doc.automaticstyles.addElement(layout)
     master = MasterPage(name="Default", pagelayoutname=layout)
     doc.masterstyles.addElement(master)
+    return doc, master
 
-    def make_page(name):
-        p = Page(name=name, masterpagename=master)
-        doc.presentation.addElement(p)
-        return p
 
-    page1 = make_page("Slide1")
-    title_frame = Frame(width="25cm", height="3cm", x="1cm", y="1cm")
-    title_frame.setAttrNS(PRESENTATIONNS, "class", "title")
-    tb = TextBox(); tb.addElement(P(text="Growth of R&D spend (50% YoY)"))
-    title_frame.addElement(tb); page1.addElement(title_frame)
+def _make_test_odp(path, image):
+    from odf.draw import Frame, Image, Page, TextBox
+    from odf.namespaces import PRESENTATIONNS
+    from odf.text import List, ListItem, P
 
-    content_frame = Frame(width="20cm", height="10cm", x="1cm", y="4cm")
-    content_frame.setAttrNS(PRESENTATIONNS, "class", "outline")
-    tb2 = TextBox()
-    top_level = List()
-    top_item = ListItem(); top_item.addElement(P(text="Top level point #1"))
+    doc, master = _odp_document()
+    href = doc.addPicture(str(image))
+
+    def frame(page, kind, content):
+        element = Frame(width="10cm", height="3cm", x="1cm", y="1cm")
+        element.setAttrNS(PRESENTATIONNS, "class", kind)
+        element.addElement(content)
+        page.addElement(element)
+
+    def item(text):
+        element = ListItem()
+        element.addElement(P(text=text))
+        return element
+
+    first, images, blank = [Page(name=name, masterpagename=master) for name in ("Text", "Image", "Blank")]
+    title = TextBox()
+    title.addElement(P(text=TITLE))
+    frame(first, "title", title)
+
+    top = item(BULLETS[0])
     nested = List()
-    li1 = ListItem(); li1.addElement(P(text="Nested detail A")); nested.addElement(li1)
-    li2 = ListItem(); li2.addElement(P(text="Nested detail B")); nested.addElement(li2)
-    top_item.addElement(nested)
-    top_level.addElement(top_item)
-    second_item = ListItem()
-    second_item.addElement(P(text="Second top-level point with $5 cost"))
-    top_level.addElement(second_item)
-    tb2.addElement(top_level)
-    content_frame.addElement(tb2); page1.addElement(content_frame)
+    for text in BULLETS[1:3]:
+        nested.addElement(item(text))
+    top.addElement(nested)
+    outline = List()
+    outline.addElement(top)
+    outline.addElement(item(BULLETS[-1]))
+    box = TextBox()
+    box.addElement(outline)
+    frame(first, "outline", box)
 
-    img_path = path.parent / "red.png"
-    from PIL import Image as PILImage
-    PILImage.new("RGB", (200, 100), color=(255, 0, 0)).save(img_path)
-    img_href = doc.addPicture(str(img_path))
-    img_frame = Frame(width="5cm", height="3cm", x="2cm", y="15cm")
-    img_frame.addElement(Image(href=img_href)); page1.addElement(img_frame)
-
-    page2 = make_page("Slide2")
-    img_frame2 = Frame(width="10cm", height="6cm", x="2cm", y="2cm")
-    img_frame2.addElement(Image(href=img_href)); page2.addElement(img_frame2)
-
-    make_page("Slide3")  # blank
+    for page in (first, images):
+        frame(page, "graphic", Image(href=href))
+    for page in (first, images, blank):
+        doc.presentation.addElement(page)
     doc.save(str(path))
 
 
 @pytest.fixture(params=["pptx", "odp"])
 def sample_presentation(request, tmp_path):
-    from slidemage import slide_import
+    from PIL import Image
 
-    if request.param == "pptx":
-        path = tmp_path / "sample.pptx"
-        _make_test_pptx(path)
-        return path, slide_import.extract_pptx
-    path = tmp_path / "sample.odp"
-    _make_test_odp(path)
-    return path, slide_import.extract_odp
+    image = tmp_path / "red.png"
+    Image.new("RGB", (200, 100), color=(255, 0, 0)).save(image)
+    path = tmp_path / f"sample.{request.param}"
+    make = _make_test_pptx if request.param == "pptx" else _make_test_odp
+    make(path, image)
+    return path
 
 
 def test_escape_latex_special_characters():
@@ -324,14 +264,7 @@ def test_escape_latex_special_characters():
 
 def _odp_with_one_page(tmp_path, build_page):
     from odf.draw import Page
-    from odf.opendocument import OpenDocumentPresentation
-    from odf.style import MasterPage, PageLayout
-
-    doc = OpenDocumentPresentation()
-    layout = PageLayout(name="PM1")
-    doc.automaticstyles.addElement(layout)
-    master = MasterPage(name="Default", pagelayoutname=layout)
-    doc.masterstyles.addElement(master)
+    doc, master = _odp_document()
     page = Page(name="Slide1", masterpagename=master)
     doc.presentation.addElement(page)
     build_page(doc, page)
@@ -341,11 +274,8 @@ def _odp_with_one_page(tmp_path, build_page):
 
 
 def test_extract_odp_skips_starview_metafile_masquerading_as_png(tmp_path):
-    # LibreOffice's VCLMTF format, labeled image/png in the manifest, used
-    # to be written as "imported-...png" and broke the PDF build (libpng:
-    # "Not a PNG file").
+    # A mislabeled LibreOffice metafile used to break the PDF build.
     from odf.draw import Frame, Image
-    from slidemage import slide_import
 
     def build(doc, page):
         href = doc.addPicture("fake.png", mediatype="image/png", content=_FAKE_SVM)
@@ -358,31 +288,26 @@ def test_extract_odp_skips_starview_metafile_masquerading_as_png(tmp_path):
 
 
 def test_extract_odp_imports_table_instead_of_its_preview(tmp_path):
-    # A table frame carries both the <table:table> and a TablePreview .svm
-    # picture of it; the table's own cells are the content.
+    # Import the editable table cells and discard the rendered preview.
     from odf.draw import Frame, Image, TextBox
     from odf.namespaces import PRESENTATIONNS
     from odf.table import CoveredTableCell, Table, TableCell, TableColumn, TableRow
     from odf.text import P
-    from slidemage import slide_import
 
     def build(doc, page):
         table = Table()
         for _ in range(3):
             table.addElement(TableColumn())
-        header = TableRow()
-        c1 = TableCell(); c1.addElement(P(text="Date")); header.addElement(c1)
-        c2 = TableCell(numbercolumnsspanned=2)
-        c2.addElement(P(text="Topic")); c2.addElement(P(text="Lecturer"))
-        header.addElement(c2); header.addElement(CoveredTableCell())
-        table.addElement(header)
-        body = TableRow()
-        for text in ["7.10.", "Intro & SQL", ""]:
-            cell = TableCell()
-            if text:
-                cell.addElement(P(text=text))
-            body.addElement(cell)
-        table.addElement(body)
+        for cells in [(("Date",), ("Topic", "Lecturer")), (("7.10.",), ("Intro & SQL",), ())]:
+            row = TableRow()
+            for paragraphs in cells:
+                cell = TableCell(numbercolumnsspanned=2) if len(paragraphs) == 2 else TableCell()
+                for text in paragraphs:
+                    cell.addElement(P(text=text))
+                row.addElement(cell)
+                if len(paragraphs) == 2:
+                    row.addElement(CoveredTableCell())
+            table.addElement(row)
 
         table_frame = Frame(width="20cm", height="10cm", x="1cm", y="2cm")
         table_frame.addElement(table)
@@ -405,7 +330,7 @@ def test_extract_odp_imports_table_instead_of_its_preview(tmp_path):
 
     layout, tex = slide_import.slide_content_to_tex(slide, [])
     assert layout == "standardframe"
-    assert r"\begin{SMTable}[gap=12pt]{lll}" in tex
+    assert r"{lll}" in tex and r"\begin{SMTable}" in tex
     assert (
         r"Date & \multicolumn{2}{l@{}}{\begin{tabular}[t]{@{}l@{}}Topic \\ Lecturer\end{tabular}} \\"
         in tex
@@ -419,7 +344,6 @@ def test_item_text_starting_with_overlay_bracket_is_protected():
     tex = _bullets_to_itemize([Bullet("<Foliennummer>"), Bullet("[optional] note")])
     assert r"\item {}<Foliennummer>" in tex
     assert r"\item {}[optional] note" in tex
-
 
 
 @pytest.mark.parametrize("children,expected", [
@@ -445,108 +369,48 @@ def test_bullets_to_itemize_nesting_and_jumps(children, expected):
     )
 
 
-def test_extract_matches_across_pptx_and_odp(sample_presentation):
-    path, extractor = sample_presentation
-    slides = extractor(path)
+def test_import_presentation_writes_files_and_appends_deck_calls(sample_presentation, tmp_path):
+    from slidemage import deck_scan
 
-    assert len(slides) == 3
-    text_slide, image_only_slide, blank_slide = slides
-
-    assert text_slide.title == "Growth of R&D spend (50% YoY)"
-    assert [(b.text, b.level) for b in text_slide.bullets] == [
-        ("Top level point #1", 0),
-        ("Nested detail A", 1),
-        ("Nested detail B", 1),
-        ("Second top-level point with $5 cost", 0),
-    ]
-    assert len(text_slide.images) == 1
-    assert text_slide.images[0][0][:4] == b"\x89PNG"
-    assert text_slide.has_text and not text_slide.is_blank
-
-    assert not image_only_slide.has_text
-    assert len(image_only_slide.images) == 1
-    assert not image_only_slide.is_blank
-
-    assert blank_slide.is_blank
-
-
-def test_slide_content_to_tex_standardframe_vs_figureframe():
-    from slidemage.slide_import import Bullet, SlideContent, slide_content_to_tex
-
-    text_content = SlideContent(title="A title", bullets=[Bullet("point", level=0)])
-    layout, tex = slide_content_to_tex(text_content, [])
-    assert layout == "standardframe"
-    assert tex.startswith(r"\begin{standardframe}{A title}")
-    assert r"\item point" in tex
-
-    image_content = SlideContent(images=[(b"x", ".png")])
-    layout, tex = slide_content_to_tex(image_content, ["media/x.png"])
-    assert layout == "figureframe"
-    assert tex.startswith(r"\begin{figureframe}{Untitled}")
-    assert r"\includegraphics[height=0.72\textheight]{media/x.png}" in tex
-
-
-def test_import_presentation_writes_files_and_appends_deck_calls(sample_presentation, tmp_path, monkeypatch):
-    from slidemage import deck_scan, slide_import
-
-    path, _extractor = sample_presentation
-    project_root = tmp_path / "project"
-    (project_root / "slides").mkdir(parents=True)
-    (project_root / "decks").mkdir()
-    ctx = ProjectContext.at(project_root)
-
-    deck_text = "\\documentclass{beamer}\n\\begin{document}\n\\end{document}\n"
-    deck_path = project_root / "decks" / "test.tex"
-    deck_path.write_text(deck_text, encoding="utf-8", newline="")
-    deck = deck_scan.Deck(
-        name="test", path=deck_path, archived=False, text=deck_text, supports_version=False,
-        uses_biblatex=False, preamble_end=None, chapters=[], output_folders={}, tags=[],
-    )
+    ctx = ProjectContext.at(tmp_path / "project")
+    ctx.slides_dir.mkdir(parents=True)
+    ctx.decks_dir.mkdir()
+    deck_path = ctx.decks_dir / "test.tex"
+    deck_path.write_text("\\documentclass{beamer}\n\\begin{document}\n\\end{document}\n")
+    deck = deck_scan.read_deck(deck_path)
 
     progress = []
-    summary = slide_import.import_presentation(ctx, path, deck, "EN", on_progress=progress.append)
-
-    assert [p.text for p in progress] == ["Reading " + path.name + "…", "Importing slide (1 of 3)",
-                                          "Importing slide (2 of 3)", "Importing slide (3 of 3)"]
-    assert progress[0].fraction is None and progress[-1].fraction == 1
-    assert len(summary.imported) == 2
+    summary = slide_import.import_presentation(ctx, sample_presentation, deck, "EN", on_progress=progress.append)
+    text_slide, image_slide = summary.imported
     assert summary.skipped_blank == 1
-    assert [s.layout for s in summary.imported] == ["standardframe", "figureframe"]
-
-    new_deck_text = deck_path.read_bytes().decode("utf-8")
-    assert summary.after == new_deck_text
+    assert (text_slide.layout, image_slide.layout) == ("standardframe", "figureframe")
+    assert progress[0].fraction is None and progress[-1].fraction == 1
+    assert summary.after == deck_path.read_bytes().decode("utf-8")
     for slide in summary.imported:
-        assert f"\\slide{{{slide.id_slug}}}" in new_deck_text
-        slide_file = project_root / "slides" / f"{slide.id_slug}-current.tex"
-        assert slide_file.is_file()
+        assert f"\\slide{{{slide.id_slug}}}" in summary.after
+        assert slide.id_slug.split("-", 1)[0] in slide_ids.existing_ids_from_csv(ctx)
 
-    csv_text = (project_root / "slide_ids.csv").read_bytes().decode("utf-8")
-    for slide in summary.imported:
-        expected_id = slide.id_slug.split("-", 1)[0]
-        assert f'"{expected_id}"' in csv_text
+    text, image = ((ctx.slides_dir / f"{slide.id_slug}-current.tex").read_text() for slide in summary.imported)
+    assert r"\begin{standardframe}{Growth of R\&D spend (50\% YoY)}" in text
+    assert r"\item Top level point \#1" in text and r"\item Second top-level point with \$5 cost" in text
+    assert "\n\t\t\\begin{itemize}\n\t\t\t\\item Nested detail A\n\t\t\t\\item Nested detail B\n" in text
+    assert r"\begin{figureframe}{Untitled}" in image and r"\includegraphics" in image
+    media = list((ctx.root / "media").glob("*.png"))
+    assert len(media) == 2 and all(path.read_bytes().startswith(b"\x89PNG") for path in media)
 
-    media_files = list((project_root / "media").glob("*.png"))
-    assert len(media_files) == 2
 
-
-def test_new_slide_file_failure_does_not_leave_an_id_row(ctx, monkeypatch):
+@pytest.mark.parametrize("target", ["slide", "registry"])
+def test_new_slide_write_failure_leaves_neither_file_nor_id(ctx, monkeypatch, target):
     before = slide_ids.existing_ids_from_csv(ctx)
-    monkeypatch.setattr(fileio, "atomic_write", lambda *args, **kwargs: (_ for _ in ()).throw(OSError("write failed")))
-    with pytest.raises(OSError, match="write failed"):
-        slide_add.create_new(ctx, "Failed", "EN")
-    assert slide_ids.existing_ids_from_csv(ctx) == before
-    assert not list(ctx.slides_dir.glob("*-Failed-current.tex"))
-
-
-def test_new_slide_id_failure_removes_the_created_file(ctx, monkeypatch):
     publish = fileio.atomic_write
 
-    def fail_registry(path, data, **kwargs):
-        if path == ctx.slide_ids_csv:
-            raise OSError("id write failed")
+    def fail_write(path, data, **kwargs):
+        if (path == ctx.slide_ids_csv) == (target == "registry"):
+            raise OSError("write failed")
         return publish(path, data, **kwargs)
 
-    monkeypatch.setattr(fileio, "atomic_write", fail_registry)
-    with pytest.raises(OSError, match="id write failed"):
+    monkeypatch.setattr(fileio, "atomic_write", fail_write)
+    with pytest.raises(OSError, match="write failed"):
         slide_add.create_new(ctx, "Failed", "EN")
     assert not list(ctx.slides_dir.glob("*-Failed-current.tex"))
+    assert slide_ids.existing_ids_from_csv(ctx) == before

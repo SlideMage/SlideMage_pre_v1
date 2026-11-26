@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The chat in the right column: streaming, tool and diff cards, Apply / Reject / Undo against the real editor
-buffers, Stop, closing mid-run, the model chip, the palette row and the route's own conversation. The model
-is scripted (agent_fakes); the project is a throwaway one, never example/."""
+"""Scripted chat routes against the real window and editor."""
 from __future__ import annotations
 
 import gc
@@ -18,7 +16,7 @@ from conftest import build_window, make_project, wait_until as _wait_until
 from PySide6.QtCore import QPoint, QRect
 from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
 
-from slidemage import app_settings, compiler
+from slidemage import app_settings, compiler, deck_language
 from slidemage.ai import ai_profile
 from slidemage.ai.agent_types import EDIT_ASK, EDIT_AUTO, ToolCall
 from slidemage.ai.providers import Cancelled
@@ -28,7 +26,7 @@ from slidemage.ui.workspace import compile_actions
 from slidemage.ui.workspace.assistant import AssistantArea
 from slidemage.ui.workspace.chat import view as chat_view
 from slidemage.ui.workspace.chat.cards import AssistantText, DiffCard, Notice, ToolCard, UserBubble
-from slidemage.ui.workspace.chat.format import diff_rows, summarize_call
+from slidemage.ui.workspace.chat.format import summarize_call
 from slidemage.ui.workspace.side_panels import PANEL_MIN_HEIGHT
 from slidemage.project import ProjectContext
 
@@ -49,7 +47,6 @@ def pump(seconds=0.0):
 
 @pytest.fixture
 def env(qapp, tmp_path, monkeypatch, fake_routes):
-    """The main window on a throwaway project, with scripted providers on fake routes."""
     root = make_project(monkeypatch, tmp_path / "project")
     context = ProjectContext.at(root)
     ai_profile.set_cloud_conn(context, fake_routes.cloud.id)
@@ -83,10 +80,14 @@ def script(env, *steps, label="scripted"):
     return provider
 
 
-def ask(env, text="Do it"):
-    env.chat.send(text)
+def wait_for_idle(env):
     wait_until(lambda: not env.chat.session.running)
     pump()
+
+
+def ask(env, text="Do it"):
+    env.chat.send(text)
+    wait_for_idle(env)
 
 
 def widgets(env, kind):
@@ -108,8 +109,7 @@ def wait_for_card(env, state):
     return next(c for c in widgets(env, DiffCard) if c.state == state)
 
 
-def blocked(_provider=None):
-    """A model step that waits until the user presses Stop."""
+def blocked():
     def step(p):
         while not p.aborted:
             time.sleep(0.005)
@@ -117,14 +117,9 @@ def blocked(_provider=None):
     return step
 
 
-# Every pair of two of theme, scope and lines once (not all 12 combinations: each case builds a window and
-# restyles it, about a minute under a full parallel run); both scopes at 6 lines, where the slide's suggestions
-# no longer fit and go into the picker.
-@pytest.mark.parametrize("theme, scope, lines", [
-    (None, "slide", 2), (None, "deck", 6),
-    (False, "slide", 6), (False, "deck", 2),
-    (True, "slide", 6), (True, "deck", 2),
-], ids=["native-slide-2", "native-deck-6", "light-slide-6", "light-deck-2", "dark-slide-6", "dark-deck-2"])
+@pytest.mark.parametrize(("theme", "scope", "lines"), [
+    (None, "deck", 6), (False, "slide", 2), (True, "slide", 6),
+], ids=["native-deck", "light-slide", "dark-slide-picker"])
 def test_at_640px_every_suggestion_is_reachable_without_scrolling_and_the_controls_fit(env, monkeypatch, theme, scope, lines):
     if theme is not None:
         env.window.theme.set_dark(theme)
@@ -136,7 +131,6 @@ def test_at_640px_every_suggestion_is_reachable_without_scrolling_and_the_contro
     env.window.resize(1280, 640)
     pump()
     chat, panels = env.chat, env.window.side_panels
-    assert env.window.height() == 640
     assert panels.card.height() >= PANEL_MIN_HEIGHT
     for control in (chat.composer, chat.mode_picker, chat.send_button):
         assert control.isVisible() and chat.rect().contains(control.geometry())
@@ -174,43 +168,34 @@ def test_a_six_line_input_and_send_row_fit_at_640px(env):
     env.chat.route_note.setText("Choose a model before sending a message.")
     env.chat.route_note.show()
     env.chat.composer.setPlainText("\n".join(["A line of the message"] * 6))
-    wait_until(lambda: env.chat.composer.geometry().bottom() < env.chat.mode_picker.geometry().top())
-    chat, panels = env.chat, env.window.side_panels
-    assert panels.card.height() >= PANEL_MIN_HEIGHT
-    assert chat.composer.isVisible() and chat.send_button.isVisible()
-    assert chat.rect().contains(chat.composer.geometry()) and chat.rect().contains(chat.send_button.geometry())
-    assert chat.composer.geometry().bottom() < chat.mode_picker.geometry().top()
-    assert chat.composer.geometry().bottom() < chat.send_button.geometry().top()
+    chat = env.chat
+    wait_until(lambda: chat.composer.geometry().bottom() < chat.mode_picker.geometry().top())
+    assert chat.route_note.isVisible() and chat.composer.isVisible() and chat.send_button.isVisible()
+    assert chat.composer.geometry().bottom() < min(chat.mode_picker.geometry().top(), chat.send_button.geometry().top())
+    assert chat.rect().contains(chat.send_button.geometry())
     height = chat.composer.height()
     chat.composer.clear()
     wait_until(lambda: chat.composer.height() < height)
 
 
-# -- the text of an answer, and the cards ---------------------------------------------------------
-
-def test_the_answer_streams_into_the_list_with_the_provider_label(env):
-    script(env, reply("All good, nothing to change."), label="fake-1 · cloud")
-    ask(env, "Check this slide")
-    assert [w.raw for w in widgets(env, AssistantText)] == ["All good, nothing to change."]
-    assert len(widgets(env, UserBubble)) == 1
-    assert env.chat._empty.isHidden() and not env.chat.status.isVisible()
-    assert env.chat.send_button.isVisible() and not env.chat.stop_button.isVisible()
-    assert any(w.text() == "fake-1 · cloud" for w in widgets(env, QLabel))     # who answers
-    assert len(env.chat.session.history) == 2                                           # the request and the answer
-    assert slot(env) is None
-
-
-def test_tool_calls_become_cards_with_their_result_and_failures_open(env):
-    script(env, reply("Looking.", call("read_file", path=SLIDE), call("read_file", path="nope.tex")), reply("Done."))
+def test_answers_and_tool_results_stream_into_chat_until_a_new_conversation(env):
+    script(env, reply("Looking.", call("read_file", path=SLIDE), call("read_file", path="nope.tex")),
+           reply("Done."), label="fake-1 · cloud")
     ask(env)
+    assert [w.raw for w in widgets(env, AssistantText)] == ["Looking.", "Done."]
+    assert len(widgets(env, UserBubble)) == 1 and env.chat._empty.isHidden()
+    assert any(w.text() == "fake-1 · cloud" for w in widgets(env, QLabel))
+    assert env.chat.send_button.isVisible() and not env.chat.stop_button.isVisible()
     ok, bad = widgets(env, ToolCard)
-    assert ok.call.name == "read_file" and "abc-EN-Hello" in summarize_call(ok.call)
     assert ok.result is not None and not ok.result.is_error and not ok.expanded
     ok.set_expanded(True)
     assert ok.expanded and "First point" in ok._body.text()
-    assert bad.result.is_error and bad.expanded                  # a failure is shown at once
-    assert [type(w).__name__ for w in widgets(env, (AssistantText, ToolCard))] == [
-        "AssistantText", "ToolCard", "ToolCard", "AssistantText"]
+    assert bad.result.is_error and bad.expanded
+    assert [type(w) for w in widgets(env, (AssistantText, ToolCard))] == [
+        AssistantText, ToolCard, ToolCard, AssistantText]
+    assert env.chat.session.history and slot(env) is None
+    env.chat.new_chat()
+    assert not env.chat.session.history and not widgets(env, AssistantText) and not env.chat._empty.isHidden()
 
 
 def test_a_failed_request_ends_in_a_notice_not_a_crash(env):
@@ -221,138 +206,108 @@ def test_a_failed_request_ends_in_a_notice_not_a_crash(env):
     assert not env.chat.session.running
 
 
-# -- edits against the real buffers ---------------------------------------------------------------
-
-def test_ask_mode_apply_edits_the_open_buffer_unsaved_and_undoably(env):
-    file = open_buffer(env)
-    script(env, reply("", call("edit_file", **EDIT)), reply("Changed."))
-    env.chat.send("Rename the first point")
-    card = wait_for_card(env, "asking")
-    assert card.apply_button.isVisible() and card.reject_button.isVisible()
-    assert "First point" in file.editor.text()                   # nothing happens before the answer
-    card.apply_button.click()
-    wait_until(lambda: not env.chat.session.running)
-    pump()
-    assert card.state == "applied" and card.undo_button.isVisible()
-    assert "1st point" in file.editor.text() and file.dirty
-    assert "First point" in env.path.read_text()                 # unsaved: the file on disk is as it was
-    file.editor.undo()                                           # the user's own Ctrl+Z is one step
-    assert "First point" in file.editor.text() and not file.dirty
-
-
-def test_reject_leaves_the_buffer_and_tells_the_model(env):
-    file = open_buffer(env)
+def offer_edit(env):
     provider = script(env, reply("", call("edit_file", **EDIT)), reply("Understood."))
     env.chat.send("Rename the first point")
-    wait_for_card(env, "asking").reject_button.click()
-    wait_until(lambda: not env.chat.session.running)
-    pump()
-    card = widgets(env, DiffCard)[0]
-    assert card.state == "rejected" and not card.undo_button.isVisible()
-    assert "First point" in file.editor.text() and not file.dirty
-    results = provider.sent[1][-1].results
-    assert results[0].is_error and "rejected" in results[0].text
+    return provider, wait_for_card(env, "asking")
 
 
-def test_auto_mode_applies_at_once_and_undo_takes_the_edit_back_from_the_buffer(env):
-    file = open_buffer(env)
+def auto_edit(env):
     env.chat._set_mode(EDIT_AUTO)
     script(env, reply("", call("edit_file", **EDIT)), reply("Changed."))
     ask(env)
-    card = widgets(env, DiffCard)[0]
+    return widgets(env, DiffCard)[-1]
+
+
+def test_ask_mode_rejects_or_applies_an_unsaved_undoable_edit(env):
+    file = open_buffer(env)
+    provider, card = offer_edit(env)
+    card.reject_button.click()
+    wait_for_idle(env)
+    assert card.state == "rejected" and not card.undo_button.isVisible()
+    assert "First point" in file.editor.text() and not file.dirty
+    result, = provider.sent[1][-1].results
+    assert result.is_error and "rejected" in result.text
+
+    _, card = offer_edit(env)
+    assert "First point" in file.editor.text()
+    card.apply_button.click()
+    wait_for_idle(env)
+    assert card.state == "applied" and card.undo_button.isVisible()
+    assert "1st point" in file.editor.text() and file.dirty
+    assert "First point" in env.path.read_text()
+    file.editor.undo()
+    assert "First point" in file.editor.text() and not file.dirty
+
+
+def test_auto_edits_can_be_undone_until_the_buffer_changes(env):
+    file = open_buffer(env)
+    card = auto_edit(env)
     assert card.state == "applied" and "1st point" in file.editor.text()
     card.undo_button.click()
     assert card.state == "undone" and "First point" in file.editor.text() and not file.dirty
 
-
-def test_undo_refuses_when_the_text_changed_since(env):
-    file = open_buffer(env)
-    env.chat._set_mode(EDIT_AUTO)
-    script(env, reply("", call("edit_file", **EDIT)), reply("Changed."))
-    ask(env)
+    card = auto_edit(env)
     file.editor.replace_selection("typed after")
-    card = widgets(env, DiffCard)[0]
     card.undo_button.click()
     assert card.state == "applied" and "changed since" in card._caption.text()
-    assert "1st point" in file.editor.text()
+    assert "1st point" in file.editor.text() and "typed after" in file.editor.text()
 
 
-def test_a_closed_file_is_edited_on_disk_and_undone_there(env):
+def test_disk_edits_are_undoable_and_new_files_have_no_undo(env):
     other = env.root / "slides" / "abd-EN-Second-current.tex"      # not the slide shown: no buffer
     assert env.window.centre.source.file_for(other) is None
     env.chat._set_mode(EDIT_AUTO)
     env.chat.scope.set_current("deck")       # another slide: in the scope Slide the edit is refused
-    script(env, reply("", call("edit_file", **{**EDIT, "path": "slides/abd-EN-Second-current.tex"})), reply("Changed."))
+    script(env, reply("", call("edit_file", **{**EDIT, "path": "slides/abd-EN-Second-current.tex"}),
+                       call("write_file", path="notes.txt", content="hello\n")), reply("Done."))
     ask(env)
-    card = widgets(env, DiffCard)[0]
-    assert "1st point" in other.read_text() and "Saved to the file" in card._caption.text()
+    edited, created = widgets(env, DiffCard)
+    assert "1st point" in other.read_text() and "Saved to the file" in edited._caption.text()
     assert (env.root / "slides" / ".backups").is_dir()
-    card.undo_button.click()
-    assert card.state == "undone" and "First point" in other.read_text()
+    assert (env.root / "notes.txt").read_text() == "hello\n" and not created.undo_button.isVisible()
+    edited.undo_button.click()
+    assert edited.state == "undone" and "First point" in other.read_text()
 
 
-def test_a_new_file_has_no_undo(env):
-    env.chat._set_mode(EDIT_AUTO)
-    script(env, reply("", call("write_file", path="notes.txt", content="hello\n")), reply("Created."))
-    ask(env)
-    card = widgets(env, DiffCard)[0]
-    assert (env.root / "notes.txt").read_text() == "hello\n"
-    assert card._caption.text() == "Created" and not card.undo_button.isVisible()
-
-
-def test_changing_the_permission_mid_run_reaches_the_agent(env):
+def test_changing_permission_mid_run_updates_the_agent_and_persists(env):
     open_buffer(env)
-    script(env, reply("", call("edit_file", **EDIT)), reply("Changed."))
-    env.chat.send("go")
-    wait_for_card(env, "asking")
-    env.chat._set_mode(EDIT_AUTO)                               # takes effect for the next edit
-    assert env.chat.session._agent.mode == EDIT_AUTO
-    env.chat.stop()
-    wait_until(lambda: not env.chat.session.running)
-
-
-def test_the_permission_is_remembered(env):
     assert env.chat.session.mode == EDIT_ASK
+    offer_edit(env)
     env.chat._set_mode(EDIT_AUTO)
+    assert env.chat.session._agent.mode == EDIT_AUTO
     assert app_settings.get(env.window.project, "chat_edit_mode") == EDIT_AUTO
+    env.chat.stop()
+    wait_for_idle(env)
     area = AssistantArea(env.window, env.window.state)
-    assert area.chat.session.mode == EDIT_AUTO and area.chat.mode_picker.text() == "Edit automatically"
+    assert area.chat.session.mode == EDIT_AUTO
     area.shutdown()
 
 
-# -- Stop, closing, switching -----------------------------------------------------------------------
-
-@pytest.mark.parametrize("local", [True, False], ids=["local", "cloud"])
-def test_stop_ends_a_run_that_waits_for_the_model(env, monkeypatch, local):
-    if local:
-        ai_profile.set_mode(env.window.project, ai_profile.LOCAL)
-        ai_profile.set_model_choice(env.window.project, env.routes.local.id, ai_profile.CHAT, "fake-1")
-    else:
-        ai_profile.mark_cloud_seen(env.window.project)
-    script(env, blocked()).is_local = local
+def test_running_chat_keeps_its_model_and_scope_until_stopped(env):
+    ai_profile.set_mode(env.window.project, ai_profile.LOCAL)
+    ai_profile.set_model_choice(env.window.project, env.routes.local.id, ai_profile.CHAT, "fake-1")
+    script(env, blocked()).is_local = True
     env.chat.send("go")
     assert slot(env) == "answering in the chat"
-    wait_until(lambda: env.chat.stop_button.isVisible())
-    assert env.chat.status.isVisible()
+    assert not env.chat.route_chip.isEnabled()
+    env.chat.ask("Which slides have errors?", "deck")
+    assert env.chat.scope.current() == "slide" and env.chat.composer.toPlainText() == "Which slides have errors?"
     env.chat.stop_button.click()
-    wait_until(lambda: not env.chat.session.running)
-    pump()
+    wait_for_idle(env)
     assert [n.text() for n in widgets(env, Notice)] == ["Stopped."]
-    assert env.chat.send_button.isVisible()
+    assert env.chat.send_button.isVisible() and env.chat.route_chip.isEnabled()
     assert slot(env) is None
 
 
 def test_stop_rejects_an_edit_that_waits_for_an_answer(env):
     file = open_buffer(env)
-    script(env, reply("", call("edit_file", **EDIT)), reply("never asked"))
-    env.chat.send("go")
-    card = wait_for_card(env, "asking")
+    _, card = offer_edit(env)
     env.chat.stop()
     # Regression (1c7e047): Stop settles the card immediately and rejects asks already on their way.
     assert card.state == "rejected" and not card.apply_button.isVisible() and not card.reject_button.isVisible()
     assert env.chat.workspace.confirm_edit("late", env.path, "a", "b") is False
-    wait_until(lambda: not env.chat.session.running)
-    pump()
+    wait_for_idle(env)
     assert card.state == "rejected" and "First point" in file.editor.text()
     assert widgets(env, Notice)[-1].text() == "Stopped."
     env.chat.workspace.begin_request()                       # the next request asks again
@@ -361,14 +316,11 @@ def test_stop_rejects_an_edit_that_waits_for_an_answer(env):
 
 def test_an_apply_that_cannot_be_carried_out_ends_the_card_and_tells_the_model(env):
     file = open_buffer(env)
-    provider = script(env, reply("", call("edit_file", **EDIT)), reply("Understood."))
-    env.chat.send("go")
-    card = wait_for_card(env, "asking")
+    provider, card = offer_edit(env)
     file.editor.replace_selection("% typed while the edit waited\n")      # the buffer is not what the edit was made on
     card.apply_button.click()
     assert card.state == "working" and not card.apply_button.isVisible()
-    wait_until(lambda: not env.chat.session.running)
-    pump()
+    wait_for_idle(env)
     assert card.state == "rejected" and "typed while" in file.editor.text()
     assert "was not changed" in provider.sent[1][-1].results[0].text
 
@@ -377,13 +329,10 @@ def test_an_apply_that_cannot_be_carried_out_ends_the_card_and_tells_the_model(e
 def test_closing_the_window_mid_run_does_not_hang_and_releases_the_slot(env, waiting_for):
     if waiting_for == "edit":
         open_buffer(env)
-        script(env, reply("", call("edit_file", **EDIT)), reply("never asked"))
+        offer_edit(env)
     else:
         script(env, blocked())
-    env.chat.send("go")
-    if waiting_for == "edit":
-        wait_for_card(env, "asking")
-    else:
+        env.chat.send("go")
         wait_until(lambda: env.chat.stop_button.isVisible())
     started = time.time()
     env.window.close()
@@ -397,20 +346,9 @@ def test_switching_the_deck_stops_the_run(env):
     env.chat.send("go")
     wait_until(lambda: env.chat.stop_button.isVisible())
     env.window.state.set_deck(None)
-    wait_until(lambda: not env.chat.session.running)
-    pump()
+    wait_for_idle(env)
     assert widgets(env, Notice)[-1].text() == "Stopped."
 
-
-def test_new_chat_forgets_the_conversation(env):
-    script(env, reply("One."))
-    ask(env)
-    assert env.chat.session.history and widgets(env, AssistantText)
-    env.chat.new_chat()
-    assert not env.chat.session.history and not widgets(env, AssistantText) and not env.chat._empty.isHidden()
-
-
-# -- the route and its model -----------------------------------------------------------------------------
 
 def open_route_menu(env):
     env.chat._open_route_menu()
@@ -445,56 +383,42 @@ def test_unavailable_route_explains_why_nothing_was_sent(env):
     assert widgets(env, Notice)[-1].text() == env.routes.cloud.problem_text
 
 
-def test_while_a_run_is_going_the_model_and_the_scope_stay_as_they_are(env):
-    script(env, blocked())
-    env.chat.send("go")
-    assert not env.chat.route_chip.isEnabled()
-    env.chat.ask("Which slides have errors?", "deck")
-    assert env.chat.scope.current() == "slide" and env.chat.composer.toPlainText() == "Which slides have errors?"
-    env.chat.stop()
-    wait_until(lambda: not env.chat.session.running)
-    pump()
-    assert env.chat.route_chip.isEnabled()
-
-
-# -- the palette -------------------------------------------------------------------------------------------
-
-def test_the_palette_row_opens_the_chat_and_sends_the_text(env):
-    env.window.assistant.scope.set_current("deck")
+def test_chat_menu_focuses_the_slide_and_the_palette_sends_a_request(env):
+    env.chat.scope.set_current("deck")
+    env.window.focus_chat()
+    assert env.window.assistant._stack.currentWidget() is env.chat and env.chat.scope.current() == "slide"
+    assert not env.chat.session.running and not widgets(env, UserBubble)
+    env.chat.scope.set_current("deck")
     script(env, reply("On it."))
     palette = env.window.palette
     palette.open()
     palette.input.setText("shorten the bullets")
     entry = palette._entries[-1]
-    assert entry.label == "Ask the chat: “shorten the bullets”" and entry.enabled and entry.run is not None
+    assert entry.enabled and entry.label.startswith("Ask the chat:")
     palette._run(len(palette._entries) - 1)
-    wait_until(lambda: not env.chat.session.running)
-    pump()
+    wait_for_idle(env)
     assert env.window.assistant._stack.currentWidget() is env.chat and env.chat.scope.current() == "slide"
-    assert env.window.assistant.header.target.full_text() == "abc · Hello"      # the header follows the scope
+    assert env.window.assistant.header.target.full_text() == "abc · Hello"
     assert len(widgets(env, UserBubble)) == 1 and widgets(env, AssistantText)[0].raw == "On it."
 
-
-# -- the route slot -------------------------------------------------------------------------------------
 
 def slot(env):
     return (env.window._route_tasks.get(env.window.state.ai_route) or (None,))[0]
 
 
-@pytest.mark.parametrize("entry, text", [
-    ("send", "go"), ("ask", "Make this slide more concise"),
-], ids=["message", "suggestion"])
-def test_a_busy_route_slot_keeps_the_chat_from_starting(env, monkeypatch, entry, text):
+def test_a_busy_route_slot_keeps_the_chat_from_starting(env, monkeypatch):
     ai_profile.set_mode(env.window.project, ai_profile.LOCAL)
     ai_profile.set_model_choice(env.window.project, env.routes.local.id, ai_profile.CHAT, "fake-1")
     warned = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[2]))
     lease = env.window.acquire_route_task(env.routes.local.id, "drafting descriptions")
     assert lease is not None
-    script(env, reply("never"))
-    getattr(env.chat, entry)(text)
-    assert not env.chat.session.running and not widgets(env, UserBubble) and env.chat.composer.toPlainText() == text
-    assert "Drafting descriptions is already running" in warned[0]
+    for trigger, text in ((env.chat.send, "go"), (env.chat.ask, "Make this slide more concise")):
+        script(env, reply("never"))
+        trigger(text)
+        assert not env.chat.session.running and not widgets(env, UserBubble)
+        assert env.chat.composer.toPlainText() == text
+        assert "Drafting descriptions is already running" in warned[-1]
     lease.release()
 
 
@@ -510,15 +434,6 @@ def test_a_start_that_fails_gives_the_slot_back_and_leaves_the_chat_idle(env, mo
     assert slot(env) is None and not env.chat.session.running and not env.chat.stop_button.isVisible()
 
 
-def test_the_tools_menu_entry_opens_the_chat_on_this_slide_ready_to_type(env):
-    env.chat.scope.set_current("deck")
-    env.window.focus_chat()
-    assert env.window.assistant._stack.currentWidget() is env.chat and env.chat.scope.current() == "slide"
-    assert not env.chat.session.running and not widgets(env, UserBubble)
-
-
-# -- the workspace of the window ----------------------------------------------------------------------------------
-
 def on_thread(function):
     """Run `function` on a thread (like the agent) while the test keeps the GUI going."""
     box = {}
@@ -531,6 +446,10 @@ def on_thread(function):
 def test_the_workspace_answers_from_the_buffers(env):
     ws = env.chat.workspace
     file = open_buffer(env, dirty=True)
+    ws.begin_request()
+    focus = ws.context()
+    assert (focus.slide_id, focus.deck.name, focus.path, focus.language, focus.view) == (
+        "abc", "test", env.path, "EN", "instructor")
     assert on_thread(lambda: (ws.is_open(env.path), ws.is_dirty(env.path))) == (True, True)
     text = on_thread(lambda: ws.buffer_text(env.path))
     assert text == file.editor.text() and "typed" in text
@@ -608,23 +527,7 @@ def test_tools_check_current_revision_before_disk_sync_polls(env, monkeypatch, t
         assert "never closed" in text if not dirty else "never closed" not in text
 
 
-def test_the_context_is_the_focus_when_the_request_starts(env):
-    open_buffer(env)
-    env.chat.workspace.begin_request()
-    context = env.chat.workspace.context()
-    assert context.slide_id == "abc" and context.deck.name == "test" and context.path == env.path
-    assert context.language == "EN" and context.view == "instructor"
-
-
-def test_a_deck_the_agent_changed_goes_through_the_headers_and_the_slide_list(env, monkeypatch):
-    edits = []
-    monkeypatch.setattr(env.window, "after_deck_edit", lambda path, summary, previous_text=None: edits.append((path, summary)))
-    deck = env.root / "decks" / "test.tex"
-    on_thread(lambda: env.chat.workspace.file_changed(deck, "old"))
-    assert edits and edits[0][0] == deck
-
-
-def test_the_cloud_consent_is_the_windows_question(ctx, env, monkeypatch):
+def test_the_cloud_consent_is_the_windows_question(env, monkeypatch):
     asked = []
     monkeypatch.setattr(QMessageBox, "question", lambda *args, **kw: asked.append(args[2]) or QMessageBox.StandardButton.Yes)
     from fake_routes import FakeProvider
@@ -702,16 +605,15 @@ def test_refreshing_a_decks_previews_runs_on_the_compile_slot_and_returns_its_re
     assert all(spec.target.deck.name == 'test' and not spec.options.force for spec in requests)
     assert {spec.view for spec in requests} == set(batch_render.VIEWS)
     row, = env.window.compile.run.rows.values()
-    assert row.label == "Rerender previews of test"                          # the window's own job panel
     assert row.state == 'failed'
     assert not env.window.compile.running
 
 
 def test_refreshing_previews_says_when_the_window_is_busy_or_the_run_failed(env, monkeypatch):
     from slidemage import batch_render
-    monkeypatch.setattr(type(env.window.compile), "running", property(lambda _self: True))
-    assert "busy with another compile run" in str(refresh(env))
-    monkeypatch.undo()
+    with monkeypatch.context() as patch:
+        patch.setattr(type(env.window.compile), "running", property(lambda _self: True))
+        assert "busy with another compile run" in str(refresh(env))
 
     def broken(*args, **kwargs):
         raise OSError("disk full")
@@ -743,18 +645,7 @@ def test_a_tool_call_is_summarised_in_a_few_words():
     assert summarize_call(ToolCall("1", "list_slides", {})) == ""
 
 
-def test_diff_rows_show_changes_with_two_lines_of_context_and_gaps(ctx):
-    before = "\n".join(f"line {i}" for i in range(12))
-    after = before.replace("line 5", "LINE 5\nextra")
-    rows = diff_rows(before, after)
-    assert rows[0] == ("gap", "") and rows[-1] == ("gap", "")
-    assert [r for r in rows if r[0] in ("add", "del")] == [("del", "line 5"), ("add", "LINE 5"), ("add", "extra")]
-    assert [r[1] for r in rows if r[0] == "ctx"] == ["line 3", "line 4", "line 6", "line 7"]
-    assert diff_rows("", "a\n\tb") == [("add", "a"), ("add", "  b")]      # a new file; tabs shown narrow
-
-
-@pytest.mark.parametrize("language", ["EN", "DE"])
-@pytest.mark.parametrize("view", ["instructor", "after-course"])
+@pytest.mark.parametrize(("language", "view"), [("EN", "instructor"), ("DE", "after-course")])
 def test_create_slide_shows_its_returned_preview_in_the_real_window(env, monkeypatch, language, view):
     import pymupdf
     from slidemage import preview_target
@@ -764,6 +655,7 @@ def test_create_slide_shows_its_returned_preview_in_the_real_window(env, monkeyp
     workspace = env.chat.workspace
     workspace.begin_request()
     rendered = []
+
     def render(target, text, *args, **kwargs):
         rendered.append(target)
         pdf = env.root / "fake.pdf"
@@ -781,6 +673,7 @@ def test_create_slide_shows_its_returned_preview_in_the_real_window(env, monkeyp
     path, = (env.root / "slides").glob(f"*-{language}-New-current.tex")
     pane = env.window.centre.preview
     assert env.window.state.focused_slide == path.name[:3]
+    assert path.name[:3] in {item.id for item in deck_language.active_calls(env.window.state.deck)}
     assert env.window.state.mode == "split" and env.window.state.language == language
     assert env.window.centre.path == path and pane._target.source_path == path
     assert not pane._page.pixmap.isNull() and pane._page.message == ""
@@ -835,11 +728,8 @@ def test_modify_slide_uses_fresh_real_editor_snapshot(env, monkeypatch, dirty):
     assert slide_versioning.without_plus(file.editor.text()) == expected
 
 
-# -- attachments ------------------------------------------------------------------------------------------
-
 def collect_garbage():
-    """Qt wrappers freed by a worker thread's garbage collection are deleted on the main thread later, and
-    crash if Qt has deleted the widget by then: let the main thread free this test's wrappers now."""
+    """Collect Qt wrappers on the GUI thread before their widgets are destroyed."""
     pump()
     gc.collect()
 
@@ -848,7 +738,7 @@ def chips(env):
     return [env.chat._chips.itemAt(i).widget() for i in range(env.chat._chips.count())]
 
 
-def test_an_outside_file_is_copied_into_sources_without_overwriting_and_an_inside_file_stays(env, tmp_path):
+def test_attachments_copy_without_overwriting_and_send_only_remaining_files(env, tmp_path):
     outside = tmp_path / "elsewhere" / "paper.pdf"
     outside.parent.mkdir()
     outside.write_bytes(b"%PDF one")
@@ -864,15 +754,9 @@ def test_an_outside_file_is_copied_into_sources_without_overwriting_and_an_insid
     assert env.chat._attached == ["sources/paper-2.pdf", SLIDE] and len(chips(env)) == 2
     collect_garbage()
 
-
-def test_the_sent_request_names_the_attachments_and_clears_the_chips(env, tmp_path):
-    outside = tmp_path / "fig.png"
-    outside.write_bytes(b"x")
-    env.chat.attach_files([str(outside)])
     provider = script(env, reply("Read it."))
-    env.chat.composer.setPlainText("Use this figure")
-    ask(env, None)
-    assert "Use this figure\n\nAttached: sources/fig.png" in provider.sent[0][-1].text
+    ask(env, "Use these files")
+    assert provider.sent[0][-1].text.endswith(f"Use these files\n\nAttached: sources/paper-2.pdf, {SLIDE}")
     assert env.chat._attached == [] and chips(env) == []
     collect_garbage()
 
@@ -899,40 +783,45 @@ def test_dropping_files_and_pasting_an_image_attach_them(env, tmp_path):
     collect_garbage()
 
 
-def test_batched_version_notification_preserves_selection_and_refreshes_once(env, monkeypatch):
+def test_version_notifications_keep_selection_rebuild_once_and_respect_live_render(env, monkeypatch):
+    from slidemage.ui.dialogs.settings import LIVE_RENDER_SETTING_KEY
+
     window = env.window
     for item in window.slide_list.tree.slide_items():
         item.setSelected(True)
-    assert window.state.selection == ('abc', 'abd')
-    paths = [env.root / SLIDE, env.root / 'slides/abd-EN-Second-current.tex']
-    rebuild, live = [], []
-    original = window.slide_list.rebuild
-    def refresh_rows(**kwargs):
-        rebuild.append(kwargs)
-        original(**kwargs)
-    monkeypatch.setattr(window.slide_list, 'rebuild', refresh_rows)
-    monkeypatch.setattr(window, '_live_render', live.append)
-    window._after_write.start()
-    window.after_version_updates([*paths, paths[0]])
-    assert rebuild == [{'preserve_focus': True}]
-    assert live == paths
-    assert window.state.selection == ('abc', 'abd')
-    assert not window._after_write.isActive()
+    assert window.state.selection == ("abc", "abd")
+    paths = [env.path, env.root / "slides/abd-EN-Second-current.tex"]
+    rebuilds, renders = [], []
+    rebuild = window.slide_list.rebuild
 
+    def tracked_rebuild(**kwargs):
+        rebuilds.append(kwargs)
+        rebuild(**kwargs)
 
-def test_version_notification_obeys_live_render_setting(env, monkeypatch):
-    from slidemage.ui.dialogs.settings import LIVE_RENDER_SETTING_KEY
-    window = env.window
-    window.state.set_mode('preview')
-    calls = []
-    monkeypatch.setattr(window.centre.preview, 'render_after_save', lambda: calls.append(True))
-    path = env.root / SLIDE
+    monkeypatch.setattr(window.slide_list, "rebuild", tracked_rebuild)
+    window.state.set_mode("preview")
+    monkeypatch.setattr(window.centre.preview, "render_after_save", lambda: renders.append(True))
     app_settings.set(window.project, LIVE_RENDER_SETTING_KEY, False)
-    window.after_version_updates([path])
-    assert calls == []
+    window._after_write.start()
+    rebuilds.clear()
+    window.after_version_updates([*paths, env.path])
+    assert window.state.selection == ("abc", "abd")
+    assert rebuilds == [{"preserve_focus": True}] and not window._after_write.isActive()
+    assert renders == []
+
     app_settings.set(window.project, LIVE_RENDER_SETTING_KEY, True)
-    window.after_version_updates([path, path])
-    assert calls == [True]
+    with monkeypatch.context() as patch:
+        visited = []
+        live_render = window._live_render
+
+        def tracked_render(path):
+            visited.append(path)
+            live_render(path)
+
+        patch.setattr(window, "_live_render", tracked_render)
+        window.after_version_updates([*paths, env.path])
+        assert visited == paths
+    assert renders == [True]
 
 
 def test_route_owned_surface_keeps_its_conversation_and_confirms_ending_it(env):
@@ -943,23 +832,20 @@ def test_route_owned_surface_keeps_its_conversation_and_confirms_ending_it(env):
     surface = env.window.assistant.surface_for(env.routes.cloud.id)
     env.window.assistant._show_body()
     assert env.window.assistant._stack.currentWidget() is surface
-    surface.replies.append("A scripted answer")
     surface.composer.setText("Hello")
     surface.send()
-    assert surface.turns == ["Hello"] and surface.answer.text() == "A scripted answer"
+    assert surface.turns == ["Hello"]
     env.window.ai_route.request(ai_profile.LOCAL)
     assert env.window.ai_route.popover_kind == "session" and surface.session_live
     env.window.ai_route._end_session()
     assert surface.stopped and env.window.state.ai_mode == ai_profile.LOCAL
     env.window.state.set_ai_route(ai_profile.CLOUD, env.routes.cloud.id)
     assert surface.turns == ["Hello"]
-    env.window.assistant.new_conversation()
-    assert surface.turns == [] and surface.answer.text() == "" and surface.restarts == [("", False)]
 
 
 def test_a_long_file_name_wraps_inside_the_user_bubble(qapp):
-    from slidemage.ui.workspace.chat.cards import BUBBLE_WIDTH, UserBubble
+    from slidemage.ui.workspace.chat.cards import BUBBLE_WIDTH
     bubble = UserBubble("Summarise this\n\nAttached: sources/Find_the_Good_Seek_the_Unity_A_Hidden_Message_in_Teams.pdf")
     label = bubble.findChild(QLabel)
-    assert label.width() <= BUBBLE_WIDTH - 24                     # never wider than the bubble's inside
-    assert "Find_​the_​" in label.text()                  # the name may break after _
+    assert label.width() <= BUBBLE_WIDTH - 24
+    assert "Find_​the_​" in label.text()

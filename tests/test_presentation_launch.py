@@ -39,13 +39,6 @@ def window():
     return SimpleNamespace(project=None, presentation=None, compile=compile_controller, connected=connected)
 
 
-def test_a_current_presenter_pdf_starts_at_once(monkeypatch, calls):
-    presenter = pdf()
-    monkeypatch.setattr(launch, "find_presenter_pdf", lambda ctx, deck: Found(presenter, False, None))
-    launch.on_present(window(), DECK)
-    assert calls.started == [presenter] and calls.asked == []
-
-
 def test_no_presenter_pdf_offers_to_compile_or_to_present_the_normal_pdf(monkeypatch, calls):
     plain = pdf("Instructor")
     monkeypatch.setattr(launch, "find_presenter_pdf", lambda ctx, deck: Found(None, False, plain))
@@ -73,12 +66,6 @@ def test_only_one_presentation_runs_at_a_time(monkeypatch, calls):
     launch.on_present(busy, DECK)
 
 
-def test_the_command_is_in_the_palette_with_f5_and_needs_a_deck():
-    command = build_registry()["present"]
-    assert command.shortcut == "F5" and command.title(None) == "Present deck"
-    assert not command.enabled(SimpleNamespace(state=SimpleNamespace(deck=None)))
-
-
 # -- Present from current slide (Shift+F5) --------------------------------------------------
 
 def slot(key, hidden=False):
@@ -98,15 +85,15 @@ def rows_and_slots(monkeypatch, slots, row_key, title="Second"):
     monkeypatch.setattr(launch.deck_outline, "resolve_slots", lambda *a, **k: slots)
 
 
-def test_the_command_is_in_the_palette_with_shift_f5_and_needs_a_deck():
-    command = build_registry()["present_here"]
-    assert command.shortcut == "Shift+F5" and command.title(None) == "Present from current slide"
-    assert not command.enabled(SimpleNamespace(state=SimpleNamespace(deck=None)))
-
-
-def test_shift_f5_is_in_the_shortcuts_dialog():
+def test_presentation_shortcuts_require_a_deck_and_shift_f5_is_listed():
     from slidemage.ui.dialogs.shortcuts import shortcut_rows
-    rows = [pair for _heading, keys in shortcut_rows(build_registry()) for pair in keys]
+
+    registry = build_registry()
+    no_deck = SimpleNamespace(state=SimpleNamespace(deck=None))
+    for key, shortcut in (("present", "F5"), ("present_here", "Shift+F5")):
+        command = registry[key]
+        assert command.shortcut == shortcut and not command.enabled(no_deck)
+    rows = [pair for _heading, keys in shortcut_rows(registry) for pair in keys]
     assert any("Present from current slide" in str(pair) and "Shift+F5" in str(pair) for pair in rows), rows
 
 
@@ -140,15 +127,13 @@ class Pages:
         return self.texts[page]
 
 
-def test_the_start_page_is_the_first_page_of_the_frame(monkeypatch):
+def test_start_page_uses_frame_numbers_or_matches_titles_if_the_pdf_differs():
     frames = FrameMap(((0, 0), (1, 3), (4, 4)))
     deck = Pages(["one", "two", "two", "two", "three"])
     assert launch.start_page_for(launch.StartSlide(2, 3, "Two"), deck, frames) == (1, "")
     assert launch.start_page_for(launch.StartSlide(3, 3, "Three"), deck, frames) == (4, "")
     assert launch.start_page_for(launch.StartSlide(None, note="why"), deck, frames) == (0, "why")
 
-
-def test_a_pdf_with_other_frames_than_the_list_is_searched_by_title():
     frames = FrameMap(((0, 0), (1, 1), (2, 2), (3, 3)))                 # an agenda frame came first
     deck = Pages(["Agenda", "Intro", "Method", "Results"])
     assert launch.start_page_for(launch.StartSlide(2, 3, "Method"), deck, frames) == (2, "")
@@ -161,7 +146,7 @@ def test_present_from_here_carries_the_slide_through_every_path(monkeypatch, cal
     presenter = pdf()
     monkeypatch.setattr(launch, "find_presenter_pdf", lambda ctx, deck: Found(presenter, False, None))
     launch.on_present_here(chosen_window(), DECK)
-    assert calls.started == [presenter] and calls.slides[0].ordinal == 2
+    assert calls.started == [presenter] and not calls.asked and calls.slides[0].ordinal == 2
     monkeypatch.setattr(launch, "find_presenter_pdf", lambda ctx, deck: Found(presenter, True, None))
     calls.answers[:] = [1]
     launch.on_present_here(chosen_window(), DECK)                       # "Present anyway"

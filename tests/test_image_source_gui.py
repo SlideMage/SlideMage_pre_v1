@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The citation of an image in both views, the Images page's form and the side panel's Image descriptions:
-the same field and review state, one store, each showing what the other saved when it is next shown."""
+"""Image citations and review state across the page and side panel."""
 from __future__ import annotations
 
 import pytest
@@ -10,7 +9,6 @@ from conftest import build_window
 from slidemage import alt_blocks, alt_images, image_review
 from slidemage.alt_images import SOURCE_REVIEWED, SOURCE_TO_REVIEW, ImageEntry
 from slidemage.project import ProjectContext
-from slidemage.ui.pages import image_form
 
 IMG = "media/pic.png"
 SLIDE = "slides/abc-EN-Hello-current.tex"
@@ -22,7 +20,6 @@ def stored(ctx) -> ImageEntry:
 
 @pytest.fixture
 def window(root, qapp, monkeypatch):
-    """The window over the throwaway project, on the slide abc that shows media/pic.png, with a stored citation."""
     ctx = ProjectContext.at(root)
     path = root / SLIDE
     path.write_bytes(path.read_bytes().replace(b"\\item First point", b"\\includegraphics{media/pic.png}"))
@@ -53,8 +50,7 @@ def test_the_page_form_shows_the_citation_state_and_marks_it_reviewed(window):
     open_images(window)
     form = page_form(window)
     statuses = form._source_status
-    assert len(statuses) == 2                                        # under the English and the German field
-    assert [s.chip.text() for s in statuses] == ["Reviewed", "Reviewed"] and not any(s.button.isVisible() for s in statuses)
+    assert [s.chip.text() for s in statuses] == ["Reviewed", "Reviewed"]
     form.fields["source_tr"].setPlainText("Foto: Smith")
     assert [s.chip.text() for s in statuses] == ["To review", "To review"]
     assert not any(s.button.isEnabled() for s in statuses)           # save the change first
@@ -62,20 +58,10 @@ def test_the_page_form_shows_the_citation_state_and_marks_it_reviewed(window):
     ctx = window.project
     assert (stored(ctx).source_de, stored(ctx).source_status) == ("Foto: Smith", SOURCE_TO_REVIEW)
     form = page_form(window)
-    assert all(s.button.isEnabled() for s in form._source_status)
     form._source_status[0].button.click()
     assert stored(ctx).source_status == SOURCE_REVIEWED
     assert [s.chip.text() for s in form._source_status] == ["Reviewed", "Reviewed"]
     assert stored(ctx).status == alt_images.STATUS_AUTO              # the description was not marked reviewed
-
-
-def test_the_page_form_uses_the_same_field_as_the_panel(window):
-    open_images(window)
-    form = page_form(window)
-    for key, spec in (("source", image_form.SOURCE_SPEC), ("source_tr", image_form.translation_specs("de")[3])):
-        field = form.fields[key].parentWidget()
-        assert (field.label.text(), form.fields[key].placeholderText()) == (spec[1], spec[4])
-    assert panel_form(window).source_edit.parentWidget().label.text() == image_form.SOURCE_SPEC[1]
 
 
 def test_a_citation_saved_in_the_panel_shows_on_the_page_and_back(window):

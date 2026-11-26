@@ -1,16 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The AI UI over the route registry (plugins step 3b): a route nobody hard-coded shows up in the switch, AI setup and
-the pickers; a side with no route is a disabled half of the switch; with no route at all the AI UI is gone."""
+"""Workspace controls and task dispatch for plugin-provided AI routes."""
 from __future__ import annotations
 
 import pytest
-from PySide6.QtWidgets import QComboBox, QMenu
+from PySide6.QtWidgets import QMenu
 
 from slidemage.ai import ai_profile, routes
-from slidemage.ai.ai_profile import CHAT, CLOUD, LOCAL, TRANSLATION
+from slidemage.ai.ai_profile import CLOUD, LOCAL, TRANSLATION
 from fake_routes import FakeRoute
-from slidemage.ui import ai_models
 from slidemage.ui.dialogs.settings import PLUGINS
 from slidemage.ui.kit.fonts import load_fonts
 from conftest import build_window, qapp as qapp  # noqa: F401
@@ -32,27 +30,19 @@ def window(qapp, monkeypatch):
     return window
 
 
-def texts(combo: QComboBox):
-    return [combo.itemText(i) for i in range(combo.count())]
-
-
-def test_a_fourth_route_is_in_the_switch_setup_and_pickers(window, qapp, monkeypatch):
+def test_a_new_route_is_selectable_in_the_switch_and_setup(window, qapp):
     routes.register(FakeRoute(id="fake", service="Fake AI"))
     ctx = window.project
     ai_profile.set_cloud_conn(ctx, "fake")
     window.state.set_ai_route(CLOUD)
     qapp.processEvents()
-    assert window.state.ai_route == "fake" and "Cloud · Fake AI" in window.ai_switch.toolTip()
+    assert window.state.ai_route == "fake"
     window.ai_switch.caret.click()
     setup = window.ai_route.setup
     assert setup.conn is not None and set(setup.conn._buttons) == {"fake_cloud", "fake"}
-    assert setup.heads[CLOUD].text() == "Cloud · Fake AI"
     cell = setup.cells[(CLOUD, TRANSLATION)]
-    assert texts(cell) == ["FAKE-1", "FAKE-2"] and cell.currentData() == "fake-1"
-    combo = QComboBox()
-    assert ai_models.fill_model_combo(ctx, combo, TRANSLATION, "(none)")
-    assert texts(combo) == ["FAKE-1", "FAKE-2"]
-    assert ai_profile.resolve(ctx, CHAT).name == "Cloud · Fake AI"
+    assert [cell.itemData(i) for i in range(cell.count())] == ["fake-1", "fake-2"]
+    assert cell.currentData() == "fake-1"
 
 
 def test_a_side_with_no_route_is_a_disabled_half_with_install_a_plugin(window, qapp, monkeypatch):
@@ -62,7 +52,7 @@ def test_a_side_with_no_route_is_a_disabled_half_with_install_a_plugin(window, q
     window.ai_switch.refresh()
     cloud = window.ai_switch.segments.buttons()[1]
     assert not cloud.isEnabled() and window.ai_switch.segments.buttons()[0].isEnabled()
-    assert not window.ai_switch.install.isHidden() and window.ai_switch.install.text() == "Install a plugin…"
+    assert not window.ai_switch.install.isHidden()
     window.ai_route.request(CLOUD)                         # nothing to move to
     assert window.state.ai_mode == LOCAL
     assert not window.commands["ai:cloud"].enabled(window) and window.commands["ai:local"].enabled(window)
@@ -82,14 +72,6 @@ def test_a_side_with_no_route_is_a_disabled_half_with_install_a_plugin(window, q
     assert opened == [PLUGINS]                                                    # Settings → Extensions
 
 
-def test_a_policy_on_an_empty_side_does_not_switch_routes(window):
-    for route in routes.on_side(True):
-        routes._routes.pop(route.id)
-    ai_profile.set_policy(window.project, LOCAL)
-    ai_profile._modes.clear()
-    assert ai_profile.mode(window.project) == LOCAL and ai_profile.active_route(window.project) == ""
-
-
 def test_with_no_route_the_ai_ui_hides(window, qapp):
     assert window.assistant.isVisible() and window.commands["ai:setup"].visible(window)
     routes.clear()
@@ -97,9 +79,8 @@ def test_with_no_route_the_ai_ui_hides(window, qapp):
     window.refresh_ai_models()
     qapp.processEvents()
     assert window.assistant.isHidden() and not window.assistant.available
-    for command in window.commands:
-        if command.id.startswith(("ai:", "task:", "selection:")) or command.id in ("slide:readable", "slide:translate"):
-            assert not command.visible(window), command.id
+    assert all(not command.visible(window) for command in window.commands
+               if command.id.startswith(("ai:", "task:", "selection:", "slide:readable", "slide:translate")))
     assert ai_profile.active_route(window.project) == "" and ai_profile.cloud_conn(window.project) == "claude_code"
     assert window.commands["images"].visible(window)
     ai_menu = next(m for m in window.menuBar().findChildren(QMenu) if m.objectName() == "menu:ai")

@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""\\SMQRCode with real TeX (skipped without latexmk): the code is a link to what it encodes -- from the
-[link] argument, or for an older call from a caption that is just \\url{...} -- and an \\href in the caption
-keeps its underline right under its text even when the text is wider than the code (2026-10-29)."""
+"""Real TeX QR links, underline placement, and caption layout."""
 from __future__ import annotations
 
 import shutil

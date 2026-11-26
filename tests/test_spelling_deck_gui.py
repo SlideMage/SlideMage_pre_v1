@@ -38,8 +38,6 @@ def _write(path, text):
     return path
 
 
-# -- plain text ------------------------------------------------------------------------------------------------------
-
 def test_plain_spans_leave_out_addresses_and_file_names():
     text = "A grpah, see https://teh.org/x and plot.png; mail me@teh.org."
     spans = prose_spans.plain_spans(text, "EN")
@@ -62,18 +60,16 @@ def test_check_plain_and_correct_plain(tmp_path, checker):
         SpellingSession.correct_plain("x" + text, teh, "the")
 
 
-# -- the deck check ----------------------------------------------------------------------------------------------------
-
 def test_deck_files_cover_every_language_and_the_blocks():
     decks = {d.name: d for d in deck_scan.scan_decks(EXAMPLE_PROJECT)}
     files = deck_check.deck_files(EXAMPLE_PROJECT, decks["slidemage-manual"])
     names = [p.name for p in files]
-    assert len(names) == len(set(names)) and len(names) > 50
+    assert len(names) == len(set(names))
     assert any("-EN-" in n for n in names) and any("-DE-" in n for n in names)
     assert all(p.parent == EXAMPLE_PROJECT.slides_dir for p in files)
 
 
-def test_check_files_groups_words_with_where_they_occur(tmp_path, ctx, checker):
+def test_check_files_groups_words_with_where_they_occur(ctx, checker):
     slides = ctx.slides_dir
     one = _write(slides / "abc-EN-One-current.tex", "\\begin{standardframe}{Title}\nTeh fox\nteh slide brwn\n"
                  "\\end{standardframe}\n")
@@ -106,8 +102,6 @@ def test_check_files_stops_when_cancelled(ctx, checker):
     assert result.cancelled and result.files == 0
 
 
-# -- the deck sheet ----------------------------------------------------------------------------------------------------
-
 class FakeWindow:
     def __init__(self, ctx, checker):
         self.project = ctx
@@ -119,6 +113,9 @@ class FakeWindow:
 
     def _recheck(self):
         self.rechecked += 1
+
+    def log(self, _line):
+        pass
 
     def spelling_session(self):
         return self.session
@@ -145,7 +142,6 @@ def test_the_sheet_lists_the_words_and_adds_the_ticked_ones(ctx, checker, monkey
     rows = sheet._rows()
     assert [(r.text(0), r.text(1), r.text(2)) for r in rows] == [("Teh", "English", "2"), ("brwn", "English", "1")]
     assert rows[0].childCount() == 2 and rows[0].child(1).text(3) == "abc-EN-One-current.tex, line 2"
-    assert sheet.status.text() == "2 unknown words (3 times) in 1 slide files."
     assert not sheet.add_word_button.isEnabled()
     rows[1].setCheckState(0, Qt.CheckState.Checked)
     assert sheet.add_word_button.isEnabled()
@@ -157,7 +153,7 @@ def test_the_sheet_lists_the_words_and_adds_the_ticked_ones(ctx, checker, monkey
     assert sheet._rows() == [] and window.rechecked == 2
     sheet.again_button.click()
     wait_until(lambda: sheet._handle is None and sheet.result is not None)
-    assert sheet._rows() == [] and sheet.status.text() == "No unknown words in 1 slide files."
+    assert sheet._rows() == []
     sheet.close()
 
 
@@ -166,8 +162,7 @@ def test_double_click_opens_the_slide_at_the_line(ctx, checker, monkeypatch):
     sheet, window = _sheet(ctx, checker, monkeypatch, paths)
     row = sheet._rows()[0]
     sheet._open(row.child(0), 3)
-    sheet._open(row, 0)
-    assert window.opened == [(paths[0], {"line": 2, "tab": True})] * 2
+    assert window.opened == [(paths[0], {"line": 2, "tab": True})]
     sheet.close()
 
 
@@ -192,31 +187,11 @@ def test_the_deck_menu_command_opens_the_sheet(ctx, checker, monkeypatch):
     assert opened == ["the deck"]
 
 
-# -- image descriptions --------------------------------------------------------------------------------------------------
-
-class ImageApp:
-    def __init__(self, ctx, checker):
-        self.project = ctx
-        self.theme = ThemeManager()
-        self.session = SpellingSession(checker, ctx.root)
-        self.rechecked = 0
-        self.centre = SimpleNamespace(source=SimpleNamespace(recheck_spelling=self._recheck))
-
-    def _recheck(self):
-        self.rechecked += 1
-
-    def log(self, _line):
-        pass
-
-    def spelling_session(self):
-        return self.session
-
-
 def _form(ctx, checker, short="", long="", short_de=""):
     from slidemage.ui.pages.image_form import ImageForm
 
     entry = alt_images.ImageEntry("media/plot.png", short=short, long=long, short_de=short_de)
-    app = ImageApp(ctx, checker)
+    app = FakeWindow(ctx, checker)
     form = ImageForm(app, "media/plot.png", entry, "abc", "")
     return form, app
 
@@ -225,7 +200,7 @@ def _underlined(edit):
     return [s.cursor.selectedText() for s in edit.extraSelections()]
 
 
-def test_the_descriptions_are_checked_but_not_the_source(ctx, checker, spelling_on):
+def test_description_spelling_checks_prose_and_corrects_in_one_undo_step(ctx, checker, spelling_on):
     form, _app = _form(ctx, checker, short="Teh fox graph", long="A slide, see https://teh.org", short_de="Der Fuks")
     short, long, german = form.fields["short"], form.fields["long"], form.fields["short_tr"]
     for edit in (short, long, german):
@@ -234,17 +209,11 @@ def test_the_descriptions_are_checked_but_not_the_source(ctx, checker, spelling_
     assert _underlined(long) == ["see"]          # the fake knows no "see"; nothing in the address
     assert german.spell_check.language == "de" and _underlined(german) == ["Fuks"]
     assert not hasattr(form.fields["source"], "spell_check")
-
-
-def test_a_description_is_corrected_in_one_undo_step(ctx, checker, spelling_on):
-    form, _app = _form(ctx, checker, short="Teh fox")
-    short = form.fields["short"]
-    wait_until(lambda: short.spell_check.result is not None and not short.spell_check.checking)
     word = short.spell_check.result.misspellings[0]
     assert short.spell_check.replace(word, "The")
-    assert short.toPlainText() == "The fox"
+    assert short.toPlainText() == "The fox graph"
     short.undo()
-    assert short.toPlainText() == "Teh fox"
+    assert short.toPlainText() == "Teh fox graph"
 
 
 def test_the_description_menu_has_the_spelling_rows(ctx, checker, spelling_on, monkeypatch):

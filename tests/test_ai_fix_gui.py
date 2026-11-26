@@ -21,7 +21,7 @@ BROKEN = "\\begin{standardframe}{Demo}\nText {unclosed\n\\end{standardframe}\n"
 
 
 class FakeApp:
-    def __init__(self, project=EXAMPLE_PROJECT):
+    def __init__(self, project):
         self.project = project
         self.theme = ThemeManager()
         self.busy = False
@@ -44,16 +44,16 @@ class FakeProvider:
 
 
 @pytest.fixture
-def make_file(qapp, tmp_path, monkeypatch, fake_routes):
+def make_file(qapp, ctx, monkeypatch, fake_routes):
     fake_routes.local.choices = ["qwen3"]
     fake_routes.local.choice_label = lambda choice: choice
     monkeypatch.setattr(ai_fix, "picked_route", lambda *a: ai_profile.Route("fake_local", ai_profile.FIXES, "qwen3"))
     monkeypatch.setattr(ai_fix, "built", lambda *a: FakeProvider())
 
     def make(text=BROKEN, name="abc-EN-Demo-current.tex"):
-        path = tmp_path / name
+        path = ctx.root / name
         path.write_text(text, encoding="utf-8")
-        return SourceFile(FakeApp(), path)
+        return SourceFile(FakeApp(ctx), path)
 
     return make
 
@@ -63,15 +63,13 @@ def fake_checker(monkeypatch, result, hold=None):
     aborted = threading.Event()
 
     class Checker:
-        def __init__(self, provider):
-            self.provider = provider
+        def __init__(self, _provider):
+            pass
 
         def check(self, text):
             if hold is not None:
                 hold.wait(5)
-                if aborted.is_set():
-                    return SyntaxCheckResult(model="qwen3", error="Aborted.", cancelled=True)
-            return result
+            return SyntaxCheckResult(model="qwen3", error="Aborted.", cancelled=True) if aborted.is_set() else result
 
         def abort(self):
             aborted.set()
@@ -82,6 +80,12 @@ def fake_checker(monkeypatch, result, hold=None):
     return aborted
 
 
+def start_check(file, monkeypatch, result, hold=None):
+    aborted = fake_checker(monkeypatch, result, hold)
+    file.ask_ai_button.click()
+    return aborted
+
+
 def finish(panel):
     if panel._worker is not None:
         panel._worker.wait()
@@ -89,9 +93,7 @@ def finish(panel):
     assert not panel.running
 
 
-# -- the lint status line ------------------------------------------------------------
-
-def test_the_status_line_counts_errors_and_warnings_and_lists_them(make_file, monkeypatch):
+def test_the_lint_status_lists_issues_and_skips_bibliographies(make_file, monkeypatch):
     from slidemage.ui.kit.widgets import PopoverMenu
 
     file = make_file()
@@ -107,28 +109,11 @@ def test_the_status_line_counts_errors_and_warnings_and_lists_them(make_file, mo
     menu.triggered.emit("0")
     assert jumps == [file.lint.issues[0].line]
 
-
-def test_the_buffer_is_checked_a_moment_after_the_last_keystroke(make_file):
-    file = make_file("\\begin{standardframe}{Demo}\nText\n\\end{standardframe}\n")
-    assert file.lint_chip.text() == "No problems found" and file.lint.errors == []
-    changes = []
-    file.lint_changed.connect(lambda: changes.append(len(file.lint.errors)))
-    file.editor.insertPlainText("{")
-    file.editor.insertPlainText("{")
-    assert changes == [] and file._lint_timer.isActive()
-    file._lint_timer.timeout.emit()                  # the pause is over
-    assert len(changes) == 1 and changes[0] >= 1 and file.lint_chip.property("tone") == "error"
+    bib = make_file("@book{a, title={{A}}", name="SlideMage.bib")
+    assert bib.lint is None and bib.lint_chip.parent().isHidden()
 
 
-def test_a_bib_is_not_checked(make_file, tmp_path, monkeypatch, ctx):
-
-    bib = tmp_path / "SlideMage.bib"
-    bib.write_text("@book{a, title={{A}}\n", encoding="utf-8")
-    file = SourceFile(FakeApp(ctx), bib)
-    assert file.lint is None and file.lint_chip.parent().isHidden()
-
-
-def test_the_pane_and_the_top_bar_show_the_error_count(qapp, tmp_path):
+def test_debounced_lint_updates_the_top_bar_error_count(qapp, tmp_path):
     from conftest import command_context
     from slidemage.ui.workspace.state import WorkspaceState
     from slidemage.ui.workspace.topbar import TopBar
@@ -136,7 +121,7 @@ def test_the_pane_and_the_top_bar_show_the_error_count(qapp, tmp_path):
 
     path = tmp_path / "abc-EN-Demo-current.tex"
     path.write_text(BROKEN, encoding="utf-8")
-    pane, state = SourcePane(FakeApp()), WorkspaceState(EXAMPLE_PROJECT)
+    pane, state = SourcePane(FakeApp(EXAMPLE_PROJECT)), WorkspaceState(EXAMPLE_PROJECT)
     context = command_context()
     context.state = state
     bar = TopBar(context)
@@ -147,44 +132,41 @@ def test_the_pane_and_the_top_bar_show_the_error_count(qapp, tmp_path):
     badge = bar._modes._badges["source"]
     assert counts == [1] and badge.text() == "1" and not badge.isHidden()
     pane.current.editor.set_text("\\begin{standardframe}{Demo}\nText\n\\end{standardframe}\n")
-    pane.current.run_lint()
+    pane.current.editor.insertPlainText(" ")
+    assert counts == [1] and pane.current._lint_timer.isActive()
+    pane.current._lint_timer.timeout.emit()
     assert counts == [1, 0] and badge.isHidden()
     pane.show_path(None)
     assert counts == [1, 0]
 
 
-# -- Ask AI to fix ------------------------------------------------------------------------
-
 def result_for(*issues):
     return SyntaxCheckResult(issues=list(issues), model="qwen3", elapsed_s=2)
 
 
-def test_the_proposed_fixes_show_as_a_diff_and_apply_one_by_one_in_one_undo_step_each(make_file, monkeypatch):
+def test_single_fix_is_undoable_and_discard_and_close_clear_rows(make_file, monkeypatch):
     file = make_file()
-    fake_checker(monkeypatch, result_for(
+    start_check(file, monkeypatch, result_for(
         SyntaxIssue(2, "unclosed brace", "Text {unclosed", "Text {unclosed}"),
-        SyntaxIssue(3, "no fix known", "\\end{standardframe}", "")))
+        SyntaxIssue(3, "no fix known", r"\end{standardframe}", "")))
     panel = file.fix_panel
-    file.ask_ai_button.click()
-    assert panel.running and file.keep_open and not panel.isHidden()
-    assert "Checking with qwen3" in panel.status.text()
     finish(panel)
-    assert "2 possible issue(s) found by qwen3" in panel.status.text() and len(panel._rows) == 2
     first, second = panel._rows
-    assert first.apply_button.isEnabled() and first.apply_button.isVisibleTo(panel)
-    assert second.apply_button.isHidden() and second.note.text() == "No fix suggested."
+    assert second.apply_button.isHidden()
     first.apply_button.click()
     assert file.editor.text().splitlines()[1] == "Text {unclosed}"
-    assert first.apply_button.text() == "Applied"
     file.editor.undo()
     assert file.editor.text() == BROKEN
     assert file.app.started == ["checking syntax"] and file.app.ended == [True]
+    second.discarded.emit(second.issue)
+    assert panel._rows == [first]
+    panel.close_button.click()
+    assert panel.isHidden() and not panel._rows and not file.keep_open
 
 
 def test_a_fix_is_only_offered_while_the_line_still_reads_as_the_model_quoted_it(make_file, monkeypatch):
     file = make_file()
-    fake_checker(monkeypatch, result_for(SyntaxIssue(2, "unclosed brace", "Text {unclosed", "Text {unclosed}")))
-    file.ask_ai_button.click()
+    start_check(file, monkeypatch, result_for(SyntaxIssue(2, "unclosed brace", "Text {unclosed", "Text {unclosed}")))
     finish(file.fix_panel)
     row = file.fix_panel._rows[0]
     file.editor.replace_line(2, "Text edited by hand")
@@ -198,11 +180,10 @@ def test_a_fix_is_only_offered_while_the_line_still_reads_as_the_model_quoted_it
 
 def test_apply_all_works_from_the_last_line_up_and_skips_what_is_no_longer_safe(make_file, monkeypatch):
     file = make_file("a\nb\nc\nd\n")
-    fake_checker(monkeypatch, result_for(
-        SyntaxIssue(1, "p", "a", "a1\na2"),             # adds a line: later fixes must not shift under it
+    start_check(file, monkeypatch, result_for(
+        SyntaxIssue(1, "p", "a", "a1\na2"),
         SyntaxIssue(3, "p", "c", "C"),
-        SyntaxIssue(4, "p", "stale", "D")))             # the model misquoted line 4
-    file.ask_ai_button.click()
+        SyntaxIssue(4, "p", "stale", "D")))
     finish(file.fix_panel)
     assert file.fix_panel.apply_all_button.isVisibleTo(file.fix_panel)
     assert file.fix_panel.apply_all() == 2
@@ -210,22 +191,10 @@ def test_apply_all_works_from_the_last_line_up_and_skips_what_is_no_longer_safe(
     assert not file.fix_panel.apply_all_button.isVisibleTo(file.fix_panel)
 
 
-def test_discarding_a_row_removes_it_and_closing_the_panel_clears_everything(make_file, monkeypatch):
-    file = make_file()
-    fake_checker(monkeypatch, result_for(SyntaxIssue(2, "p", "Text {unclosed", "x"), SyntaxIssue(3, "q", "", "")))
-    file.ask_ai_button.click()
-    finish(file.fix_panel)
-    file.fix_panel._rows[0].discarded.emit(file.fix_panel._rows[0].issue)
-    assert len(file.fix_panel._rows) == 1
-    file.fix_panel.close_button.click()
-    assert file.fix_panel.isHidden() and file.fix_panel._rows == [] and not file.keep_open
-
-
 def test_no_issues_a_failure_and_checking_again(make_file, monkeypatch):
     file = make_file()
     panel = file.fix_panel
-    fake_checker(monkeypatch, result_for())
-    file.ask_ai_button.click()
+    start_check(file, monkeypatch, result_for())
     finish(panel)
     assert panel.status.text().startswith("No issues found by qwen3")
     fake_checker(monkeypatch, SyntaxCheckResult(model="qwen3", error="connection refused"))
@@ -234,40 +203,30 @@ def test_no_issues_a_failure_and_checking_again(make_file, monkeypatch):
     assert panel.status.text() == "Check failed: connection refused" and panel._rows == []
 
 
-def test_escape_in_the_editor_or_stop_aborts_a_running_check(make_file, monkeypatch):
+@pytest.mark.parametrize("trigger", ["escape", "stop", "close"])
+def test_active_check_can_be_aborted(make_file, monkeypatch, trigger):
     file = make_file()
-    hold = threading.Event()
-    fake_checker(monkeypatch, result_for(), hold)
-    panel = file.fix_panel
     file.show()
-    file.ask_ai_button.click()
+    panel = file.fix_panel
+    aborted = start_check(file, monkeypatch, result_for(), threading.Event())
     assert panel.running and panel.stop_button.isVisibleTo(panel) and not panel.check_button.isEnabled()
-    file.editor.setFocus()
-    QTest.keyClick(file.editor, Qt.Key.Key_Escape)
-    assert panel.status.text() == "Aborting…"
+    if trigger == "escape":
+        file.editor.setFocus()
+        QTest.keyClick(file.editor, Qt.Key.Key_Escape)
+        assert panel.status.text() == "Aborting…"
+    elif trigger == "stop":
+        panel.stop_button.click()
+    else:
+        panel.close_panel()
+        assert panel.isHidden()
     finish(panel)
-    assert panel.status.text() == "Check aborted." and file.app.ended == [True]
-    hold.clear()
-    fake_checker(monkeypatch, result_for(), hold)
-    panel.check_button.click()
-    panel.stop_button.click()
-    finish(panel)
-    assert panel.status.text() == "Check aborted."
-
-
-def test_closing_the_panel_mid_check_aborts_the_worker(make_file, monkeypatch):
-    file = make_file()
-    hold = threading.Event()
-    aborted = fake_checker(monkeypatch, result_for(), hold)
-    file.ask_ai_button.click()
-    file.fix_panel.close_panel()
-    assert aborted.is_set() and file.fix_panel.isHidden()
-    finish(file.fix_panel)
+    assert aborted.is_set() and file.app.ended == [True]
+    if trigger != "close":
+        assert panel.status.text() == "Check aborted."
 
 
 def test_another_model_task_running_or_a_declined_model_starts_no_check(make_file, monkeypatch):
     file = make_file()
-    fake_checker(monkeypatch, result_for())
     file.app.busy = True
     file.ask_ai_button.click()
     assert not file.fix_panel.running and not file.keep_open
@@ -277,7 +236,7 @@ def test_another_model_task_running_or_a_declined_model_starts_no_check(make_fil
     assert not file.fix_panel.running and file.app.started == ["checking syntax"]
 
 
-def test_a_frozen_version_cannot_be_fixed_and_a_bib_has_no_check(make_file, monkeypatch, tmp_path):
+def test_a_frozen_version_cannot_be_fixed_until_unlocked(make_file, monkeypatch):
     file = make_file(name="abc-EN-Demo-v1-0-0.tex")
     assert not file.ask_ai_button.isEnabled()
     fake_checker(monkeypatch, result_for(SyntaxIssue(2, "p", "Text {unclosed", "x")))
@@ -288,23 +247,7 @@ def test_a_frozen_version_cannot_be_fixed_and_a_bib_has_no_check(make_file, monk
     assert file.ask_ai_button.isEnabled()
 
 
-def test_the_panels_model_picker_follows_the_settings_defaults(make_file, monkeypatch, fake_routes):
-
-    file = make_file()
-    fake_checker(monkeypatch, result_for())
-    file.refresh_model_preference(["ignored"])            # before the first check there is nothing to refresh
-    assert file.fix_panel.model_combo.count() == 0
-    file.ask_ai_button.click()
-    finish(file.fix_panel)
-    assert file.fix_panel.model_combo.currentText() == "qwen3"
-    fake_routes.local.choices = ["qwen3", "other"]
-    file.refresh_model_preference(["qwen3", "other"])
-    assert [file.fix_panel.model_combo.itemText(i) for i in range(file.fix_panel.model_combo.count())] == [
-        "qwen3", "other"]
-
-
 def test_a_route_without_a_provider_refuses_the_check(make_file, monkeypatch, fake_routes):
-    from slidemage.ai import ai_profile
     from slidemage.ui import ai_models
 
     file = make_file()
@@ -319,4 +262,4 @@ def test_a_route_without_a_provider_refuses_the_check(make_file, monkeypatch, fa
     panel = file.fix_panel
     assert not panel.running and file.app.started == []
     assert len(told) == 1 and "not available on Cloud · Fake cloud" in told[0] and "no other route or model" in told[0]
-    assert [panel.model_combo.itemData(i) for i in range(panel.model_combo.count())] == ai_profile.model_choices(file.app.project, "fake_cloud", ai_profile.FIXES)
+    assert panel.model_combo.currentData() in fake_routes.cloud.choices

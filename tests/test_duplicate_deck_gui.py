@@ -1,6 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Duplicate deck…: the copy is in the deck switcher at once and carries the group chosen for it."""
 from __future__ import annotations
 
 import shutil
@@ -21,27 +20,18 @@ class _Sheet:
         return True
 
 
-def _duplicate(monkeypatch, tmp_path, groups):
+def test_the_copy_opens_and_appears_in_the_switcher(qapp, monkeypatch, tmp_path):
     root = tmp_path / "proj"
     shutil.copytree(EXAMPLE, root)
     ctx = ProjectContext.at(root)
     window = build_window(monkeypatch, ctx)
     source = next(d for d in window.decks if d.name == "slidemage-manual")
-    monkeypatch.setattr(deck_actions, "DeckGroupSheet", lambda *a, **k: _Sheet("manual-copy", groups))
+    monkeypatch.setattr(deck_actions, "DeckGroupSheet", lambda *a, **k: _Sheet("manual-copy", [TAG_WORK, "research"]))
     deck_actions.on_duplicate_deck(window, source)
-    return window, source, root / "decks" / "manual-copy.tex"
-
-
-def test_the_copy_is_in_the_deck_switcher_at_once_with_the_group_chosen(qapp, monkeypatch, tmp_path):
-    window, source, dest = _duplicate(monkeypatch, tmp_path, [TAG_WORK])
-    assert dest.is_file()
-    copy = next((d for d in window.decks if d.path == dest), None)
-    assert copy is not None and copy.group == TAG_WORK
-    assert TAG_WORK in deck_scan.find_decktags(read_text_exact(dest)).group(1)
-    menu = menus.build_deck_menu(window.topbar, window.topbar._decks, window.state.deck)
-    assert menus.deck_key(copy) in [e[1] for e in menu._entries if e[0] == "item"]
-
-
-def test_the_copy_is_opened(qapp, monkeypatch, tmp_path):
-    window, source, dest = _duplicate(monkeypatch, tmp_path, [TAG_WORK])
-    assert window.state.deck is not None and window.state.deck.path == dest
+    dest = root / "decks" / "manual-copy.tex"
+    copy = window.state.deck
+    assert copy is not None and copy.path == dest
+    assert copy.groups == ("work", "research")
+    assert deck_scan.find_decktags(read_text_exact(dest)).group(1) == "work,research"
+    menu = menus.build_deck_menu(window.topbar, window.topbar._decks, copy)
+    assert [entry[1] for entry in menu._entries if entry[0] == "item"].count(menus.deck_key(copy)) == 2

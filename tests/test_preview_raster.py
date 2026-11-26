@@ -2,12 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The persistent image process, including error recovery and frozen dispatch."""
 
+import base64
+import io
+import json
 import os
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import pymupdf
 import pytest
+from PIL import Image
 
 from slidemage import cli, preview_raster, preview_raster_client
 
@@ -17,6 +22,14 @@ def pdf_bytes(text="one"):
         page = doc.new_page(width=320, height=180)
         page.insert_text((30, 30), text)
         return doc.tobytes()
+
+
+@pytest.fixture
+def client():
+    client = preview_raster_client._shared
+    client.close()
+    yield client
+    client.close()
 
 
 @pytest.mark.parametrize('rotation', [0, 90])
@@ -41,9 +54,7 @@ def test_replaying_display_list_preserves_every_size_and_annotations(rotation):
 
 
 @pytest.mark.parametrize("failure", ["bad_pdf", "crash"])
-def test_helper_reuses_one_process_and_recovers_from_failure(failure):
-    client = preview_raster_client._shared
-    client.close()
+def test_helper_reuses_one_process_and_recovers_from_failure(client, failure):
     data = pdf_bytes()
     first = client.render(data, ((160, 90), (160, None)), (160, 90))
     process = client._process
@@ -71,15 +82,7 @@ def test_image_process_flag_dispatches_before_gui_or_project_setup(monkeypatch):
     assert seen == ["raster"]
 
 
-def test_frozen_dispatch_uses_the_same_executable_without_starting_a_window(tmp_path):
-    from types import SimpleNamespace
-    import base64
-    import io
-    import json
-    from unittest.mock import patch
-
-    client = preview_raster_client._shared
-    client.close()
+def test_frozen_dispatch_uses_the_same_executable_without_starting_a_window(client, monkeypatch):
     image = preview_raster.raster(pdf_bytes(), ((160, 90),), (160, 90))[0]
     commands = []
 
@@ -87,48 +90,24 @@ def test_frozen_dispatch_uses_the_same_executable_without_starting_a_window(tmp_
         commands.append((command, kwargs))
         return SimpleNamespace(
             stdin=io.StringIO(),
-            stdout=io.StringIO(
-                json.dumps(dict(ok=True, images=[base64.b64encode(image).decode()]))
-                + "\n"
-            ),
+            stdout=io.StringIO(json.dumps(dict(ok=True, images=[base64.b64encode(image).decode()])) + "\n"),
             poll=lambda: None,
             wait=lambda **kw: 0,
             kill=lambda: None,
         )
 
-    with (
-        patch.object(sys, "frozen", True, create=True),
-        patch.object(client.subprocess, "Popen", popen),
-    ):
-        assert client.render(pdf_bytes(), ((160, 90),), (160, 90)) == (image,)
-        client.close()
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(client.subprocess, "Popen", popen)
+    assert client.render(pdf_bytes(), ((160, 90),), (160, 90)) == (image,)
     assert commands[0][0] == [sys.executable, "--preview-raster"]
     assert commands[0][1]["env"]["PYINSTALLER_SUPPRESS_SPLASH_SCREEN"] == "1"
 
 
-def test_windowed_helper_restores_redirected_pipes_when_standard_streams_are_none(
-    monkeypatch,
-):
-    import base64
-    import io
-    import json
-
-    request = (
-        json.dumps(
-            dict(
-                pdf=base64.b64encode(pdf_bytes()).decode(),
-                sizes=[[160, 90]],
-                full_size=[160, 90],
-            )
-        )
-        + "\n"
-    )
+def test_windowed_helper_restores_redirected_pipes_when_standard_streams_are_none(monkeypatch):
+    request = json.dumps(dict(pdf=base64.b64encode(pdf_bytes()).decode(),
+                              sizes=[[160, 90]], full_size=[160, 90])) + "\n"
     incoming, outgoing = io.StringIO(request), io.StringIO()
-    monkeypatch.setattr(
-        preview_raster,
-        "_pipe_stream",
-        lambda fd, mode: incoming if fd == 0 else outgoing,
-    )
+    monkeypatch.setattr(preview_raster, "_pipe_stream", lambda fd, mode: incoming if fd == 0 else outgoing)
     # Monkeypatch context restores pytest's streams before it reports results.
     with monkeypatch.context() as patch:
         patch.setattr(sys, "stdin", None)
@@ -140,9 +119,7 @@ def test_windowed_helper_restores_redirected_pipes_when_standard_streams_are_non
 
 
 @pytest.mark.parametrize("reads_input", [True, False])
-def test_unresponsive_helper_is_killed_reaped_and_next_request_recovers(monkeypatch, reads_input):
-    client = preview_raster_client._shared
-    client.close()
+def test_unresponsive_helper_is_killed_reaped_and_next_request_recovers(client, monkeypatch, reads_input):
     # Exercise both a stalled response and a full request pipe.
     script = "import sys,time; " + ("sys.stdin.readline(); " if reads_input else "") + "time.sleep(60)"
     process = subprocess.Popen(
@@ -168,12 +145,7 @@ def test_unresponsive_helper_is_killed_reaped_and_next_request_recovers(monkeypa
     {"ok": True, "images": ["not base64"]},
     {"ok": True, "images": ["bm90IGEgcG5n"]},
 ])
-def test_invalid_protocol_response_is_rejected_and_helper_closed(monkeypatch, response):
-    from types import SimpleNamespace
-    import io
-    import json
-    client = preview_raster_client._shared
-    client.close()
+def test_invalid_protocol_response_is_rejected_and_helper_closed(client, response):
     client._process = SimpleNamespace(
         stdin=io.StringIO(), stdout=io.StringIO(json.dumps(response) + "\n"),
         poll=lambda: None, wait=lambda **kw: 0, kill=lambda: None,
@@ -184,16 +156,13 @@ def test_invalid_protocol_response_is_rejected_and_helper_closed(monkeypatch, re
 
 
 def test_fit_size_keeps_the_page_aspect_inside_the_box():
-    import io
-    from PIL import Image
 
     with pymupdf.open() as doc:
         doc.new_page(width=200, height=400)         # taller than the 16:9 box
         data = doc.tobytes()
-    wide, tall = preview_raster.raster(pdf_bytes(), [(320, 180, "fit")], (1920, 1080)), \
-        preview_raster.raster(data, [(320, 180, "fit")], (1920, 1080))
-    assert Image.open(io.BytesIO(wide[0])).size == (320, 180)
-    assert Image.open(io.BytesIO(tall[0])).size == (90, 180)
+    for pdf, expected in ((pdf_bytes(), (320, 180)), (data, (90, 180))):
+        (image,) = preview_raster.raster(pdf, [(320, 180, "fit")], (1920, 1080))
+        assert Image.open(io.BytesIO(image)).size == expected
 
 
 def test_a_range_of_pages_is_written_as_a_pdf_of_its_own(tmp_path):

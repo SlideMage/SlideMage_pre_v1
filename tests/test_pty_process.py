@@ -1,10 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The pseudo-terminal wrapper (pty_process.py): a child gets a terminal of the asked size, its output
-arrives in order, input reaches it, the exit code is reported, and stop() ends it politely, then by force."""
+"""A real terminal's I/O, size, exit, and process-group cleanup."""
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import time
@@ -39,20 +37,17 @@ def sh(script: str):
     return ["/bin/sh", "-c", script]
 
 
-def test_output_input_size_and_the_exit_code(tmp_path):
-    run = Run(sh("stty size; read line; echo got:$line; exit 5"), tmp_path, cols=97, rows=31)
-    run.wait_for(lambda: "31 97" in run.text)                       # the terminal has the asked size
-    run.process.write("héllo\n".encode())                            # input reaches the child
-    run.wait_for(lambda: run.codes)
-    assert "got:héllo" in run.text and run.codes == [5] and not run.process.alive
-
-
-def test_a_resize_reaches_the_child(tmp_path):
-    run = Run(sh("trap 'echo size $(stty size)' WINCH; echo ready; while :; do sleep 0.05; done"), tmp_path)
-    run.wait_for(lambda: "ready" in run.text)
+def test_terminal_size_resize_input_output_and_exit_code(tmp_path):
+    script = ("trap 'echo resized $(stty size); resized=yes' WINCH; stty size; "
+              "while [ -z \"$resized\" ]; do sleep 0.05; done; read line; echo got:$line; exit 5")
+    run = Run(sh(script), tmp_path, cols=97, rows=31)
+    run.wait_for(lambda: "31 97" in run.text)
     run.process.resize(120, 40)
-    run.wait_for(lambda: "size 40 120" in run.text)
-    run.process.stop()
+    run.wait_for(lambda: "resized 40 120" in run.text)
+    run.process.write("héllo\n".encode())
+    run.wait_for(lambda: run.codes)
+    assert "got:héllo" in run.text
+    assert run.codes == [5] and not run.process.alive
 
 
 @pytest.mark.parametrize("script, grace, code", [
@@ -76,14 +71,7 @@ def test_stop_ends_what_the_child_started_too(tmp_path):
     run.wait_for(lambda: marker.exists() and "spawned" in run.text)
     pid = int(marker.read_text())
     run.process.stop()
-    end = time.time() + 3
-    while time.time() < end:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return
-        time.sleep(0.05)
-    raise AssertionError("the grandchild is still running")
+    run.wait_for(lambda: not _alive(pid), seconds=3)
 
 
 def _alive(pid: int) -> bool:
@@ -108,10 +96,7 @@ def test_a_process_that_outlives_its_terminal_is_killed_with_what_it_started(tmp
     run.wait_for(lambda: run.codes, seconds=10)
     assert run.codes == [-1] and not run.process.alive
     leader, child = (int(pid) for pid in marker.read_text().split())
-    end = time.time() + 3
-    while time.time() < end and any(_alive(pid) for pid in (leader, child)):
-        time.sleep(0.05)
-    assert not _alive(leader) and not _alive(child)
+    run.wait_for(lambda: not _alive(leader) and not _alive(child), seconds=3)
 
 
 def test_stop_after_the_leader_ended_still_ends_what_it_started(tmp_path):
@@ -121,7 +106,4 @@ def test_stop_after_the_leader_ended_still_ends_what_it_started(tmp_path):
     pid = int(marker.read_text())
     assert _alive(pid)
     run.process.stop()
-    end = time.time() + 3
-    while time.time() < end and _alive(pid):
-        time.sleep(0.05)
-    assert not _alive(pid)
+    run.wait_for(lambda: not _alive(pid), seconds=3)

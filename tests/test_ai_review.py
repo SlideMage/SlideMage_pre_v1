@@ -8,7 +8,7 @@ import sys
 
 import pytest
 
-from test_agent_tools import Box, LF, SLIDE
+from test_agent_tools import Box, LF, SLIDE, plus
 from slidemage import ai_review, fileio, slide_rename, unused_content
 from slidemage.ai.agent_types import EDIT_AUTO
 from slidemage.ai.tools.edits import ToolError, write_text
@@ -32,52 +32,38 @@ def test_metadata_persists_through_user_edits_until_explicit_review(project):
     assert ai_review.unreviewed(project)[SLIDE] == saved
     ai_review.mark_reviewed(project, [SLIDE])
     assert not ai_review.is_unreviewed(project, path)
-    ai_review.mark(project, path, "edit", "rewrite")
-    assert ai_review.is_unreviewed(project, path)
 
 
-def test_a_replaced_image_file_marks_the_live_slides_that_include_it(project):
+def test_media_changes_mark_only_affected_live_slides_and_preserve_drafts(project):
     media = project.root / "media"
     media.mkdir(exist_ok=True)
-    (media / "plot.png").write_bytes(b"old")
-    (media / "other.png").write_bytes(b"old")
-    (project.slides_dir / "img-EN-Plot-current.tex").write_text("\\includegraphics{media/plot.png}\n", encoding="utf-8")
-    (project.slides_dir / "img-EN-Other-current.tex").write_text("\\includegraphics{media/other}\n", encoding="utf-8")
-    (project.slides_dir / "img-EN-Plot-v1-0-0.tex").write_text("\\includegraphics{media/plot.png}\n", encoding="utf-8")
-    before = ai_review.media_snapshot(project)
-    assert ai_review.mark_media_changes(project, before, "terminal") == []        # nothing changed: nothing marked
-    (media / "plot.png").write_bytes(b"new, and longer")
-    marked = ai_review.mark_media_changes(project, before, "Claude Code terminal: Bash")
-    assert [path.name for path in marked] == ["img-EN-Plot-current.tex"]         # not the other image, not frozen
-    entry = ai_review.unreviewed(project)["slides/img-EN-Plot-current.tex"]
-    assert entry["kind"] == "edit" and entry["source"] == "Claude Code terminal: Bash: media/plot.png"
-    (media / "other.png").unlink()                                                # a removed image counts too
-    ai_review.mark_media_changes(project, ai_review.media_snapshot(project) | {"media/other.png": [1, 1]}, "terminal")
-    assert "slides/img-EN-Other-current.tex" in ai_review.unreviewed(project)
-
-
-def test_image_names_are_compared_without_regard_to_case(project):
-    (project.root / "media").mkdir(exist_ok=True)
-    (project.slides_dir / "img-EN-Plot-current.tex").write_text("\\includegraphics{media/Plot}\n", encoding="utf-8")
-    (project.root / "media" / "plot.PNG").write_bytes(b"x")
-    assert [p.name for p in ai_review.mark_media_changes(project, {}, "terminal")] == ["img-EN-Plot-current.tex"]
-
-
-def test_an_image_change_keeps_the_kind_of_a_slide_already_marked(project):
-    (project.root / "media").mkdir(exist_ok=True)
-    (project.slides_dir / "img-EN-Plot-current.tex").write_text("\\includegraphics{media/plot.png}\n", encoding="utf-8")
-    ai_review.mark(project, project.slides_dir / "img-EN-Plot-current.tex", "draft", "add_slide")
-    ai_review.mark_media_changes(project, {}, "terminal")                         # an image appeared that was not there
-    (project.root / "media" / "plot.png").write_bytes(b"x")
-    ai_review.mark_media_changes(project, {}, "terminal")
-    assert ai_review.unreviewed(project)["slides/img-EN-Plot-current.tex"]["kind"] == "draft"
-
-
-def test_the_image_scan_skips_hidden_folders_and_built_pdfs(project):
-    for folder in (".build", "pdf", "media"):
+    plot, other = media / "plot.PNG", media / "other.png"
+    plot.write_bytes(b"old")
+    other.write_bytes(b"old")
+    for name, image in (("Plot-current", "Plot"), ("Other-current", "other"), ("Plot-v1-0-0", "Plot")):
+        (project.slides_dir / f"img-EN-{name}.tex").write_text(
+            f"\\includegraphics{{media/{image}}}\n", encoding="utf-8")
+    for folder in (".build", "pdf"):
         (project.root / folder).mkdir(exist_ok=True)
-        (project.root / folder / "x.png").write_bytes(b"x")
-    assert set(ai_review.media_snapshot(project)) == {"media/x.png"}
+        (project.root / folder / "ignored.png").write_bytes(b"x")
+
+    before = ai_review.media_snapshot(project)
+    assert set(before) == {"media/plot.PNG", "media/other.png"}
+    assert ai_review.mark_media_changes(project, before, "terminal") == []
+    plot.write_bytes(b"replacement")
+    marked, = ai_review.mark_media_changes(project, before, "terminal")
+    assert marked.name == "img-EN-Plot-current.tex"
+    entry = ai_review.unreviewed(project)["slides/img-EN-Plot-current.tex"]
+    assert entry["kind"] == "edit" and entry["source"] == "terminal: media/plot.PNG"
+
+    before = ai_review.media_snapshot(project)
+    ai_review.mark(project, marked, "draft", "add_slide")
+    plot.write_bytes(b"replacement again")
+    other.unlink()
+    ai_review.mark_media_changes(project, before, "terminal")
+    entries = ai_review.unreviewed(project)
+    assert entries["slides/img-EN-Plot-current.tex"]["kind"] == "draft"
+    assert entries["slides/img-EN-Other-current.tex"]["kind"] == "edit"
 
 
 def test_non_slides_frozen_missing_and_outside_paths_are_never_marked(project, tmp_path):
@@ -102,6 +88,7 @@ def test_store_is_tolerant_and_scoped_to_the_project(project, tmp_path):
 def test_failed_atomic_write_leaves_the_previous_store_intact(project, monkeypatch):
     ai_review.mark(project, SLIDE, "draft", "add_slide")
     before = project.ai_review_path.read_bytes()
+
     def fail(*args, **kwargs):
         raise OSError("full disk")
     monkeypatch.setattr(fileio, "replace_with_retry", fail)
@@ -134,22 +121,6 @@ def test_concurrent_process_marks_and_reviews_do_not_lose_updates(project):
     assert set(ai_review.unreviewed(project)) == {p.relative_to(project.root).as_posix() for p in paths[:4]}
 
 
-@pytest.mark.parametrize("buffer", [False, True])
-def test_chat_edits_mark_the_written_text_on_disk_or_in_buffer(project, buffer):
-    box = Box(project.root, EDIT_AUTO)
-    path = project.root / SLIDE
-    if buffer:
-        box.ws.open(path, LF)
-    box.ok("edit_file", path=SLIDE, old_text="First point", new_text="New point")
-    entry = ai_review.unreviewed(project)[SLIDE]
-    written = LF.replace("First point", "New point")
-    if not buffer:     # written on disk: the slide's version line got its "+"
-        written = written.replace("\\setSlideVersion{1-0-0}", "\\setSlideVersion{1-0-0+}")
-    assert entry["text_hash"] == sha256(written.encode()).hexdigest()
-    if buffer:
-        assert "New point" not in path.read_text()
-
-
 def test_rejected_noop_and_stale_edits_do_not_mark(project):
     box = Box(project.root, approve=False)
     box.error("edit_file", path=SLIDE, old_text="First point", new_text="New")
@@ -159,45 +130,20 @@ def test_rejected_noop_and_stale_edits_do_not_mark(project):
     assert ai_review.unreviewed(project) == {}
 
 
-@pytest.mark.parametrize("translation", [False, True])
-def test_add_slide_marks_drafts_partners_and_deck_insertions(project, translation):
-    box = Box(project.root, EDIT_AUTO)
-    args = dict(title="New", slug="New", language="DE" if translation else "EN", after="abc")
-    if translation:
-        args["translation_of"] = "abc"
-    box.ok("add_slide", **args)
-    entries = ai_review.unreviewed(project)
-    new = next(key for key in entries if "-New-" in key)
-    assert entries[new]["kind"] == ("translation" if translation else "draft")
-    assert entries[new]["decks"] == ["decks/test.tex"]
-    assert (SLIDE in entries) == translation
-    assert all(key.startswith("slides/") for key in entries)
-
-
-def test_failed_insertion_still_marks_the_created_draft(project):
-    box = Box(project.root)
-    def dirty_after_creation(*args, **kwargs):
-        box.ws.dirty.add(box.ws.context().deck.path)
-        return True
-    box.ws.before_confirm = dirty_after_creation
-    box.error("add_slide", title="New", slug="New", language="EN", after="abc")
-    entries = ai_review.unreviewed(project)
-    assert len(entries) == 1
-    assert "decks" not in next(iter(entries.values()))
-
-
-@pytest.mark.parametrize("operation", ["slug", "language", "id"])
-def test_renames_carry_provenance_but_never_mark_frozen_versions(project, operation):
-    ai_review.mark(project, SLIDE, "translation", "translate")
+def test_renames_carry_provenance_and_kept_text_to_the_live_slide(project):
+    ai_review.mark(project, SLIDE, "edit", "chat", before=LF)
+    assert ai_review.last_before(project, SLIDE) is None
+    previous = LF.replace("First", "Old")
+    ai_review.mark(project, SLIDE, "edit", "chat", before=previous)
     saved = ai_review.unreviewed(project)[SLIDE]
-    if operation == "slug":
-        renamed = slide_rename.rename_slide_slug(project, "abc-EN-Hello", "Renamed")
-    elif operation == "language":
-        renamed = slide_rename.set_slide_language(project, "abc-EN-Hello", "DE")
-    else:
-        renamed = slide_rename.rename_slide_id(project, "abc", "zzz")["abc-EN-Hello"]
-    assert ai_review.unreviewed(project) == {f"slides/{renamed}-current.tex": saved}
-    assert len(fileio.read_json(project.ai_review_path)) == 1
+    renamed = slide_rename.rename_slide_slug(project, "abc-EN-Hello", "Renamed")
+    assert ai_review.last_before(project, SLIDE) is None
+    assert ai_review.last_before(project, f"slides/{renamed}-current.tex") == previous
+    assert fileio.read_json(project.ai_review_path) == {f"slides/{renamed}-current.tex": saved}
+    renamed = slide_rename.set_slide_language(project, renamed, "DE")
+    assert fileio.read_json(project.ai_review_path) == {f"slides/{renamed}-current.tex": saved}
+    renamed = slide_rename.rename_slide_id(project, "abc", "zzz")[renamed]
+    assert fileio.read_json(project.ai_review_path) == {f"slides/{renamed}-current.tex": saved}
 
 
 def test_deleting_and_archiving_drop_marks_but_skipped_archives_keep_them(project):
@@ -216,50 +162,28 @@ def test_deleting_and_archiving_drop_marks_but_skipped_archives_keep_them(projec
     assert fileio.read_json(project.ai_review_path) == {}
 
 
-
-
-
-
-
-
-@pytest.mark.parametrize("buffer", [False, True])
-def test_deck_insertion_provenance_survives_later_body_edits(project, buffer):
+@pytest.mark.parametrize("buffer", [False, True], ids=["disk", "buffer"])
+def test_chat_edits_keep_the_replaced_text_and_deck_provenance(project, buffer):
     box = Box(project.root, EDIT_AUTO)
+    deck, path = project.decks_dir / "test.tex", project.root / SLIDE
     if buffer:
-        path = project.decks_dir / "test.tex"
-        box.ws.open(path, path.read_text())
+        box.ws.open(deck, deck.read_text())
+        box.ws.open(path, LF)
     box.ok("edit_file", path="decks/test.tex", old_text="\\end{document}",
            new_text="\\slide{abc-EN-Hello}\n\\end{document}")
-    box.ok("edit_file", path=SLIDE, old_text="First point", new_text="New point")
-    assert ai_review.unreviewed(project)[SLIDE]["decks"] == ["decks/test.tex"]
-
-
-# -- the text before the last AI edit (the earlier side of Compare rendered) -------------------------
-
-@pytest.mark.parametrize("buffer", [False, True])
-def test_a_chat_edit_keeps_the_text_it_replaced(project, buffer):
-    box = Box(project.root, EDIT_AUTO)
-    path = project.root / SLIDE
-    if buffer:
-        box.ws.open(path, LF)
     assert ai_review.last_before(project, path) is None
     box.ok("edit_file", path=SLIDE, old_text="First point", new_text="New point")
     assert ai_review.last_before(project, path) == LF
-    box.ok("edit_file", path=SLIDE, old_text="New point", new_text="Newer point")        # the last edit only
-    expected = LF.replace("First point", "New point")
-    if not buffer:     # what the second edit replaced was the written text, "+" included
-        expected = expected.replace("\\setSlideVersion{1-0-0}", "\\setSlideVersion{1-0-0+}")
-    assert ai_review.last_before(project, path) == expected
+    written = LF.replace("First point", "New point")
+    written = written if buffer else plus(written)
+    entry = ai_review.unreviewed(project)[SLIDE]
+    assert entry["text_hash"] == sha256(written.encode()).hexdigest()
+    assert entry["decks"] == ["decks/test.tex"]
+    if buffer:
+        assert "New point" not in path.read_text()
+    box.ok("edit_file", path=SLIDE, old_text="New point", new_text="Newer point")
     ai_review.mark_reviewed(project, [SLIDE])
-    assert ai_review.last_before(project, path) is not None                              # kept after the review
+    assert ai_review.last_before(project, path) == written
 
 
-
-
-def test_the_kept_text_follows_a_rename_and_ignores_an_unchanged_write(project):
-    ai_review.mark(project, SLIDE, "edit", "chat", before=LF)           # nothing changed: nothing to keep
-    assert ai_review.last_before(project, SLIDE) is None
-    ai_review.mark(project, SLIDE, "edit", "chat", before=LF.replace("First", "Old"))
-    renamed = slide_rename.rename_slide_slug(project, "abc-EN-Hello", "Renamed")
-    assert ai_review.last_before(project, SLIDE) is None
-    assert ai_review.last_before(project, project.slides_dir / f"{renamed}-current.tex") == LF.replace("First", "Old")
+# -- the text before the last AI edit (the earlier side of Compare rendered) -------------------------

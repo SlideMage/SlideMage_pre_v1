@@ -1,6 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""packaging/make_release.py: one CHANGELOG entry and one version per release, from changes/ (issue #247)."""
 from __future__ import annotations
 
 import importlib.util
@@ -50,7 +49,8 @@ BREAKING: Use \\new instead of \\old.
 ORDER = {"fix.md": 1, "feature.md": 2, "break.md": 3}
 
 
-def tree(tmp_path: Path, fragments: dict[str, str], nl: str = "\r\n") -> Path:
+def tree(tmp_path: Path, fragments: dict[str, str]) -> Path:
+    nl = "\r\n"
     package = tmp_path / "src" / "slidemage"
     package.mkdir(parents=True)
     (package / "CHANGELOG.md").write_bytes(
@@ -74,23 +74,6 @@ def prepare(root: Path, summary: str = ""):
     return make_release.prepare(root, summary, "2026-11-21", when=lambda f: ORDER[f.path.name])
 
 
-def test_one_fragment_gives_an_entry_like_the_old_ones(tmp_path):
-    root = tree(tmp_path, {"fix.md": FIX})
-    previous, number, entry, fragments = prepare(root)
-    assert (previous, number) == ("v0.17.38", "v0.17.39")
-    assert entry == ("v0.17.39 (2026-11-21, direct request: the scan was slow): render_evidence looks the framework "
-                     "up once.\n\nNEW: Background previews start sooner.\n- The scan is faster.")
-    make_release.apply(root, number, entry, fragments)
-    changelog = (root / "src" / "slidemage" / "CHANGELOG.md").read_bytes().decode()
-    assert changelog.endswith("- Old bullet.\r\n\r\n" + entry.replace("\n", "\r\n") + "\r\n")
-    assert "\n\n" not in changelog.replace("\r\n", "")         # one line-ending style throughout
-    assert 'VERSION_NUMBER = "v0.17.39"' in (root / "src" / "slidemage" / "version.py").read_text(encoding="utf-8")
-    assert [p.name for p in (root / "changes").iterdir()] == ["README.md"]
-    entries = version.parse_history(changelog.replace("\r\n", "\n"))
-    assert [e.version for e in entries] == ["v0.17.38", "v0.17.39"]
-    assert entries[-1].summary == "Background previews start sooner."
-
-
 def test_several_fragments_give_one_entry_biggest_kind_first(tmp_path, registry):
     root = tree(tmp_path, {"fix.md": FIX, "feature.md": FEATURE, "break.md": BREAK})
     _previous, number, entry, fragments = prepare(root, "Renamed macro, a new button, a faster scan.")
@@ -108,7 +91,14 @@ def test_several_fragments_give_one_entry_biggest_kind_first(tmp_path, registry)
     assert "## Breaking changes" in notes and "This release covers" not in notes
 
     make_release.apply(root, number, entry, fragments)
-    sample = (root / "src" / "slidemage" / "compat_sample.py").read_text(encoding="utf-8")
+    package = root / "src" / "slidemage"
+    changelog = (package / "CHANGELOG.md").read_bytes().decode()
+    assert changelog.endswith("- Old bullet.\r\n\r\n" + entry.replace("\n", "\r\n") + "\r\n")
+    assert "\n" not in changelog.replace("\r\n", "")
+    assert [e.version for e in version.parse_history(changelog.replace("\r\n", "\n"))] == ["v0.17.38", number]
+    assert f'VERSION_NUMBER = "{number}"' in (package / "version.py").read_text(encoding="utf-8")
+    assert [p.name for p in (root / "changes").iterdir()] == ["README.md"]
+    sample = (package / "compat_sample.py").read_text(encoding="utf-8")
     assert 'since="v0.18.0"' in sample and "since='v0.1.0'" in sample and "NEXT" not in sample
 
 

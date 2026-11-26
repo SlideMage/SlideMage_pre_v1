@@ -21,14 +21,6 @@ def _refusing(monkeypatch, *folders):
     monkeypatch.setattr(project_access.tempfile, "mkstemp", mkstemp)
 
 
-def test_folders_that_take_a_file_are_no_problem_and_the_probe_leaves_nothing(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    for folder in project_access.folders(ctx):
-        folder.mkdir(parents=True)
-    assert project_access.problems(ctx) == []
-    assert not any(path.name.startswith(project_access.PROBE_PREFIX) for path in tmp_path.rglob("*"))
-
-
 def test_a_folder_not_made_yet_is_no_problem_but_a_project_folder_that_has_gone_is(tmp_path):
     assert project_access.problems(ProjectContext.at(tmp_path)) == []
     gone = ProjectContext.at(tmp_path / "gone")
@@ -39,6 +31,8 @@ def test_a_refusing_folder_is_named_with_the_sync_client_hint(tmp_path, monkeypa
     ctx = ProjectContext.at(tmp_path)
     for folder in project_access.folders(ctx):
         folder.mkdir(parents=True)
+    assert project_access.problems(ctx) == []
+    assert not any(tmp_path.rglob(f"{project_access.PROBE_PREFIX}*"))
     _refusing(monkeypatch, ctx.settings_dir, ctx.build_dir)
     found = project_access.problems(ctx)
     assert [folder for folder, _ in found] == [ctx.settings_dir, ctx.build_dir]

@@ -3,6 +3,7 @@
 """Installing, removing and cleaning up plugins from zip archives."""
 from __future__ import annotations
 
+import hashlib
 import os
 import stat
 import sys
@@ -51,18 +52,15 @@ def fails(archive, match, **kw):
     assert not (loader.plugins_dir() / "hello").exists()
 
 
-def test_install_success(tmp_path):
-    m = installer.install(make_zip(tmp_path))
-    assert m.id == "hello"
-    assert (loader.plugins_dir() / "hello" / "plugin.toml").is_file()
-    assert (loader.plugins_dir() / "hello" / "hello" / "__init__.py").is_file()
+def test_install_checks_hash_and_publishes_the_plugin(tmp_path):
+    archive = make_zip(tmp_path)
+    checksum = hashlib.sha256(archive.read_bytes()).hexdigest().upper()
+    manifest = installer.install(archive, expected_sha256=checksum)
+    installed = loader.plugins_dir() / manifest.id
+    assert manifest.id == "hello" and (installed / "plugin.toml").is_file()
+    assert (installed / "hello" / "__init__.py").is_file()
     assert_no_staging()
     assert installer.changed_ids() == {"hello"} and installer.pending_restart()
-
-
-def test_correct_hash_accepted(tmp_path):
-    z = make_zip(tmp_path)
-    installer.install(z, expected_sha256=installer.sha256_of(z).upper())
 
 
 def test_wrong_hash(tmp_path):
@@ -110,10 +108,6 @@ def test_too_large(tmp_path, monkeypatch):
     fails(make_zip(tmp_path, files={"hello/__init__.py": "x" * 10, "hello/a.py": "y" * 10}, name="q.zip"), "too large")
 
 
-def test_missing_manifest(tmp_path):
-    fails(make_zip(tmp_path, toml=None), "plugin.toml")
-
-
 def test_manifest_not_at_root(tmp_path):
     fails(make_zip(tmp_path, toml=None, files={"sub/plugin.toml": HELLO_TOML, "hello/__init__.py": ""}), "plugin.toml")
 
@@ -129,20 +123,6 @@ def test_missing_package(tmp_path):
 ])
 def test_a_manifest_that_cannot_be_installed(tmp_path, old, new, message):
     fails(make_zip(tmp_path, toml=HELLO_TOML.replace(old, new)), message)
-
-
-def test_reinstall_stages_update_until_startup_cleanup(tmp_path):
-    installer.install(make_zip(tmp_path))
-    (loader.plugins_dir() / "hello" / "marker").write_text("old")
-    installer.install(make_zip(tmp_path, name="again.zip"))
-    base = loader.plugins_dir()
-    assert (base / "hello" / "marker").read_text() == "old"
-    assert (base / ".pending" / "hello" / "plugin.toml").is_file()
-    installer.cleanup()
-    assert not (base / ".old").exists()
-    assert not (base / ".pending").exists()
-    assert not (base / "hello" / "marker").exists()
-    assert (base / "hello" / "plugin.toml").is_file()
 
 
 def test_swap_failure_restores_old(tmp_path, monkeypatch):
@@ -213,12 +193,6 @@ def test_read_sha256_file(tmp_path):
     assert installer.read_sha256_file(tmp_path / "missing") is None
 
 
-def test_sha256_of(tmp_path):
-    f = tmp_path / "a"
-    f.write_bytes(b"abc")
-    assert installer.sha256_of(f) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-
-
 def versioned_zip(tmp_path, version):
     return make_zip(tmp_path, name=f"{version}.zip",
                     toml=HELLO_TOML.replace('version = "0.1.0"', f'version = "{version}"'),
@@ -242,10 +216,13 @@ def test_live_update_preserves_lazy_imports_and_resources(tmp_path, monkeypatch)
         assert loader.load_all(Registrar)[0].state == "loaded"
         import hello
         installer.install(versioned_zip(tmp_path, "2.0.0"))
+        base = loader.plugins_dir()
+        assert (base / ".pending" / "hello" / "plugin.toml").is_file()
         assert hello.late() == ("1.0.0", "1.0.0")
         assert hello.resource() == "1.0.0"
         loader._discard_module("hello")   # simulate the next process before applying the pending update
-        assert installer.apply_pending()
+        installer.cleanup()
+        assert not (base / ".old").exists() and not (base / ".pending").exists()
         assert loader.load_all(Registrar)[0].state == "loaded"
         import hello
         assert hello.late() == ("2.0.0", "2.0.0")

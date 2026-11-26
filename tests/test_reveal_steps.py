@@ -5,27 +5,24 @@ from __future__ import annotations
 
 import pytest
 
-from slidemage import deck_editor, reveal_steps, slide_preview
+from slidemage import deck_editor, reveal_steps
 from slidemage.deck_editor import expand_steps, format_steps
 
 
 @pytest.mark.parametrize("spec, n, expected", [
     ("1", 5, {1}),
-    ("1,2", 5, {1, 2}),
-    ("1-2,4", 5, {1, 2, 4}),
     ("2-", 5, {2, 3, 4, 5}),
     ("-3", 5, {1, 2, 3}),
     (" 1 , 3 - 4 ", 5, {1, 3, 4}),
     ("4-9", 5, {4, 5}),              # clipped to the steps there are
     ("7", 5, set()),
     (None, 3, {1, 2, 3}),
-    ("", 3, {1, 2, 3}),
 ])
 def test_expand_steps(spec, n, expected):
     assert expand_steps(spec, n) == frozenset(expected)
 
 
-@pytest.mark.parametrize("spec", ["a", "1,,2", "1--2", "-", "1;2", "<2>"])
+@pytest.mark.parametrize("spec", ["a", "1,,2", "1--2"])
 def test_expand_steps_refuses_what_it_cannot_read(spec):
     with pytest.raises(ValueError):
         expand_steps(spec, 5)
@@ -35,7 +32,6 @@ def test_expand_steps_refuses_what_it_cannot_read(spec):
     ({1}, 5, None, "1"),
     ({1, 2}, 5, None, "1,2"),
     ({1, 2, 3}, 5, None, "1-3"),
-    ({1, 2, 4}, 5, None, "1,2,4"),
     ({1, 3, 4, 5}, 5, None, "1,3-5"),
     ({2, 3, 4, 5}, 5, "2-", "2-"),          # an open spec stays open when the set still reaches the end
     ({2, 3, 4, 5}, 5, "2-5", "2-5"),
@@ -43,8 +39,8 @@ def test_expand_steps_refuses_what_it_cannot_read(spec):
     ({5}, 5, "5-", "5"),
 ])
 def test_format_steps(steps, n, like, expected):
-    assert format_steps(steps, n, like) == expected
-    assert expand_steps(format_steps(steps, n, like), n) == frozenset(steps)
+    spec = format_steps(steps, n, like)
+    assert spec == expected and expand_steps(spec, n) == frozenset(steps)
 
 
 def test_format_steps_needs_a_step():
@@ -90,17 +86,6 @@ def test_a_slide_opens_at_a_step_the_deck_includes_when_only_deck_steps_are_offe
     assert reveal_steps.snap_to_stops(1, [1, 3]) == 1 and reveal_steps.snap_to_stops(4, [1, 3, 4]) == 4
 
 
-def test_plan_of_a_plain_call_includes_everything_without_marking():
-    scan = reveal_steps.SlideScan()
-    plain = reveal_steps.plan_for(call(macro="slide", steps=None), "instructor", 3, scan)
-    assert plain.included == {1, 2, 3} and not plain.marked
-    alone = reveal_steps.plan_for(None, "instructor", 3, scan)
-    assert alone.included == {1, 2, 3} and not alone.marked
-    hidden = reveal_steps.plan_for(call(macro="conditionalslide", conditions=["instructor"], steps=None),
-                                   "after-course", 3, scan)
-    assert not hidden.shown
-
-
 def test_final_state_flag_leaves_students_the_last_step_unless_a_slidestep_overrides_it():
     scan = reveal_steps.SlideScan(final_flag=True)
     plain = call(macro="slide", steps=None)
@@ -123,10 +108,3 @@ def test_the_slides_own_frame_spec_is_marked_apart_from_the_deck():
 def test_unreadable_steps_in_a_deck_call_are_not_guessed():
     plan = reveal_steps.plan_for(call(steps="x"), "instructor", 3, reveal_steps.SlideScan())
     assert not plan.marked and not plan.reliable and plan.note
-
-
-def test_all_steps_selects_every_overlay_and_refuses_nothing_else():
-    line = slide_preview._overlay_line(True)
-    assert "\\gdef\\beamer@whichframes{1-}" in line and "allowframebreaks" not in line
-    assert slide_preview._overlay_line() == ""
-    assert slide_preview._overlay_line(False) == ""

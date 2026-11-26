@@ -1,8 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Archiving a file whose name archive/ holds already: identical copies are removed from their folder, an archived
-text that differs only in SM names and comments is replaced, anything else is left where it is and said so."""
+"""Archive collisions preserve both copies until the user chooses which to keep."""
 from __future__ import annotations
+
+import pytest
 
 from slidemage import unused_content
 
@@ -17,24 +18,6 @@ def put(folder, name: str, text: str):
     return path
 
 
-def test_the_state_of_the_copy_in_archive_tells_the_three_cases_apart(ctx):
-    archive = ctx.slides_dir / "archive"
-    source = put(ctx.slides_dir, "a-EN-X-v1-0-0.tex", NEW)
-    assert unused_content.archive_copy_state(source, archive) is None
-    put(archive, source.name, NEW)
-    assert unused_content.archive_copy_state(source, archive) == unused_content.COPY_SAME
-    put(archive, source.name, OLD)
-    assert unused_content.archive_copy_state(source, archive) == unused_content.COPY_OLDER
-    put(archive, source.name, "%% Included in decks: old-deck\n" + NEW)           # only a comment differs
-    assert unused_content.archive_copy_state(source, archive) == unused_content.COPY_OLDER
-    put(archive, source.name, NEW.replace("row", "row % a note"))                  # a trailing comment, not code
-    assert unused_content.archive_copy_state(source, archive) == unused_content.COPY_OLDER
-    put(archive, source.name, NEW.replace("row", "row \\par"))                     # code differs
-    assert unused_content.archive_copy_state(source, archive) == unused_content.COPY_DIFFERS
-    put(archive, source.name, OLD + "an edit of its own\n")
-    assert unused_content.archive_copy_state(source, archive) == unused_content.COPY_DIFFERS
-
-
 def test_archiving_over_existing_copies_never_loses_a_differing_one(ctx):
     archive = ctx.slides_dir / "archive"
     same = put(ctx.slides_dir, "s1-EN-X-v1-0-0.tex", NEW)
@@ -44,9 +27,20 @@ def test_archiving_over_existing_copies_never_loses_a_differing_one(ctx):
     put(archive, same.name, NEW)
     put(archive, older.name, OLD)
     put(archive, differs.name, OLD + "an edit of its own\n")
-    log: list[str] = []
-    moved = unused_content.archive_files(ctx, [], [same, older, differs, fresh], log.append)
-    assert moved == (0, 3)                                           # the differing one is not counted
+    for comment in ("%% Included in decks: old-deck\n" + NEW, NEW.replace("row", "row % a note")):
+        put(archive, fresh.name, comment)
+        assert unused_content.archive_copy_state(fresh, archive) == unused_content.COPY_OLDER
+    (archive / fresh.name).unlink()
+    media_archive = ctx.media_dir / "archive"
+    same_media = put(ctx.media_dir, "a.png", "one")
+    different_media = put(ctx.media_dir, "b.png", "one")
+    put(media_archive, "a.png", "one")
+    put(media_archive, "b.png", "another")
+    log = []
+    assert unused_content.archive_files(ctx, [same_media, different_media],
+                                       [same, older, differs, fresh], log.append) == (1, 3)
+    assert not same_media.exists()
+    assert different_media.read_text() == "one" and (media_archive / "b.png").read_text() == "another"
     assert not same.exists() and not older.exists() and not fresh.exists()
     assert (archive / older.name).read_text(encoding="utf-8") == NEW   # the older archived text was replaced
     assert differs.read_text(encoding="utf-8") == NEW                  # left where it is ...
@@ -55,49 +49,24 @@ def test_archiving_over_existing_copies_never_loses_a_differing_one(ctx):
     assert any("identical copy" in line for line in log) and any("replaced the older copy" in line for line in log)
 
 
-def test_media_with_an_identical_copy_is_removed_and_a_different_one_stays(ctx):
-    archive = ctx.media_dir / "archive"
-    same = put(ctx.media_dir, "a.png", "one")
-    other = put(ctx.media_dir, "b.png", "one")
-    put(archive, "a.png", "one")
-    put(archive, "b.png", "another")
-    assert unused_content.archive_files(ctx, [same, other], [], lambda _line: None) == (1, 0)
-    assert not same.exists() and other.read_text() == "one" and (archive / "b.png").read_text() == "another"
-
-
-def bin_of(tmp_path):
-    """A stand-in for the Recycle Bin: the trashed files land in tmp_path/bin, numbered."""
-    folder = tmp_path / "bin"
-    folder.mkdir()
+@pytest.mark.parametrize("folder, name, keep", [
+    ("slides", "a-EN-X-v1-0-0.tex", unused_content.KEEP_FILE),
+    ("media", "a.png", unused_content.KEEP_ARCHIVED),
+])
+def test_the_chosen_copy_stays_and_the_other_goes_to_the_recycle_bin(ctx, tmp_path, folder, name, keep):
+    old = OLD + "edited\n"
+    source = put(ctx.root / folder, name, NEW)
+    archived = put(source.parent / "archive", source.name, old)
+    expected, discarded = (NEW, old) if keep == unused_content.KEEP_FILE else (old, NEW)
+    trash_path = tmp_path / "trash.tex"
 
     def trash(path):
-        path.replace(folder / f"{len(list(folder.iterdir()))}-{path.name}")
+        path.replace(trash_path)
         return True
-    return folder, trash
 
-
-def test_keeping_the_file_archives_it_and_trashes_the_archived_copy(ctx, tmp_path):
-    archive = ctx.slides_dir / "archive"
-    path = put(ctx.slides_dir, "a-EN-X-v1-0-0.tex", NEW)
-    put(archive, path.name, OLD + "an edit of its own\n")
-    folder, trash = bin_of(tmp_path)
-    log: list[str] = []
-    assert unused_content.settle_archived_copy(ctx, path, unused_content.KEEP_FILE, log.append, trash) is None
-    assert not path.exists() and (archive / path.name).read_text(encoding="utf-8") == NEW
-    assert [p.read_text(encoding="utf-8") for p in folder.iterdir()] == [OLD + "an edit of its own\n"]
-    assert any("Archived slide: a-EN-X-v1-0-0.tex" in line for line in log)
-
-
-def test_keeping_the_archived_copy_trashes_the_file(ctx, tmp_path):
-    archive = ctx.media_dir / "archive"
-    path = put(ctx.media_dir, "a.png", "new picture")
-    put(archive, path.name, "old picture")
-    folder, trash = bin_of(tmp_path)
-    log: list[str] = []
-    assert unused_content.settle_archived_copy(ctx, path, unused_content.KEEP_ARCHIVED, log.append, trash) is None
-    assert not path.exists() and (archive / path.name).read_text(encoding="utf-8") == "old picture"
-    assert [p.read_text(encoding="utf-8") for p in folder.iterdir()] == ["new picture"]
-    assert any("Kept the archived copy of a.png" in line for line in log)
+    assert unused_content.settle_archived_copy(ctx, source, keep, lambda _: None, trash) is None
+    assert not source.exists()
+    assert archived.read_text() == expected and trash_path.read_text() == discarded
 
 
 def test_nothing_changes_when_the_recycle_bin_refuses(ctx):

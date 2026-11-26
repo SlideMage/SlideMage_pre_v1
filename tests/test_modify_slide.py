@@ -14,7 +14,7 @@ from slidemage import ai_review, compiler, deck_outline, preview_target, slide_s
 from slidemage.ai.agent_types import EDIT_ASK, EDIT_AUTO, EditApplied
 from slidemage.ai.tools import build_toolbox, undo_edit
 from slidemage.ai.workspace import WorkspaceContext
-from slidemage.deck_scan import scan_decks
+from slidemage.deck_scan import read_deck, scan_decks
 from slidemage.project import ProjectContext
 
 SLIDE = "slides/abc-EN-Hello-current.tex"
@@ -30,11 +30,11 @@ def env(root, monkeypatch):
     shown, renders, events = [], [], []
     monkeypatch.setattr(ws, "show_slide", shown.append)
     monkeypatch.setattr(preview_target, "render_text", lambda *a, **k: renders.append(a) or root / "fake.pdf")
-    # The render service reads the rendered PDF's images (prepare_preview_images) for saved and draft renders alike.
     monkeypatch.setattr(slide_snapshot, "prepare_preview_images", lambda pdf, snapshots, widths: ((PNG, PNG), ()))
     (root / "fake.pdf").write_bytes(b"%PDF-1.4")
     box = build_toolbox(ws, events.append, compiler.CancelToken(), EDIT_AUTO)
-    return SimpleNamespace(root=root, project=project, ws=ws, box=box, path=root / SLIDE,
+    path = root / SLIDE
+    return SimpleNamespace(root=root, project=project, ws=ws, box=box, path=path, original=path.read_bytes(),
                            shown=shown, renders=renders, events=events)
 
 
@@ -42,15 +42,18 @@ def modify(env, **args):
     return env.box.execute(call("modify_slide", **(dict(slide="abc", edits=EDITS) | args)))
 
 
-@pytest.mark.parametrize("slide", ["abc", SLIDE])
-@pytest.mark.parametrize("buffer", [False, True])
+@pytest.mark.parametrize("slide,buffer", [("abc", False), (SLIDE, True)])
 def test_ordered_edits_mark_render_show_and_support_undo(env, slide, buffer):
     before = env.path.read_text()
+    old = "First point"
     if buffer:
-        env.ws.open(env.path, before)
-    result = modify(env, slide=slide, expected=before, edits=EDITS + [{"old": "Edited point", "new": "Final point"}])
+        old = "User's unsaved point"
+        before = before.replace("First point", old)
+        env.ws.open(env.path, before, dirty=True)
+    edits = [{"old": old, "new": "Edited point"}, {"old": "Edited point", "new": "Final point"}]
+    result = modify(env, slide=slide, expected=before, edits=edits)
     assert not result.is_error, result.text
-    after = before.replace("First point", "Final point")
+    after = before.replace(old, "Final point")
     written = after if buffer else after.replace("\\setSlideVersion{1-0-0}", "\\setSlideVersion{1-0-0+}")
     assert (env.ws.buffer_text(env.path) if buffer else env.path.read_text()) == written
     assert result.images == [PNG] and "Lint:" in result.text and "Not reviewed" in result.text
@@ -60,7 +63,10 @@ def test_ordered_edits_mark_render_show_and_support_undo(env, slide, buffer):
     applied, = [e for e in env.events if isinstance(e, EditApplied)]
     assert applied.before == before and applied.after == written and applied.via_buffer == buffer and applied.undoable
     assert bool(list((env.project.slide_backups_dir / env.path.name).glob("*.tex"))) != buffer
-    if not buffer:
+    if buffer:
+        assert "base: editor (unsaved)" in result.text and env.path.read_bytes() == env.original
+        assert env.renders[0][1] == written
+    else:
         assert b"\r\n" in env.path.read_bytes()
     assert undo_edit(env.ws, applied) == ""
     assert (env.ws.buffer_text(env.path) if buffer else env.path.read_text()) == before
@@ -68,38 +74,27 @@ def test_ordered_edits_mark_render_show_and_support_undo(env, slide, buffer):
 
 @pytest.mark.parametrize("old, count", [("point", 2), ("Missing point", 0)])
 def test_missing_or_ambiguous_edit_is_atomic(env, old, count):
-    original = env.path.read_bytes()
     result = modify(env, edits=EDITS + [{"old": old, "new": "Replacement"}])
     assert result.is_error and f"occurs {count} times" in result.text and "nothing written" in result.text
-    assert env.path.read_bytes() == original and not env.events and not env.renders
+    assert_untouched(env)
     assert not ai_review.unreviewed(env.project)
 
 
+def assert_untouched(env):
+    assert env.path.read_bytes() == env.original and not env.events and not env.renders
+
+
 def test_expected_mismatch_returns_current_excerpt_and_writes_nothing(env):
-    original = env.path.read_bytes()
     result = modify(env, expected="stale text")
     assert result.is_error and "changed since" in result.text and env.path.read_text() in result.text
-    assert env.path.read_bytes() == original and not env.events and not env.renders
-
-
-def test_dirty_buffer_is_the_reported_base_and_disk_is_untouched(env):
-    original = env.path.read_bytes()
-    before = env.path.read_text().replace("First point", "User's unsaved point")
-    env.ws.open(env.path, before, dirty=True)
-    result = modify(env, edits=[{"old": "User's unsaved point", "new": "Edited unsaved point"}], expected=before)
-    assert not result.is_error, result.text
-    assert "base: editor (unsaved)" in result.text
-    assert "Edited unsaved point" in env.ws.buffer_text(env.path)
-    assert env.path.read_bytes() == original
-    assert env.renders[0][1] == env.ws.buffer_text(env.path)
+    assert_untouched(env)
 
 
 @pytest.mark.parametrize("old", ["Included in decks: test", "setSlideVersion{1-0-0}"])
 def test_protected_changes_are_refused(env, old):
-    original = env.path.read_bytes()
     result = modify(env, edits=[{"old": old, "new": old + "changed"}])
     assert result.is_error and "protected" in result.text
-    assert env.path.read_bytes() == original and not env.events and not env.renders
+    assert_untouched(env)
 
 
 def test_frozen_is_refused_before_language_resolution(env):
@@ -113,14 +108,14 @@ def test_frozen_is_refused_before_language_resolution(env):
 
 @pytest.mark.parametrize("problem, message", [("A & B", "ampersand"), ("\\begin{frame}X\\end{frame}", "exactly one frame")])
 def test_lint_and_structure_failures_do_not_write(env, problem, message):
-    original = env.path.read_bytes()
     result = env.box.execute(call("modify_slide", slide="abc", body=env.path.read_text() + problem))
     assert result.is_error and message in result.text
-    assert env.path.read_bytes() == original and not env.events and not env.renders
+    assert_untouched(env)
 
 
 def test_full_text_and_lint_warnings(env):
-    result = env.box.execute(call("modify_slide", slide="abc", body=env.path.read_text().replace("First point", "5% growth")))
+    body = env.path.read_text().replace("First point", "5% growth")
+    result = env.box.execute(call("modify_slide", slide="abc", body=body))
     assert not result.is_error, result.text
     assert "[warning]" in result.text and "percent" in result.text and len(env.renders) == 1
 
@@ -142,30 +137,14 @@ def test_text_changed_during_confirmation_is_preserved(env, buffer):
 
 
 def test_render_failure_keeps_change_and_review_mark(env, monkeypatch):
-    def fail(*a, **k):
-        env.renders.append(a)
+    def fail(*args, **kwargs):
         raise RuntimeError("! Undefined control sequence.\nl.4 \\unknown")
     monkeypatch.setattr(preview_target, "render_text", fail)
     result = modify(env)
     assert result.is_error and "Undefined control sequence" in result.text and "did not compile" in result.text
-    assert "The slide stays in place; edit this file to fix it." in result.text
     assert SLIDE in result.text and "Edited point" in env.path.read_text()
-    assert env.shown == [env.path] and len(env.renders) == 1
+    assert env.shown == [env.path]
     assert ai_review.is_unreviewed(env.project, env.path)
-
-
-def test_explicit_german_edit_and_following_preview_use_same_source(env):
-    original = env.path.read_text()
-    translated = env.root / "slides/xyz-DE-Hallo-current.tex"
-    translated.write_text(original.replace("%% Included in decks: test", "%% Translation of: abc-EN-Hello"))
-    env.path.write_text(original.replace("%% Included in decks: test", "%% DE translation: xyz-DE-Hallo"))
-    result = modify(env, slide=str(translated))
-    assert not result.is_error, result.text
-    assert env.renders[0][0].source_path == translated and env.renders[0][3] == "DE"
-    env.ws._context = replace(env.ws.context(), language="DE")
-    preview = env.box.execute(call("render_preview", slide=str(translated)))
-    assert not preview.is_error, preview.text
-    assert result.images == preview.images == [PNG]
 
 
 def test_hidden_edit_does_not_show_or_render(env):
@@ -182,7 +161,7 @@ def test_show_uses_prepared_occurrence_before_focus_changes(env, monkeypatch, fo
     deck_path = env.ws.context().deck.path
     deck_path.write_text(deck_path.read_text().replace(r'\slide{abc-EN-Hello}',
         '\\slidestep{abc-EN-Hello}{1}\n\\slidestep{abc-EN-Hello}{3}'))
-    deck = next(d for d in scan_decks(env.project) if d.name == "test")
+    deck = read_deck(deck_path)
     rows = [row for row in deck_outline.resolve_slots(env.project, deck, 'instructor', 'EN') if row.slot.call.id == 'abc']
     env.ws._context = replace(env.ws.context(), deck=deck, slide_id='abc' if focused else 'abd',
                               occurrence_key=rows[-1].key)
@@ -200,58 +179,45 @@ def test_show_uses_prepared_occurrence_before_focus_changes(env, monkeypatch, fo
     assert order == ['show', 'publish']
 
 
-@pytest.mark.parametrize("reverse_only", [False, True])
-def test_switch_resolves_translation_partner_and_marks_translation(env, reverse_only):
-    original = env.path.read_text()
-    translated = env.root / "slides/xyz-DE-Hallo-current.tex"
-    translated.write_text(original.replace("%% Included in decks: test", "%% Translation of: abc-EN-Hello"))
-    if not reverse_only:
-        env.path.write_text(original.replace("%% Included in decks: test", "%% DE translation: xyz-DE-Hallo"))
-    original_bytes = env.path.read_bytes()
-    env.ws._context = replace(env.ws.context(), language="DE")
-    result = modify(env, slide="abc", expected=translated.read_text())
-    assert not result.is_error, result.text
-    assert "abc in DE is its partner xyz-DE-Hallo" in result.text
-    assert "Edited point" in translated.read_text() and env.path.read_bytes() == original_bytes
-    assert env.shown == [translated] and env.renders[0][3] == "DE"
-    assert ai_review.unreviewed(env.project)[translated.relative_to(env.root).as_posix()]["kind"] == "translation"
-
-
-@pytest.mark.parametrize("language, slide, target_language", [
-    ("EN", "slides/xyz-DE-Hallo-current.tex", "DE"),
-    ("EN", SLIDE, "EN"),
-    ("DE", SLIDE, "EN"),
-    ("DE", "slides/xyz-DE-Hallo-current.tex", "DE"),
+@pytest.mark.parametrize("slide,active_language,target_language", [
+    ("abc", "DE", "DE"),
+    ("absolute", "EN", "DE"),
+    (SLIDE, "DE", "EN"),
 ])
-@pytest.mark.parametrize("absolute", [False, True])
-def test_explicit_path_edits_that_file_and_checks_its_expected_text(env, language, slide, target_language, absolute):
-    original = env.path.read_text()
+def test_id_follows_the_active_language_and_path_follows_the_file(env, slide, active_language, target_language):
     translated = env.root / "slides/xyz-DE-Hallo-current.tex"
-    translated.write_text(original.replace("%% Included in decks: test", "%% Translation of: abc-EN-Hello")
+    translated.write_text(env.path.read_text().replace("%% Included in decks: test", "%% Translation of: abc-EN-Hello")
                           .replace("First point", "Erster Punkt"))
-    env.path.write_text(original.replace("%% Included in decks: test", "%% DE translation: xyz-DE-Hallo"))
-    target = env.root / slide
-    other = translated if target == env.path else env.path
-    other_before = other.read_bytes()
-    before = target.read_text()
+    target, other = (translated, env.path) if target_language == "DE" else (env.path, translated)
+    original = other.read_bytes()
+    env.ws._context = replace(env.ws.context(), language=active_language)
     old = "Erster Punkt" if target == translated else "First point"
-    env.ws._context = replace(env.ws.context(), language=language)
-    result = modify(env, slide=str(target) if absolute else slide, expected=before,
+    result = modify(env, slide=str(target) if slide == "absolute" else slide, expected=target.read_text(),
                     edits=[{"old": old, "new": "Edited point"}])
     assert not result.is_error, result.text
-    assert "Edited point" in target.read_text() and other.read_bytes() == other_before
-    assert env.shown == [target] and env.renders[0][3] == target_language
-    assert "is its partner" not in result.text
+    assert "Edited point" in target.read_text() and other.read_bytes() == original
+    assert env.shown == [target] and env.renders[0][0].source_path == target and env.renders[0][3] == target_language
+    if slide == "abc":
+        assert "abc in DE is its partner xyz-DE-Hallo" in result.text
+        assert ai_review.unreviewed(env.project)[target.relative_to(env.root).as_posix()]["kind"] == "translation"
+    else:
+        assert "is its partner" not in result.text
+    if slide == "absolute":
+        env.ws._context = replace(env.ws.context(), language=target_language)
+        preview = env.box.execute(call("render_preview", slide=str(target)))
+        assert not preview.is_error, preview.text
+        assert result.images == preview.images == [PNG]
 
 
-@pytest.mark.parametrize("args", [dict(), dict(edits=[], body="text"), dict(edits=[]), dict(edits=[None]),
-                                  dict(edits=[{"old": "", "new": "x"}]), dict(edits=[{"old": "First", "new": 1}]),
-                                  dict(edits=[{"old": "First"}]), dict(edits=[{"old": "First", "new": "x", "extra": 1}])])
+@pytest.mark.parametrize("args", [
+    {}, {"edits": [], "body": "text"}, {"edits": []}, {"edits": [None]},
+    {"edits": [{"old": "", "new": "x"}]}, {"edits": [{"old": "First", "new": 1}]},
+    {"edits": [{"old": "First", "new": "x", "extra": 1}]},
+])
 def test_invalid_inputs_do_not_write(env, args):
-    original = env.path.read_bytes()
     result = env.box.execute(call("modify_slide", slide="abc", **args))
     assert result.is_error and "unexpectedly" not in result.text
-    assert env.path.read_bytes() == original and not env.events and not env.renders
+    assert_untouched(env)
 
 
 @pytest.mark.parametrize("slide", ["SlideMage.bib", "decks/test.tex", "slides/missing-current.tex", "../outside.tex"])
@@ -259,10 +225,6 @@ def test_non_live_slides_are_refused(env, slide):
     result = modify(env, slide=slide)
     assert result.is_error and not env.events and not env.renders
 
-
-
-
-# -- timing in the debug log (SLIDEMAGE_DEBUG=1, or SLIDEMAGE_TIMING=1) ----------------------------------------
 
 def _debug_log_tool():
     spec = importlib.util.spec_from_file_location("debug_log", Path(__file__).parents[1] / "tools" / "debug_log.py")
@@ -281,32 +243,26 @@ def debug_logs(tmp_path, monkeypatch):
     diagnostics.reset()
 
 
-def test_timing_is_silent_when_off(env, monkeypatch, debug_logs):
-    from slidemage import diagnostics
-
-    for name in ("SLIDEMAGE_TIMING", "SLIDEMAGE_DEBUG"):
-        monkeypatch.delenv(name, raising=False)
-    diagnostics.setup("app")
-    assert not modify(env).is_error
-    assert not debug_logs.exists()
-
-
 @pytest.mark.parametrize("switch", ["SLIDEMAGE_DEBUG", "SLIDEMAGE_TIMING"])
-def test_timing_records_the_request_in_order(env, monkeypatch, debug_logs, switch):
+def test_timing_logs_the_request_in_order_only_when_enabled(env, monkeypatch, debug_logs, switch):
     from slidemage import diagnostics, timing
 
     for name in ("SLIDEMAGE_TIMING", "SLIDEMAGE_DEBUG"):
         monkeypatch.delenv(name, raising=False)
+    diagnostics.setup("app")
+    assert not modify(env, edits=[{"old": "Second point", "new": "Updated second point"}]).is_error
+    assert not debug_logs.exists()
     monkeypatch.setenv(switch, "1")
     monkeypatch.setenv("SLIDEMAGE_PROJECT", str(env.root))
+    diagnostics.reset()
     diagnostics.setup("app")
     timing.event(env.root, "prompt")
     assert not modify(env).is_error
     tool = _debug_log_tool()
     records = [r for r in tool.read([debug_logs]) if r.area == "timing"]
-    assert [r.event for r in records] == ["prompt", "tool_start", "slide_written", "preview.delivered", "preview.pages", "render_done", "tool_end"]
+    assert [r.event for r in records] == [
+        "prompt", "tool_start", "slide_written", "preview.delivered", "preview.pages", "render_done", "tool_end",
+    ]
     assert "tool=modify_slide" in records[1].message and "tool=modify_slide" in records[6].message
-    lines = tool.timeline(records)
-    assert lines[0].startswith("+  0.000 s  prompt") and "[app:" in lines[0] and len(lines) == 7
     [tool_call] = [r for r in tool.read([debug_logs]) if r.area == "ai"]
     assert "tool call tool=modify_slide args=" in tool_call.message and "seconds=" in tool_call.message

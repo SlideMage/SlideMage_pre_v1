@@ -13,6 +13,7 @@ from slidemage.ai import ai_profile
 from slidemage.ai.agent_types import EDIT_AUTO
 from slidemage.project import ProjectContext
 from slidemage.ui.workspace import task_card_model as model
+from assistant_accessibility_helpers import buttons, click  # noqa: F401
 
 LF = SLIDE_TEXT.replace("\r\n", "\n")
 
@@ -85,16 +86,6 @@ def ctx(fake):
 
 def slide_file(env):
     return env.window.centre.source.file_for(env.path)
-
-
-def buttons(env):
-    area = env.window.assistant
-    return [bubble.label for bubble in area.header.offers(area.scope.current())]
-
-
-def click(env, label):
-    area = env.window.assistant
-    area.run_task(next(b for b in area.header.offers(area.scope.current()) if b.label == label))
 
 
 def settled(env):

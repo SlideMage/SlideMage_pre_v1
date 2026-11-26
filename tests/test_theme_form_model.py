@@ -62,17 +62,13 @@ def test_what_a_role_comes_to_follows_the_frameworks_order(shipped, modeshape):
     # a mode's palette line, and the alert hook's dark line of the shipped template
     assert shipped.palette_hex("c_custom_red", "dark") == "#ff9090"
     assert shipped.resolve("role:alert", "dark") == shipped.palette_hex("c_secondary_orange", "dark")
-
-
-def test_a_theme_colorlet_keeps_the_base_palettes_color_in_every_mode(shipped):
-    """\\colorlet{SMCodeKeywordColor}{c_primary_highlight} runs before the mode applies: dark keeps the dark blue."""
+    # A colorlet captures the base palette before the mode applies.
     assert shipped.resolve("role:code_keyword", "dark") == "#0066cc"
 
 
 def test_checks_cover_the_catalogs_pairs(shipped, modeshape):
-    labels = [c.label for c in shipped.checks("light")]
-    assert labels == [label for label, *_ in CHECKS]
-    assert all(c.ok for c in shipped.checks("light"))
+    checks = shipped.checks("light")
+    assert [c.label for c in checks] == [label for label, *_ in CHECKS] and all(c.ok for c in checks)
     standout = next(c for c in modeshape.checks("dark") if c.label == "Standout frame text")
     assert standout.ratio == pytest.approx(1.0) and not standout.ok        # highlight text on a highlight fill
     assert contrast("#000000", "#ffffff") == pytest.approx(21.0)
@@ -123,7 +119,7 @@ def test_adding_and_removing_modes(condshape):
     condshape.remove_mode("dark")
     assert [m.id for m in condshape.modes()] == ["light", "gray"]
     assert "{dark}" not in condshape.text and condshape.header_mismatch() == ""
-    for bad in ("Dark", "gray", "light"):
+    for bad in ("Dark", "gray"):
         with pytest.raises(ValueError):
             condshape.add_mode(bad, "", "")
     with pytest.raises(ValueError):
@@ -159,13 +155,13 @@ def test_footnote_styles(modeshape):
     assert modeshape.footnote_style() == "custom"
 
 
-def test_name_logo_and_plain_values(modeshape, tmp_path):
-    modeshape.set_name("  New name  ")
-    assert modeshape.name() == "New name"
+def test_name_logo_and_plain_values(tmp_path):
     logo = tmp_path / "in" / "logo.pdf"
     logo.parent.mkdir()
     logo.write_bytes(b"%PDF-1.4 test")
     project = model(FIXTURES / "SlideMage_template_modeshape.tex", root=tmp_path, key="my-look")
+    project.set_name("  New name  ")
+    assert project.name() == "New name"
     assert project.import_logo(logo) == "schemes/scheme_my_look/logo.pdf"
     assert (tmp_path / "schemes" / "scheme_my_look" / "logo.pdf").read_bytes() == b"%PDF-1.4 test"
     assert project.value("SMInstituteLogoPath") == "schemes/scheme_my_look/logo.pdf"

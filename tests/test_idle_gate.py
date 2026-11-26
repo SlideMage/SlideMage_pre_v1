@@ -14,9 +14,9 @@ def gate(**kwargs):
     return g
 
 
-def test_idle_means_thirty_seconds_without_input_after_the_start_up_delay():
+def test_idle_delay_and_input_and_load_during_a_sweep():
     g = gate()
-    assert g.reason() == "starting up"
+    assert g.in_front is None and g.reason() == "starting up"
     g.t["now"] = 25
     assert g.reason() == "you are working"
     g.t["now"] = 31
@@ -26,17 +26,12 @@ def test_idle_means_thirty_seconds_without_input_after_the_start_up_delay():
     g.t["now"] = 62
     assert g.allowed()
 
-
-def test_input_and_cpu_load_only_keep_a_job_from_starting_not_the_next_one_once_rendering_is_under_way():
-    g = gate()
-    g.t["now"] = 31
-    assert g.allowed()
     g.note_started()
     g.note_input()
     g._cpu_load = lambda: 0.95
-    g.t["now"] = 40
+    g.t["now"] = 70
     assert g.allowed()                       # a sweep is under way: neither input nor load stops it
-    g.t["now"] = 31 + idle_gate.SWEEP_SECONDS + 1
+    g.t["now"] = 62 + idle_gate.SWEEP_SECONDS + 1
     assert g.reason() == "the computer is busy"
 
 
@@ -108,13 +103,6 @@ def test_nothing_renders_during_a_presentation_not_even_after_render_now():
     assert g.reason() == idle_gate.PRESENTING
     g.presenting = lambda: False
     assert g.allowed()
-
-
-def test_without_a_window_reporting_its_focus_the_input_rule_holds():
-    g = gate()
-    assert g.in_front is None
-    g.t["now"] = 25
-    assert g.reason() == "you are working"
 
 
 def test_in_front_is_the_reason_given_before_what_else_keeps_the_machine_busy():

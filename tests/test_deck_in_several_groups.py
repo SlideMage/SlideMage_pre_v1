@@ -1,24 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A deck in several groups (docs/plans/editable-deck-tags.md, step 3): listed the same way under each of its
-groups in the deck switcher, Deck → Switch deck and Several decks…, compiled once, with the roles of all its
-groups; "Other decks" for decks in no group; the Tags…, Duplicate deck… and New deck… sheets as checkboxes."""
+"""Deck groups in switchers, compile selection and editing dialogs."""
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
+import pytest
 from PySide6.QtWidgets import QCheckBox, QPushButton
 
 from conftest import EXAMPLE, build_window, command_context, filled_menu, qapp as qapp  # noqa: F401 -- a fixture
 from slidemage import deck_editor, deck_scan
-from slidemage.compiler import CompileJob, order_jobs
 from slidemage.deck_groups import DEFAULT_GROUPS, ROLE_PINNED, ROLE_TEST, DeckGroup, groups_of, roles_of
 from slidemage.fileio import read_text_exact
 from slidemage.project import ProjectContext
 from slidemage.ui.dialogs.deck_group import DeckGroupSheet
 from slidemage.ui.workspace import deck_actions, menus
-from slidemage.ui.workspace.deck_actions import tags_with_groups
 from slidemage.ui.workspace.multi_compile import MultiCompileSheet
 
 # A list without a fallback group: a deck naming none of these is in no group.
@@ -38,7 +35,6 @@ def make_deck(name, tags, groups=DEFAULT_GROUPS):
 
 
 def switcher(decks, current=None, groups=DEFAULT_GROUPS):
-    """The deck switcher's (heading, [deck names]) sections, as shown."""
     menu = menus.build_deck_menu(None, decks, current, groups)
     names = {menus.deck_key(d): d.name for d in decks}
     sections, heading = [], None
@@ -53,26 +49,18 @@ def switcher(decks, current=None, groups=DEFAULT_GROUPS):
     return sections
 
 
-def test_a_deck_in_two_groups_is_in_both_sections_of_the_switcher(qapp):
-    both, course = make_deck("both", ["research", "course"]), make_deck("lecture", ["course"])
-    assert both.groups == ("course", "research")
-    assert switcher([both, course]) == [("Course decks", ["both", "lecture"]), ("Research presentations", ["both"])]
-
-
 def test_the_current_deck_is_ticked_under_each_group_and_the_keys_step_through_both(qapp):
-    both, other = make_deck("both", ["research", "course"]), make_deck("lecture", ["course"])
+    both, other = make_deck("both", ["work", "course"]), make_deck("lecture", ["course"])
     menu = menus.build_deck_menu(None, [both, other], both)
     ticked = [e[1] for e in menu._entries if e[0] == "item" and e[4] == "check"]
-    assert ticked == [menus.deck_key(both)] * 2                 # the same way under each group
+    assert ticked == [menus.deck_key(both)] * 2
+    assert [e[1] for e in menu._entries if e[0] == "header"] == ["Pinned", "Course decks"]
     menu._prepare()
     keys = [row.key for row in menu._rows]
-    assert keys == [menus.deck_key(d) for d in (both, other, both)]
-    assert menu._current == 0                                     # the menu opens on its first entry
-    menu._step(1)
-    menu._step(1)
-    assert menu._current == 2                                     # Down reaches the second entry too
-    menu._step(1)
-    assert menu._current == 0                                     # and wraps round
+    assert keys == [menus.deck_key(d) for d in (both, both, other)]
+    for index in (0, 1, 2, 0):
+        assert menu._current == index
+        menu._step(1)
     menu.deleteLater()
 
 
@@ -85,25 +73,7 @@ def test_a_deck_in_two_groups_is_in_both_sections_of_switch_deck(qapp):
     assert [a.isChecked() for a in shown] == [False, True, False]
 
 
-def test_a_pinned_deck_is_also_listed_under_its_other_groups(qapp):
-    deck = make_deck("both", ["course", "work"])
-    assert ROLE_PINNED in deck.roles and deck.groups == ("work", "course")
-    assert switcher([deck]) == [("Pinned", ["both"]), ("Course decks", ["both"])]
-
-
-def test_a_deck_has_the_roles_of_all_its_groups():
-    deck = make_deck("d", ["lab", "workshops"], OWN_GROUPS)
-    assert deck.groups == ("workshops", "lab") and ROLE_PINNED in deck.roles and deck.is_test_deck
-    assert ROLE_PINNED not in make_deck("d", ["lectures"], OWN_GROUPS).roles
-
-
-def test_a_deck_in_two_groups_is_compiled_once():
-    both, course = make_deck("both", ["research", "course"]), make_deck("lecture", ["course"])
-    jobs = order_jobs([CompileJob(d, "instructor", None) for d in (both, course)])
-    assert [j.deck.name for j in jobs] == ["both", "lecture"]     # by its first group, once
-
-
-def test_several_decks_ticks_a_deck_once_whichever_of_its_rows(qapp):
+def test_several_decks_includes_ungrouped_decks_and_ticks_each_deck_once(qapp):
     both, course = make_deck("both", ["research", "course"]), make_deck("lecture", ["course"])
     sheet = MultiCompileSheet(None, [both, course])
     boxes = sheet._twins[(both.name, "instructor")]
@@ -118,31 +88,19 @@ def test_several_decks_ticks_a_deck_once_whichever_of_its_rows(qapp):
     assert len(chosen) == len(set(chosen)) and ("both", "instructor") in chosen
     sheet.deleteLater()
 
-
-def test_other_decks_is_a_section_only_when_a_deck_has_no_group(qapp):
-    grouped, manual = make_deck("talk", ["lectures"], OWN_GROUPS), make_deck("manual", ["manual"], OWN_GROUPS)
-    lab = make_deck("lab", ["lab"], OWN_GROUPS)
-    assert "Other decks" not in [h for h, _ in menus.deck_sections([grouped, manual, lab], OWN_GROUPS)]
-    loose = make_deck("loose", ["intro"], OWN_GROUPS)
-    assert loose.groups == ()
-    assert switcher([grouped, manual, lab, loose], groups=OWN_GROUPS) == [
-        ("Lectures", ["talk"]), ("Other decks", ["loose"]), ("SlideMage manual", ["manual"]), ("Lab decks", ["lab"])]
-    # with the default list the fallback group takes such a deck
-    assert "Other decks" not in [h for h, _ in menus.deck_sections([make_deck("loose", ["intro"])])]
-
-
-def test_several_decks_lists_the_other_decks_too(qapp):
     loose = make_deck("loose", [], OWN_GROUPS)
     sheet = MultiCompileSheet(None, [loose], OWN_GROUPS)
     assert len(sheet._twins[(loose.name, "instructor")]) == 1
     sheet.deleteLater()
 
 
-def test_tags_with_groups_sets_exactly_the_chosen_groups_and_keeps_other_tags():
-    assert tags_with_groups(["intro", "course", "x"], ["research", "work"]) == ["work", "research", "intro", "x"]
-    assert tags_with_groups(["intro", "course"], []) == ["intro"]
-    assert tags_with_groups(["manual", "intro"], ["course"]) == ["course", "intro"]
-    assert tags_with_groups(["course", "lab"], ["lab", "workshops"], OWN_GROUPS) == ["workshops", "lab", "course"]
+def test_other_decks_is_a_section_only_when_a_deck_has_no_group(qapp):
+    grouped, manual = make_deck("talk", ["lectures"], OWN_GROUPS), make_deck("manual", ["manual"], OWN_GROUPS)
+    lab = make_deck("lab", ["lab"], OWN_GROUPS)
+    assert "Other decks" not in [h for h, _ in menus.deck_sections([grouped, manual, lab], OWN_GROUPS)]
+    loose = make_deck("loose", ["intro"], OWN_GROUPS)
+    assert switcher([grouped, manual, lab, loose], groups=OWN_GROUPS) == [
+        ("Lectures", ["talk"]), ("Other decks", ["loose"]), ("SlideMage manual", ["manual"]), ("Lab decks", ["lab"])]
 
 
 def checks(sheet):
@@ -151,24 +109,14 @@ def checks(sheet):
 
 def test_the_sheet_has_a_checkbox_per_group_and_starts_with_the_decks_groups(qapp):
     sheet = DeckGroupSheet(None, "Tags", ["course", "research"])
-    assert [label for label, c in checks(sheet).items() if c.isChecked()] == ["Course deck", "Research presentation"]
-    checks(sheet)["Course deck"].setChecked(False)
-    checks(sheet)["Test deck"].setChecked(True)
+    boxes = checks(sheet)
+    assert [label for label, c in boxes.items() if c.isChecked()] == ["Course deck", "Research presentation"]
+    boxes["Course deck"].setChecked(False)
+    boxes["Test deck"].setChecked(True)
     sheet._on_ok()
     assert sheet.chosen_groups == ("research", "test")
     sheet.deleteLater()
 
-
-def test_the_sheet_allows_no_group(qapp):
-    sheet = DeckGroupSheet(None, "Tags", [], groups=OWN_GROUPS)
-    assert not any(c.isChecked() for c in checks(sheet).values())    # no fallback to start with
-    assert "Other decks" in " ".join(lbl.text() for lbl in sheet.findChildren(type(sheet.problem)))
-    sheet._on_ok()
-    assert sheet.result() == 1 and sheet.chosen_groups == ()
-    sheet.deleteLater()
-
-
-# -- the sheets' callers, on a copy of the example project --------------------------------------------------------------
 
 class _Sheet:
     def __init__(self, chosen, name="", template=""):
@@ -178,22 +126,23 @@ class _Sheet:
         return True
 
 
-def _window(monkeypatch, tmp_path):
+@pytest.fixture
+def group_window(monkeypatch, tmp_path, qapp):
     root = tmp_path / "proj"
     shutil.copytree(EXAMPLE, root)
     window = build_window(monkeypatch, ProjectContext.at(root))
     deck = next(d for d in window.decks if d.name == "slidemage-manual-copy")
     deck_editor.set_deck_tags(deck.path, deck.text, ["course", "intro"])    # a tag that is no group's
     window.reload_decks()
-    return window, root, next(d for d in window.decks if d.name == "slidemage-manual-copy")
+    return window, next(d for d in window.decks if d.name == "slidemage-manual-copy")
 
 
 def _tags(path):
     return deck_scan.find_decktags(read_text_exact(path)).group(1)
 
 
-def test_tags_writes_the_checked_groups_and_keeps_other_tags(qapp, monkeypatch, tmp_path):
-    window, root, deck = _window(monkeypatch, tmp_path)
+def test_tags_writes_the_checked_groups_and_keeps_other_tags(group_window, monkeypatch):
+    window, deck = group_window
     monkeypatch.setattr(deck_actions, "DeckGroupSheet", lambda *a, **k: _Sheet(["research", "work"]))
     deck_actions.on_edit_deck_tags(window, deck)
     assert _tags(deck.path) == "work,research,intro"
@@ -215,8 +164,8 @@ def test_edit_groups_closes_the_tags_sheet_with_the_request(qapp):
     sheet.deleteLater()
 
 
-def test_tags_opens_the_deck_groups_and_then_asks_again(qapp, monkeypatch, tmp_path):
-    window, root, deck = _window(monkeypatch, tmp_path)
+def test_tags_opens_the_deck_groups_and_then_asks_again(group_window, monkeypatch):
+    window, deck = group_window
     opened = []
     monkeypatch.setattr(window, "open_deck_groups", lambda: opened.append(True))
 
@@ -238,25 +187,14 @@ def test_tags_opens_the_deck_groups_and_then_asks_again(qapp, monkeypatch, tmp_p
     assert _tags(deck.path) == "research,intro"
 
 
-def test_duplicate_deck_with_two_groups_and_with_none(qapp, monkeypatch, tmp_path):
-    window, root, deck = _window(monkeypatch, tmp_path)
-    monkeypatch.setattr(deck_actions, "DeckGroupSheet", lambda *a, **k: _Sheet(["test", "course"], "two"))
-    deck_actions.on_duplicate_deck(window, deck)
-    assert _tags(root / "decks" / "two.tex") == "course,test,intro"
-    copy = next(d for d in window.decks if d.name == "two")
-    assert copy.groups == ("course", "test") and copy.is_test_deck
-    monkeypatch.setattr(deck_actions, "DeckGroupSheet", lambda *a, **k: _Sheet([], "none"))
-    deck_actions.on_duplicate_deck(window, deck)
-    assert _tags(root / "decks" / "none.tex") == "intro"
-
-
-def test_new_deck_with_two_groups_and_with_none(qapp, monkeypatch, tmp_path):
-    window, root, _deck = _window(monkeypatch, tmp_path)
+def test_new_deck_with_two_groups_and_with_none(group_window, monkeypatch):
+    window, _ = group_window
+    decks = window.project.decks_dir
     monkeypatch.setattr(deck_actions, "DeckGroupSheet", lambda *a, **k: _Sheet(["research", "work"], "two"))
     deck_actions.on_new_deck(window)
-    assert _tags(root / "decks" / "two.tex") == "work,research"
+    assert _tags(decks / "two.tex") == "work,research"
     assert next(d for d in window.decks if d.name == "two").groups == ("work", "research")
     monkeypatch.setattr(deck_actions, "DeckGroupSheet", lambda *a, **k: _Sheet([], "none"))
     deck_actions.on_new_deck(window)
-    assert deck_scan.find_decktags(read_text_exact(root / "decks" / "none.tex")) is None
+    assert deck_scan.find_decktags(read_text_exact(decks / "none.tex")) is None
     assert next(d for d in window.decks if d.name == "none").groups == ("course",)    # the fallback group

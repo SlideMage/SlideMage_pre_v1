@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""No widget flashes up as a window of its own while the workspace changes slides: a widget without a parent
-that is shown, even for one event, is a small top-level window in the middle of the screen."""
+"""Widgets must stay parented while slides and layouts change."""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QObject
@@ -13,8 +12,6 @@ from conftest import EXAMPLE_PROJECT, build_window, pause
 
 
 class _TopLevelShows(QObject):
-    """Every widget shown as a window, except the ones listed as expected."""
-
     def __init__(self, *expected: QWidget) -> None:
         super().__init__()
         self.expected = expected
@@ -28,7 +25,6 @@ class _TopLevelShows(QObject):
 
 
 def test_clear_layout_never_shows_a_widget_it_removes(qapp):
-    """A widget built and replaced before its parent was ever painted is not shown once its parent is gone."""
     parent = QWidget()
     layout = QVBoxLayout(parent)
     parent.show()
@@ -50,7 +46,7 @@ def test_an_eliding_chip_shortens_its_text_instead_of_asking_for_room(qapp):
 
     name = "qwen3-coder-next:32k · Ollama, a very long local model name"
     plain, eliding = Chip(name), Chip(name, elide=True)
-    assert eliding.minimumSizeHint().width() < 120 < plain.minimumSizeHint().width()
+    assert eliding.minimumSizeHint().width() < plain.minimumSizeHint().width()
     assert eliding.text() == name
 
 

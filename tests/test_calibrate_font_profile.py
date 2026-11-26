@@ -4,7 +4,6 @@
 for, measured in the calibration deck's PDF; a profile holds no number for it to suggest any more. The pure
 parts are tested here; the compile-and-measure run is opt-in (needs LuaLaTeX: SLIDEMAGE_TEX_TESTS=1), like the other
 tests that compile."""
-import importlib.util
 import os
 import shutil
 import subprocess
@@ -13,26 +12,14 @@ from pathlib import Path
 
 import pymupdf
 import pytest
+from conftest import load_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 STRESS = ROOT / "tests" / "fixtures" / "template_stress"
 BS = chr(92)
 
 
-def load(name: str):
-    path = ROOT / "tools" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module          # a dataclass looks its module up
-    sys.path.insert(0, str(path.parent))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(path.parent))
-    return module
-
-
-cal = load("calibrate_font_profile")
+cal = load_tool("calibrate_font_profile")
 
 
 def test_a_profiles_lengths_are_read_in_pt():
@@ -178,7 +165,7 @@ def test_a_shipped_profile_meets_its_hooks(profile, tmp_path):
 def test_the_stress_template_deck_is_clean_against_its_own_margins(tmp_path):
     out = tmp_path / "stress.pdf"
     cal.compile_deck(STRESS, cal.DEFAULT_DECK, "stress-test", None, ROOT / "latex", out)
-    check = load("check_layout")
+    check = load_tool("check_layout")
     doc = pymupdf.open(out)
     info = check.pdf_info(doc)
     assert info["top_margin"] == 50.0 and info["left_margin"] != check.LEFT_MARGIN      # the template's own margins

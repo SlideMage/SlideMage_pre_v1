@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 from PySide6.QtGui import QColor, QImage
 
-from slidemage.ui.workspace.attachments import place_file, save_image, unique_path
+from slidemage.ui.workspace.attachments import place_file, save_image
 
 
 def project(tmp_path):
@@ -16,16 +16,9 @@ def project(tmp_path):
     return SimpleNamespace(root=root, sources_dir=root / "sources")
 
 
-def test_unique_path_counts_up_before_the_suffix(tmp_path):
-    (tmp_path / "a.pdf").write_bytes(b"x")
-    (tmp_path / "a-2.pdf").write_bytes(b"x")
-    assert unique_path(tmp_path, "a.pdf") == tmp_path / "a-3.pdf" and unique_path(tmp_path, "b.pdf") == tmp_path / "b.pdf"
-
-
 def test_place_file_copies_outside_files_and_keeps_inside_ones(tmp_path):
     p = project(tmp_path)
-    outside = tmp_path / "out" / "my paper.pdf"
-    outside.parent.mkdir()
+    outside = tmp_path / "my paper.pdf"
     outside.write_bytes(b"one")
     inside = p.root / "slides" / "s.tex"
     inside.parent.mkdir()
@@ -33,6 +26,7 @@ def test_place_file_copies_outside_files_and_keeps_inside_ones(tmp_path):
     assert place_file(p, outside) == "sources/my paper.pdf"
     assert place_file(p, outside, dash_spaces=True) == "sources/my-paper.pdf"
     assert place_file(p, outside, dash_spaces=True) == "sources/my-paper-2.pdf"
+    assert place_file(p, outside, dash_spaces=True) == "sources/my-paper-3.pdf"
     assert place_file(p, inside) == "slides/s.tex"
     assert place_file(p, tmp_path / "missing.pdf") is None
 

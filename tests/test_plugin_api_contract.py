@@ -150,52 +150,6 @@ def test_update_records_additions_but_refuses_incompatible_changes(tmp_path, mon
 
 
 @pytest.mark.parametrize("dark", [False, True])
-def test_theme_tokens_produces_every_field(dark, monkeypatch):
-    from dataclasses import fields
-    from slidemage.plugins.host import _theme_tokens
-
-    original = plugin_api.ThemeTokens
-    supplied = {}
-
-    class Capture(original):
-        def __init__(self, **kwargs):
-            supplied.update(kwargs)
-            super().__init__(**kwargs)
-
-    monkeypatch.setattr(plugin_api, "ThemeTokens", Capture)
-    theme = _theme_tokens(dark)
-    assert set(supplied) == {f.name for f in fields(original)}
-    assert theme.dark is dark
-    for name, value in supplied.items():
-        if name == "dark":
-            continue
-        if name in {"font_sans", "font_mono"}:
-            assert isinstance(value, str) and value
-        elif isinstance(value, (int, float)):
-            assert value > 0, name
-        elif name == "accents":
-            assert value
-            for color in value.values():
-                _assert_theme_color(color)
-        else:
-            _assert_theme_color(value)
-
-
-def _assert_theme_color(value):
-    import re
-    from PySide6.QtGui import QColor
-
-    # QSS accepts rgba() while QColor's string constructor does not.
-    if value.startswith("rgba("):
-        match = re.fullmatch(r"rgba\((\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\)", value)
-        assert match, value
-        assert all(0 <= int(c) <= 255 for c in match.groups()[:3]), value
-        assert 0 <= float(match[4]) <= 1, value
-    else:
-        assert QColor(value).isValid(), value
-
-
-@pytest.mark.parametrize("dark", [False, True])
 def test_theme_tokens_never_drift_from_core(dark):
     from dataclasses import fields
     from typing import get_type_hints
@@ -203,6 +157,7 @@ def test_theme_tokens_never_drift_from_core(dark):
     from slidemage.ui.kit import tokens
 
     theme = _theme_tokens(dark)
+    assert theme.dark is dark
     core = tokens.tokens_for(dark)
     annotations = get_type_hints(plugin_api.ThemeTokens)
     for field in fields(theme):

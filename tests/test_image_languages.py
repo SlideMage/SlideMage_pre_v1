@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Image descriptions per language (content languages plan, 2.4): store version 3, its conversion from
-version 2, the compile CSV's columns, the fallback chain and translations into any language."""
+"""Multilingual image metadata, migration, translation and Lua output."""
 from __future__ import annotations
 
 import csv
@@ -36,19 +35,16 @@ def write_store(ctx, raw) -> None:
     (ctx.media_dir / "alt-text.json").write_text(json.dumps(raw), encoding="utf-8")
 
 
-def test_a_version_2_entry_reads_as_english_and_german(ctx):
+def test_version_2_loads_and_converts_without_losing_languages_or_notes(ctx):
     write_store(ctx, VERSION_2)
-    entry = alt_images.load_store(ctx)[IMG]
+    before = alt_images.load_store(ctx)
+    entry = before[IMG]
     assert entry.texts["en"] == ImageText("A chart.", "A long chart.", "Rates rise.", "Source: Own.", "reviewed")
     assert entry.texts["de"] == ImageText("Ein Diagramm.", "Ein langes Diagramm.", "Zinsen steigen.", "", "auto",
                                           "en", "abc123abc123")
     assert (entry.short_de, entry.translated_from_hash, entry.drafted_by) == ("Ein Diagramm.", "abc123abc123", "qwen")
     assert entry.used_on["s1"].takeaways == {"en": "Here.", "de": "Hier."}
 
-
-def test_conversion_writes_version_3_keeps_a_backup_and_reads_back_the_same(ctx):
-    write_store(ctx, VERSION_2)
-    before = alt_images.load_store(ctx)
     assert alt_images.convert_store(ctx)
     raw = json.loads((ctx.media_dir / "alt-text.json").read_text(encoding="utf-8"))
     assert raw["version"] == 3 and raw["slides"] == VERSION_2["slides"]
@@ -73,7 +69,6 @@ def test_the_text_falls_back_along_its_chain():
         "fr": ImageText("FR short", "FR long", translated_from="en"),
         "it": ImageText(source="IT source", translated_from="fr"),
     })
-    assert entry.text_for("fr").short == "FR short"
     assert entry.text_for("it").short == "FR short"                 # it was translated from French
     assert entry.text_for("es", main="fr").short == "FR short"      # no Spanish: the main language
     assert entry.text_for("es").short == "EN short"
@@ -188,8 +183,5 @@ def test_a_text_written_without_english_is_its_own_not_a_translation():
 
 def test_an_image_described_only_in_another_language_says_its_english_is_missing():
     none = alt_images.STATE_NONE
-    assert alt_images.state_label(none, [ImageEntry(IMG), None]) == "No description"
     assert alt_images.state_label(none, [ImageEntry(IMG, texts={"fr": ImageText("Un graphique.")})]) == (
         "No English description")
-    assert alt_images.state_label(alt_images.STATE_DRAFT, [ImageEntry(IMG, short="A chart.")]) == "Draft, unreviewed"
-

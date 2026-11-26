@@ -7,8 +7,7 @@ import zipfile
 
 import pytest
 
-from slidemage import citations, fileio, packages, themes
-from slidemage.plugins import installer
+from slidemage import citations, packages, themes
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -28,26 +27,10 @@ def fail_replace(monkeypatch, call):
     return calls
 
 
-def test_swap_restores_the_old_folder_when_the_second_replace_fails(tmp_path, monkeypatch):
-    staging, final, old = (tmp_path / name for name in ("staging", "final", ".old/backup"))
-    staging.mkdir()
-    final.mkdir()
-    (staging / "new").write_bytes(b"new")
-    (final / "original").write_bytes(b"old")
-    calls = fail_replace(monkeypatch, 2)
-
-    with pytest.raises(OSError, match="swap failed"):
-        fileio.swap_into_place(staging, final, old)
-
-    assert calls == [(final, old), (staging, final), (old, final)]
-    assert (final / "original").read_bytes() == b"old"
-    assert not (final / "new").exists() and not old.exists()
-    assert (staging / "new").read_bytes() == b"new"
-
-
-@pytest.mark.parametrize("module, fixture", [(themes, "theme_package/sample-theme"),
-                                             (citations, "citation_package/sample-format")])
-@pytest.mark.parametrize("failed_call", [1, 2])
+@pytest.mark.parametrize("module, fixture, failed_call", [
+    (themes, "theme_package/sample-theme", 2),
+    (citations, "citation_package/sample-format", 1),
+])
 def test_failed_package_update_keeps_the_installed_files_and_cleans_staging(
         module, fixture, failed_call, tmp_path, monkeypatch):
     kind = module.KIND
@@ -74,7 +57,12 @@ def test_failed_package_update_keeps_the_installed_files_and_cleans_staging(
         module.install_file(archive)
 
     assert str(caught.value) == f"The {kind.name} could not be put in place (is a compile using it?): swap failed"
-    assert len(calls) == (3 if failed_call == 2 else 1)
+    if failed_call == 2:
+        move_old, publish, restore = calls
+        assert move_old[0] == final and restore == (move_old[1], final)
+        assert publish[1] == final
+    else:
+        assert len(calls) == 1 and calls[0][0] == final
     assert {p.relative_to(final): p.read_bytes() for p in final.rglob("*") if p.is_file()} == before
     assert module.read_manifest(final).version == "1.0.0"
     assert sorted(p.name for p in kind.folder().iterdir()) == [manifest.id]

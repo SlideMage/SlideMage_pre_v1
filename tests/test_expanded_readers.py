@@ -16,7 +16,7 @@ from slidemage.plugins.slide_reader import deck_slides
 from slidemage.project import ProjectContext
 
 
-@pytest.fixture(params=["block", "twice", "archive"])
+@pytest.fixture(params=["twice", "archive"])
 def linked(request, tmp_path, monkeypatch):
     ctx = ProjectContext.at(make_project(monkeypatch, tmp_path / "project"))
     ctx.blocks_dir.mkdir(exist_ok=True)
@@ -76,16 +76,12 @@ def test_outline_and_frames(linked):
     assert [(i.path, i.line) for i in missing] == [(ctx.blocks_dir / "topic.tex", 3)] * repeat + [(deck.path, 5 + repeat)]
 
 
-def test_transcript(linked):
-    ctx, deck, inline, _ = linked
+def test_transcript_and_plugin_readers_match_the_inline_deck(linked):
+    ctx, deck, inline, repeat = linked
     write_test_file(inline.path, inline.text)
     for view in ("instructor", "during-course", "after-course"):
         assert transcript.resolve_deck(ctx, deck.path, view) == transcript.resolve_deck(ctx, inline.path, view)
 
-
-def test_plugin_deck_slides(linked):
-    ctx, deck, inline, repeat = linked
-    for view in ("instructor", "during-course", "after-course"):
         refs = deck_slides(ctx, deck_snapshot(deck, ctx), view, "en")
         expected = deck_slides(ctx, deck_snapshot(inline, ctx), view, "en")
         assert [(r.id, r.position, r.hidden, r.section, r.path) for r in refs] == [

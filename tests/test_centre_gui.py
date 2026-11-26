@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pymupdf
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QTextCursor
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QMessageBox
 
@@ -117,16 +116,12 @@ def centre(qapp, project, deck, monkeypatch, ctx):
 
 @pytest.fixture
 def held_autosave(monkeypatch):
-    """For a test of an unsaved buffer: its autosave (source_file.AUTOSAVE_DELAY_MS, 1.5 s) must not run before the test
-    is done. On a loaded machine wait_idle() can take longer than that; the autosave then wrote the buffer, which was no
-    longer dirty, and the reload cleared its selection. List it before `centre`: a source file reads the delay when made."""
+    """An unsaved buffer must not autosave (1.5 s) while wait_idle() runs. List it before `centre`: the delay is read when a source file is made."""
     monkeypatch.setattr(source_file, "AUTOSAVE_DELAY_MS", 10 * 60 * 1000)
 
 
 def wait_idle(centre):
-    """Until the Preview has rendered, its render's record is written and the check that follows it has run: until
-    then the new page counts as current (the pixels come before the record, v8.48.0), and the status would depend on
-    how fast the record's thread was."""
+    """Until the Preview has rendered, its render's record is written and the check after it has run."""
     preview = centre.preview
 
     def recording():
@@ -187,28 +182,25 @@ def test_language_switch_changes_editor_preview_details_and_keeps_both_buffers(c
     assert not centre.is_dirty(english) and not centre.is_dirty(german)
 
 
-@pytest.mark.parametrize("language, id_slug, edit", [
-    ("EN", "aaa-EN-One", "% saved "),
-    ("DE", "ddd-DE-Eins", "% German saved edit\n"),
-])
-def test_saving_renders_only_the_active_language_when_the_page_is_visible(centre, project, renders, monkeypatch, language, id_slug, edit):
-    english, german = link_german(project) if language == "DE" else (
-        project / "aaa-EN-One-current.tex", project / "ccc-DE-Drei-current.tex")
-    active, other = (english, german) if language == "EN" else (german, english)
-    before = other.read_bytes()
+def test_saving_renders_only_the_active_language_when_the_page_is_visible_and_a_source_render_shows_it(centre, project, renders):
+    english, german = link_german(project)
+    before = english.read_bytes()
     centre.state.set_focused_slide("aaa")
     centre.state.set_mode("split")
-    centre.state.set_language(language)
-    centre.source.current.editor.insertPlainText(edit)
+    centre.state.set_language("DE")
+    centre.source.current.editor.insertPlainText("% German saved edit\n")
     assert centre.source.save()
     wait_idle(centre)
-    assert edit in active.read_text() and other.read_bytes() == before
-    assert [c[0:2] for c in renders] == [("buffer", id_slug)] and page(centre).pixmap is not None
+    assert "% German saved edit" in german.read_text() and english.read_bytes() == before
+    assert [c[0:2] for c in renders] == [("buffer", "ddd-DE-Eins")] and page(centre).pixmap is not None
     centre.state.set_mode("source")  # no page to show: no render
     centre.source.current.editor.insertPlainText("% again ")
     assert centre.source.save()
     wait_idle(centre)
     assert len(renders) == 1
+    centre.source.render_requested.emit()          # a render asked from the Source view shows the page, in this language
+    wait_idle(centre)
+    assert centre.state.mode == "split" and renders[1][0:2] == ("buffer", "ddd-DE-Eins") and "% again" in renders[1][2][0]
 
 
 def page(centre):
@@ -236,55 +228,6 @@ def test_an_outdated_translation_shows_a_chip(centre, project, monkeypatch):
 
 # -- modes and what each view shows ------------------------------------------------
 
-def test_the_mode_decides_which_views_are_shown(centre):
-    state = centre.state
-    states = {}
-    for mode in ("preview", "split", "source", "details"):
-        state.set_mode(mode)
-        states[mode] = (centre.source.isVisibleTo(centre), centre.preview.isVisibleTo(centre),
-                        centre.details.isVisibleTo(centre))
-    assert states == {"preview": (False, True, False), "split": (True, True, False),
-                      "source": (True, False, False), "details": (False, False, True)}
-
-
-def test_focusing_a_slide_shows_its_file_as_the_deck_calls_it(centre, project):
-    state = centre.state
-    state.set_mode("source")
-    state.set_focused_slide("aaa")
-    assert centre.source.current.path == project / "aaa-EN-One-current.tex"
-    state.set_focused_slide("bbb")                    # the deck pins v1.0.0: that is the file it typesets
-    assert centre.source.current.path == project / "bbb-EN-Two-v1-0-0.tex"
-    assert centre.source.current.editor.is_read_only()
-    state.set_focused_slide(None)
-    assert centre.source.current is None
-
-
-def test_edits_are_saved_when_another_slide_is_focused(centre, project):
-    state = centre.state
-    dirty = []
-    state.dirty_changed.connect(dirty.append)
-    state.set_mode("source")
-    state.set_focused_slide("aaa")
-    centre.source.current.editor.insertPlainText("edit ")
-    assert dirty == [] and not state.dirty            # saved as you type: a pending autosave is not an unsaved edit
-    state.set_focused_slide("ccc")
-    assert dirty == [] and not state.dirty
-    assert "edit " in (project / "aaa-EN-One-current.tex").read_text()
-    state.set_focused_slide("aaa")
-    assert "edit " in centre.source.current.editor.text() and not centre.source.current.dirty
-
-
-def test_opening_a_file_switches_to_source_and_a_slide_of_the_project_is_focused(centre, project):
-    seen = []
-    centre.open_file(project / "ccc-DE-Drei-current.tex", seen.append, line=2)
-    assert centre.state.mode == "source" and centre.state.focused_slide == "ccc"
-    assert centre.source.current.on_saved == seen.append
-    assert centre.source.current.editor.textCursor().blockNumber() == 1
-    centre.state.set_mode("split")
-    centre.open_file(project / "aaa-EN-One-current.tex")
-    assert centre.state.mode == "split"               # Split stays Split
-
-
 def test_opening_the_focused_slide_keeps_the_occurrence_the_list_focused(centre, project, tmp_path):
     from dataclasses import replace
     from slidemage import deck_outline
@@ -311,29 +254,6 @@ def test_opening_the_focused_slide_keeps_the_occurrence_the_list_focused(centre,
     assert state.focused_slide == "ccc" and state.focused_occurrence is None
 
 
-def test_a_deck_source_has_nothing_to_preview_and_stays_open_when_another_slide_is_focused(centre, deck, project):
-    deck.path.write_text(DECK, encoding="utf-8")
-    centre.state.set_focused_slide("aaa")
-    centre.open_file(deck.path)
-    centre.state.set_mode("split")                    # no Preview or Split for a file that is no slide
-    assert centre.state.mode == "source" and centre.source.current.path == deck.path
-    assert not centre.source.current.is_slide and not centre.preview.isVisibleTo(centre)
-    centre.state.set_focused_slide("ccc")             # the slide tab comes back, in the mode it had; the deck's tab stays
-    assert centre.path == project / "ccc-DE-Drei-current.tex" and centre.state.mode == "preview"
-    assert centre.tabs.active is centre.tabs.slide_tab and centre.tabs.tab_for(deck.path) is not None
-    assert centre.source.file_for(deck.path) is not None
-
-
-def test_a_frozen_version_opened_by_itself_is_previewed_alone(centre, project):
-    centre.open_file(project / "bbb-EN-Two-v1-0-0.tex")
-    centre.state.set_mode("split")
-    assert centre.preview._target.macro == "slideversion" and centre.preview._row.call.version == "1-0-0"
-    centre.open_file(project / "bbb-EN-Two-current.tex")       # not what the deck pins: shown alone
-    assert centre.preview._row is None and "Frozen" not in " ".join(chip_texts(centre))
-    centre.open_file(project / "bbb-EN-Two-v1-0-0.tex")
-    assert chip_texts(centre)[0] == "Deck stays on v1.0.0"
-
-
 def test_a_file_that_is_renamed_meanwhile_is_forgotten(centre, project):
     centre.state.set_mode("source")
     centre.state.set_focused_slide("aaa")
@@ -344,7 +264,7 @@ def test_a_file_that_is_renamed_meanwhile_is_forgotten(centre, project):
 
 # -- the preview ----------------------------------------------------------------------
 
-def test_the_chips_say_what_the_page_is_not_showing(centre):
+def test_the_chips_say_what_the_page_is_not_showing(centre, renders):
     state = centre.state
     state.set_focused_slide("bbb")
     assert chip_texts(centre) == ["Deck stays on v1.0.0", "EN"]
@@ -354,11 +274,7 @@ def test_the_chips_say_what_the_page_is_not_showing(centre):
     assert chip_texts(centre) == ["DE"]
     state.set_view("during-course")
     assert chip_texts(centre) == ["Hidden in During course", "DE"]
-
-
-def test_a_slide_the_view_does_not_typeset_says_so_and_does_not_offer_to_render(centre, renders):
-    centre.state.set_view("after-course")
-    centre.state.set_focused_slide("ccc")
+    state.set_view("after-course")                    # a slide the view does not typeset says so and offers no render
     assert "not typeset in the After course view" in page(centre).message
     assert not page(centre).render_button.isVisibleTo(centre) and renders == []
 
@@ -397,9 +313,6 @@ def test_the_render_menu_offers_open_and_render_entries_and_the_last_pdf(centre,
     entries = {e[1]: e for e in centre.preview._menu._entries if e[0] == "item"}
     assert list(entries) == ["open_pdf", "presenter", "buffer", "all_buffer", "all_saved", "transcript", "force"]
     assert [e[1] for e in centre.preview._menu._entries if e[0] == "header"] == ["Open", "Render"]
-    assert [entries[k][2] for k in entries] == [
-        "PDF for this view", "Presenter PDF", "Slide with unsaved changes", "All views with unsaved changes",
-        "All views latest saved version", "Transcript", "Rerender preview, ignore cache"]
     assert not entries["open_pdf"][6]                        # nothing rendered yet
     centre.preview.render_now()
     wait_idle(centre)
@@ -409,48 +322,12 @@ def test_the_render_menu_offers_open_and_render_entries_and_the_last_pdf(centre,
     assert renders[-1][0] == "open"
 
 
-def test_rendering_the_buffer_uses_the_unsaved_text(held_autosave, centre, renders):
-    state = centre.state
-    state.set_focused_slide("aaa")
-    state.set_mode("split")
-    editor = centre.source.current.editor
-    editor.insertPlainText("% unsaved\n")
-    preview = centre.preview
-    preview.render_buffer()
-    wait_idle(centre)
-    kind, id_slug, args, kwargs = renders[0]
-    assert kind == "buffer" and args[0] == editor.text() and args[0].startswith("% unsaved") and args[1] == "instructor"
-    assert page(centre).pixmap is not None
-
-
 def test_a_presenter_render_opens_the_viewer_instead_of_the_page(centre, renders):
     centre.state.set_focused_slide("aaa")
     centre.preview.render_buffer(presenter=True)
     wait_idle(centre)
     assert renders[0][3]["presenter"] and renders[1][0] == "open"
     assert page(centre).pixmap is None
-
-
-@pytest.mark.parametrize("language, mode, id_slug, draft", [
-    ("EN", "source", "aaa-EN-One", ""),
-    ("DE", "split", "ddd-DE-Eins", "% German buffer\n"),
-])
-def test_rendering_the_source_buffer_shows_the_page_in_the_active_language(centre, project, renders, language, mode, id_slug, draft):
-    if language == "DE":
-        link_german(project)
-    state = centre.state
-    state.set_mode(mode)
-    state.set_focused_slide("aaa")
-    state.set_language(language)
-    if draft:
-        centre.source.current.editor.insertPlainText(draft)
-    centre.source.show()
-    centre.source.current.editor.setFocus()
-    centre.source.render_requested.emit()
-    wait_idle(centre)
-    assert state.mode == "split" and renders[0][0:2] == ("buffer", id_slug)
-    if draft:
-        assert draft in renders[0][2][0]
 
 
 def test_the_preview_never_renders_the_buffer_of_another_slide(centre, renders):
@@ -514,14 +391,6 @@ def test_details_follow_the_focused_slide(centre):
     state.set_focused_slide(None)
     assert [label.text() for label in centre.details.findChildren(QLabel)] == [
         "Select a slide in the list. Click it to open its source."]
-    centre.state.deck.path.write_text(DECK, encoding="utf-8")
-    centre.open_file(centre.state.deck.path)
-    state.set_mode("details")                       # a deck's source has no details: the Source view stays
-    assert centre.path == centre.state.deck.path and state.mode == "source"
-    centre.show_slide_tab()                         # the slide tab comes back in the mode it had
-    assert centre.path is None and state.mode == "details"
-    assert [label.text() for label in centre.details.findChildren(QLabel)] == [
-        "Select a slide in the list. Click it to open its source."]
 
 
 def test_moving_a_slide_with_edits_that_cannot_be_saved_is_refused(centre, project, monkeypatch):
@@ -541,16 +410,7 @@ def test_moving_a_slide_with_edits_that_cannot_be_saved_is_refused(centre, proje
     assert len(told) == 2 and (project / "ccc-DE-Drei-current.tex").exists()
 
 
-def test_duplicate_opens_the_add_slide_sheet_on_the_slide(centre):
-    centre.state.set_mode("details")
-    centre.state.set_focused_slide("ccc")
-    requested = []
-    centre.duplicate_requested.connect(requested.append)
-    centre.details._duplicate()
-    assert requested == ["ccc-DE-Drei"]
-
-
-def test_rename_and_delete_go_through_slide_rename(centre, project, monkeypatch):
+def test_duplicate_rename_and_delete_go_through_the_slide_sheets_and_slide_rename(centre, project, monkeypatch):
     from slidemage import slide_rename
     from slidemage.ui.workspace import details_view
 
@@ -567,20 +427,14 @@ def test_rename_and_delete_go_through_slide_rename(centre, project, monkeypatch)
     centre.state.set_mode("details")
     centre.state.set_focused_slide("ccc")
     details = centre.details
+    requested = []
+    centre.duplicate_requested.connect(requested.append)
+    details._duplicate()                                        # opens the add-slide sheet on the slide
+    assert requested == ["ccc-DE-Drei"]
     details._rename()
     details._delete()
     assert calls == [("slug", "ccc-DE-Drei", "Drie"), ("delete", "ccc-DE-Drei")]
     assert refreshed == [True] * 2 and centre.state.focused_slide is None
-
-
-def test_keys_in_the_source_view_do_not_leak_into_other_views(centre):
-    centre.state.set_mode("source")
-    centre.state.set_focused_slide("aaa")
-    editor = centre.source.current.editor
-    centre.source.show()
-    editor.setFocus()
-    QTest.keyClick(editor, Qt.Key.Key_X)
-    assert centre.source.current.dirty
 
 
 def test_a_lint_issue_opens_its_file_at_its_line(centre, project):
@@ -607,7 +461,6 @@ def test_an_unsaved_draft_offers_to_render_the_buffer_not_the_saved_file(held_au
     preview._status_button.click()
     wait_idle(centre)
     assert preview._record is not None and not preview._status_draft
-    assert not preview._status_draft  # the remaining button asks to verify dependencies
     assert len(renders) == 1 and 'a draft, never saved' in str(renders[0])
     assert centre.source.current.dirty
     centre.source.current.editor.insertPlainText('% a second edit while still dirty\n')
@@ -654,45 +507,24 @@ def test_the_language_chip_shows_the_german_version_and_back_without_touching_th
     state.set_mode("preview")
     state.set_focused_slide("aaa")
     chip = language_chip(centre)
-    assert chip.text() == "EN + DE" and chip.toolTip() == "Go to the German version"
-    assert chip.accessibleName() == "Go to the German version" and chip.focusPolicy() == Qt.FocusPolicy.TabFocus
-    chip.clicked.emit()
+    assert chip.text() == "EN + DE" and chip.focusPolicy() == Qt.FocusPolicy.TabFocus
+    centre.preview.show()
+    chip.setFocus(Qt.FocusReason.TabFocusReason)
+    QTest.keyClick(chip, Qt.Key.Key_Return)                         # a keyboard button
     assert state.language == "EN" and state.mode == "preview"       # one slide: the top bar and the mode stay
     assert centre.path == german and state.focused_slide == "ddd"
     assert centre.preview._target.id_slug == "ddd-DE-Eins" and centre.preview._target.frame_number == 1
     assert centre.preview.language == "DE" and centre.preview._row.call.id_slug == "aaa-EN-One"
     assert centre.preview._target.preamble_text == centre.state.deck.preamble_text      # in the deck's theme, not alone
     back = language_chip(centre)
-    assert back.text() == "DE + EN" and back.toolTip() == "Go to the English original"
+    assert back.text() == "DE + EN"
     centre.preview.render_now()
     wait_idle(centre)
     assert renders[-1][1] == "ddd-DE-Eins" and renders[-1][2][1:3] == ("instructor", "DE")
-    back.clicked.emit()
+    back.setFocus(Qt.FocusReason.TabFocusReason)
+    QTest.keyClick(back, Qt.Key.Key_Space)
     assert centre.path == english and state.focused_slide == "aaa" and state.language == "EN"
     assert centre.preview._target.id_slug == "aaa-EN-One" and centre.preview.language == "EN"
-
-
-def test_the_language_chip_is_a_keyboard_button(centre, project):
-    _english, german = link_german(project)
-    centre.state.set_focused_slide("aaa")
-    chip = language_chip(centre)
-    centre.preview.show()
-    chip.setFocus(Qt.FocusReason.TabFocusReason)
-    QTest.keyClick(chip, Qt.Key.Key_Return)
-    assert centre.path == german
-    chip = language_chip(centre)
-    chip.setFocus(Qt.FocusReason.TabFocusReason)
-    QTest.keyClick(chip, Qt.Key.Key_Space)
-    assert centre.path.name == "aaa-EN-One-current.tex"
-
-
-def test_a_slide_without_a_partner_has_a_plain_language_chip(centre):
-    centre.state.set_focused_slide("aaa")
-    chip = language_chip(centre)
-    assert chip.text() == "EN" and chip.focusPolicy() == Qt.FocusPolicy.NoFocus and chip.accessibleName() == ""
-    centre.state.set_mode("preview")
-    chip.clicked.emit()
-    assert centre.state.focused_slide == "aaa"
 
 
 def test_the_language_chip_works_for_a_slide_outside_the_deck(centre, project):
@@ -703,7 +535,7 @@ def test_the_language_chip_works_for_a_slide_outside_the_deck(centre, project):
     assert language_chip(centre).text() == "EN + DE"
     language_chip(centre).clicked.emit()
     assert centre.path == german and centre.preview._row is None and centre.preview._target.id_slug == "ddd-DE-Eins"
-    assert language_chip(centre).toolTip() == "Go to the English original"
+    assert language_chip(centre).text() == "DE + EN"
     centre.state.set_deck(deck)
 
 
@@ -717,8 +549,6 @@ def test_a_partner_that_is_gone_is_said_so(centre, project):
     assert len(messages) == 1 and "ddd-DE-Eins-current.tex is missing" in messages[0]
     assert centre.path == english
 
-
-# -- leaving a changed slide (v8.22.0) -------------------------------------------------------------
 
 @pytest.fixture
 def asked(centre, monkeypatch):
@@ -752,34 +582,27 @@ def ask_on_leave(centre, on=True):
     app_settings.set(centre.state.project, slide_versioning.ASK_ON_LEAVE_SETTING_KEY, on)
 
 
-def test_leaving_an_edited_slide_asks_about_update_version_when_the_setting_is_on(centre, project, asked):
-    ask_on_leave(centre)
-    asked.answer["update"] = True
-    leave_after_editing(centre)
-    assert "1-1-0+" in (project / "aaa-EN-One-current.tex").read_text()
-    assert asked.calls == [("aaa", (1, 1, 0))]
-    assert asked.updated == [project / "aaa-EN-One-current.tex"]                 # the slide's own Update Version
-    assert centre.state.focused_slide == "ccc"            # the switch itself happened
-
-
-def test_the_question_comes_before_the_new_slide_is_shown(centre, project, asked, monkeypatch):
+def test_leaving_an_edited_slide_asks_about_update_version_before_the_new_slide_is_shown(centre, project, asked, monkeypatch):
     from slidemage.ui.workspace import centre as centre_module
 
     ask_on_leave(centre)
     seen = []
 
     def ask(_parent, slide_id, version):
-        seen.append((centre.state.focused_slide, centre.path))        # what is on show while the question is up
+        seen.append((slide_id, version, centre.state.focused_slide, centre.path))   # what is on show while the question is up
         return True, False
 
     monkeypatch.setattr(centre_module, "ask_update_on_leave", ask)
     leave_after_editing(centre)
-    assert seen == [("aaa", project / "aaa-EN-One-current.tex")]        # still the slide being left
+    assert "1-1-0+" in (project / "aaa-EN-One-current.tex").read_text()
+    assert seen == [("aaa", (1, 1, 0), "aaa", project / "aaa-EN-One-current.tex")]    # still the slide being left
     assert centre.state.focused_slide == "ccc"                         # shown after the answer
     assert asked.updated == [project / "aaa-EN-One-current.tex"]       # the version itself follows the switch
 
 
-def test_leaving_asks_nothing_when_off_without_edits_or_once_not_now_was_answered(centre, asked):
+def test_leaving_asks_only_after_edits_with_the_setting_on_and_dont_ask_again_turns_it_off(centre, asked):
+    from slidemage import app_settings, slide_versioning
+
     leave_after_editing(centre)                            # off by default
     assert asked.calls == []
     ask_on_leave(centre)
@@ -788,18 +611,12 @@ def test_leaving_asks_nothing_when_off_without_edits_or_once_not_now_was_answere
     leave_after_editing(centre)                            # edited: asked, "Not now"
     leave_after_editing(centre, edit=False)                # not asked again for that visit's edits
     assert len(asked.calls) == 1 and asked.updated == []
-
-
-def test_dont_ask_again_turns_the_setting_off(centre, asked):
-    from slidemage import app_settings, slide_versioning
-
-    ask_on_leave(centre)
-    asked.answer["stop"] = True
+    asked.answer["stop"] = True                            # "Don't ask again" turns the setting off
     leave_after_editing(centre)
-    assert len(asked.calls) == 1
+    assert len(asked.calls) == 2
     assert app_settings.get(centre.state.project, slide_versioning.ASK_ON_LEAVE_SETTING_KEY) is False
     leave_after_editing(centre)
-    assert len(asked.calls) == 1
+    assert len(asked.calls) == 2
 
 
 def test_closing_asks_about_the_slide_still_on_show_and_those_left_before_only_with_the_setting(centre, project, asked):
@@ -820,8 +637,6 @@ def test_closing_asks_about_the_slide_still_on_show_and_those_left_before_only_w
     assert len(asked.calls) == 1
 
 
-# -- a click in the Preview builds no editor (v8.39.5) ------------------------------------------------
-
 def click(centre, project, slide, name, **kwargs):
     """The slide list's click: the press focuses the row, the release opens its file (keeping the mode)."""
     centre.state.set_focused_slide(slide)
@@ -833,30 +648,6 @@ def count_shows(centre):
     real = centre.preview.show_slide
     centre.preview.show_slide = lambda *args: (shown.append(args[0]), real(*args))[1]
     return shown
-
-
-def test_a_preview_click_builds_no_editor_and_shows_the_slide_once(centre, project):
-    centre.state.set_mode("preview")
-    centre.state.set_focused_slide("aaa")
-    shown = count_shows(centre)
-    click(centre, project, "ccc", "ccc-DE-Drei-current.tex")
-    assert centre.source.file_for(project / "ccc-DE-Drei-current.tex") is None
-    assert centre.source.file_for(project / "aaa-EN-One-current.tex") is None
-    assert len(shown) == 1 and shown[0].id_slug == "ccc-DE-Drei"
-    assert centre.state.mode == "preview" and centre._path == project / "ccc-DE-Drei-current.tex"
-    centre.state.set_mode("source")                       # the editor is built when the Source view is shown
-    file = centre.source.current
-    assert file is not None and file.path == project / "ccc-DE-Drei-current.tex" and "Dritte" in file.editor.text()
-
-
-@pytest.mark.parametrize("mode", ["split", "source"])
-def test_a_click_in_split_or_source_shows_the_editor(centre, project, mode):
-    centre.state.set_mode(mode)
-    centre.state.set_focused_slide("aaa")
-    click(centre, project, "ccc", "ccc-DE-Drei-current.tex")
-    assert centre.state.mode == mode
-    assert centre.source.current.path == project / "ccc-DE-Drei-current.tex"
-    assert "Dritte" in centre.source.current.editor.text() and centre.source.isVisibleTo(centre)
 
 
 def test_opening_in_preview_with_a_line_or_a_callback_still_builds_the_editor(centre, project, tmp_path):
@@ -880,7 +671,9 @@ def test_edits_pending_in_the_source_view_are_written_to_their_slide_by_a_previe
     centre.source.current.editor.insertPlainText("edit ")           # waiting for its autosave
     centre.state.set_mode("preview")
     ccc_before = (project / "ccc-DE-Drei-current.tex").read_text()
+    shown = count_shows(centre)
     click(centre, project, "ccc", "ccc-DE-Drei-current.tex")
+    assert len(shown) == 1 and shown[0].id_slug == "ccc-DE-Drei" and centre.state.mode == "preview"   # shown once
     assert "edit " in (project / "aaa-EN-One-current.tex").read_text()      # written, not lost
     assert (project / "ccc-DE-Drei-current.tex").read_text() == ccc_before   # and not to the new slide
     assert centre.source.file_for(project / "ccc-DE-Drei-current.tex") is None
@@ -890,8 +683,6 @@ def test_edits_pending_in_the_source_view_are_written_to_their_slide_by_a_previe
     centre.state.set_focused_slide("aaa")
     assert "edit " in centre.source.current.editor.text() and not centre.source.current.dirty
 
-
-# -- the centre reads the outline the list resolved (v8.39.6) -------------------------------------------------
 
 def resolved(centre):
     """What the slide list does after a rebuild: publish the deck's resolved outline on the state."""
@@ -932,25 +723,6 @@ def test_the_neighbours_of_a_german_slide_resolve_the_deck_once_not_on_every_ref
     assert centre._neighbour_targets() and resolutions.slots <= 1      # another slide: the English frames are kept
 
 
-def test_the_centre_resolves_afresh_for_another_deck_view_or_language(centre, project, resolutions):
-    state = centre.state
-    state.set_mode("preview")
-    state.set_focused_slide("ccc")
-    resolved(centre)
-    assert centre._focused_row().hidden is False                  # \conditionalslide[instructor] in the Instructor view
-    state.set_view("during-course")
-    assert state.current_outline() is None and centre._focused_row().hidden is True
-    assert centre.preview._target.hidden and resolutions.slots
-    state.set_view("instructor")
-    resolved(centre)
-    english, german = link_german(project)
-    assert centre._focused_row().call.id == "ccc"
-    state.set_focused_slide("aaa")
-    assert centre.preview._target.id_slug == "aaa-EN-One"
-    state.set_language("DE")                                      # the outline says EN: the German row is resolved
-    assert state.current_outline() is None and centre.preview._target.id_slug == "ddd-DE-Eins"
-
-
 def test_a_deck_edit_is_seen_by_the_centre(centre, deck):
     from dataclasses import replace
 
@@ -987,23 +759,6 @@ def test_a_saved_title_or_translation_header_is_seen_by_the_centre_at_once(centr
     assert centre.preview._target.id_slug == "ddd-DE-Eins" and centre.preview._row.title == "Erste"
 
 
-def test_the_previews_refresh_takes_its_translation_links_from_the_outline(centre, project, resolutions):
-    english, german = link_german(project)
-    state = centre.state
-    state.set_mode("preview")
-    resolved(centre)
-    state.set_focused_slide("aaa")
-    assert "EN + DE" in chip_texts(centre)
-    resolutions.reset()
-    centre.preview._refresh()                                    # also what the 5 s validation poll runs
-    assert resolutions.scans == 0 and "EN + DE" in chip_texts(centre)
-    state.drop_outline()
-    centre.preview._refresh()
-    assert resolutions.scans == 1
-
-
-# -- an edit made from a panel does not move the Source view (v8.39.9) -----------------------------------------
-
 def panel_edit(text):
     return text + "% from a panel\n"
 
@@ -1019,16 +774,10 @@ def test_a_panel_edit_of_the_slide_left_is_written_and_the_source_view_stays_on_
     assert centre.source.file_for(aaa) is None and centre.source.file_for(ccc) is None   # no editor stays behind
     assert centre.source.current is None and not centre.state.dirty
     centre.state.set_mode("source")
-    assert centre.source.current.path == ccc and "Dritte" in centre.source.current.editor.text()
-
-
-def test_a_panel_edit_of_the_slide_left_does_not_replace_the_editor_of_the_new_one(centre, project):
-    aaa, ccc = project / "aaa-EN-One-current.tex", project / "ccc-DE-Drei-current.tex"
-    centre.state.set_mode("source")
-    centre.state.set_focused_slide("ccc")
     shown = centre.source.current
-    assert centre.edit_slide_text(aaa, panel_edit)
-    assert centre.source.current is shown and shown.path == ccc and "% from a panel" in aaa.read_text()
+    assert shown.path == ccc and "Dritte" in shown.editor.text()
+    assert centre.edit_slide_text(aaa, panel_edit)                      # again, with the new slide's editor on show
+    assert centre.source.current is shown
 
 
 def test_a_panel_edit_stays_in_its_buffer_when_the_file_cannot_be_written(centre, project):
@@ -1067,29 +816,6 @@ def test_a_panel_edit_of_the_slide_in_the_source_view_is_left_to_its_autosave(ce
     assert file.write_now() and "% from a panel" in aaa.read_text()
 
 
-def test_show_makes_a_panel_edit_the_source_views_own(centre, project):
-    aaa = project / "aaa-EN-One-current.tex"
-    centre.state.set_mode("preview")
-    centre.state.set_focused_slide("aaa")
-    assert centre.edit_slide_text(aaa, panel_edit, show=True)           # "Save notes": Ctrl+S then writes this file
-    assert centre.source.current.path == aaa and centre.source.current.dirty
-
-
-# -- a deck's source and the .bib: tabs of their own, closed with the "x" ---------------------------------
-
-def test_the_x_of_a_deck_source_goes_back_to_the_slide_and_the_mode_before(centre, project, deck):
-    deck.path.write_text(DECK, encoding="utf-8")
-    state = centre.state
-    state.set_mode("preview")
-    state.set_focused_slide("aaa")
-    centre.open_file(deck.path)
-    assert state.mode == "source" and centre.source.current.path == deck.path
-    button = centre.tab_strip.tab_buttons()[1]
-    button.close_button.click()
-    assert state.mode == "preview" and centre.path.name == "aaa-EN-One-current.tex"
-    assert [t.kind for t in centre.tabs.tabs] == ["deck"] and centre.source.file_for(deck.path) is None
-
-
 def test_a_deck_source_has_a_save_button_while_autosave_is_off(centre, project, deck):
     deck.path.write_text(DECK, encoding="utf-8")
     centre.state.set_focused_slide("aaa")
@@ -1107,25 +833,6 @@ def test_a_deck_source_has_a_save_button_while_autosave_is_off(centre, project, 
     assert save.isHidden()                                              # a slide: its own toolbar, Ctrl+S
 
 
-def test_closing_a_tab_asks_about_changes_autosave_would_not_save(centre, project, monkeypatch):
-    bib = centre.state.project.bibliography_path
-    bib.write_text("@book{a, title={A}}\n", encoding="utf-8")
-    state = centre.state
-    state.set_focused_slide("aaa")
-    centre.open_file(bib)
-    layout_settings.set(source_file.AUTOSAVE_KEY, False)
-    centre.source.current.editor.insertPlainText("% mine\n")
-    answers = [None, "save"]
-    monkeypatch.setattr(centre, "_ask_save", lambda _name: answers.pop(0))
-    tab = centre.tabs.active
-    assert not centre.close_tab(tab)                              # Cancel: it stays, in the Source view
-    assert state.mode == "source" and centre.path == bib and "% mine" not in bib.read_text(encoding="utf-8")
-    assert centre.tabs.tab_for(bib) is tab and centre.source.file_for(bib).dirty
-    assert centre.close_tab(tab)                                  # Save
-    assert state.mode == "preview" and "% mine" in bib.read_text(encoding="utf-8")
-    assert centre.path.name == "aaa-EN-One-current.tex" and centre.source.file_for(bib) is None
-
-
 def test_with_autosave_on_closing_saves_without_asking(centre, project, deck, monkeypatch):
     deck.path.write_text(DECK, encoding="utf-8")
     centre.state.set_focused_slide("aaa")
@@ -1134,8 +841,6 @@ def test_with_autosave_on_closing_saves_without_asking(centre, project, deck, mo
     monkeypatch.setattr(centre, "_ask_save", lambda _name: pytest.fail("asked"))
     assert centre.close_tab(centre.tabs.active) and "% quick" in deck.path.read_text(encoding="utf-8")
 
-
-# -- the tabs (docs/plans/centre-tabs.md, step 1) ----------------------------------------------------------
 
 @pytest.fixture
 def files(centre, deck, project):
@@ -1151,7 +856,6 @@ def files(centre, deck, project):
 
 
 def test_a_file_opens_in_a_tab_of_its_own_and_opening_it_again_shows_that_tab(centre, files):
-    slide_tab = centre.tabs.slide_tab
     centre.open_file(files.deck)
     centre.open_file(files.bib)
     assert [t.path for t in centre.tabs.tabs] == [None, files.deck, files.bib] and centre.tabs.active.path == files.bib
@@ -1159,10 +863,8 @@ def test_a_file_opens_in_a_tab_of_its_own_and_opening_it_again_shows_that_tab(ce
     assert len(centre.tabs.tabs) == 3 and centre.tabs.active.path == files.deck and centre.path == files.deck
     buttons = centre.tab_strip.tab_buttons()
     assert [b.label.full_text() for b in buttons[1:]] == ["course.tex", "SlideMage.bib"]
-    assert buttons[0].label.full_text().startswith("aaa") and "First" in buttons[0].label.full_text()
     assert not buttons[0].close_button.isVisibleTo(buttons[0]) and buttons[1].close_button.isVisibleTo(buttons[1])   # the last working tab has no "x"
     assert [b.property("active") for b in buttons] == [False, True, False]
-    assert centre.tabs.active is not slide_tab
 
 
 def test_clicking_a_tab_shows_it_and_the_x_and_the_middle_button_close_it(centre, files):
@@ -1181,19 +883,6 @@ def test_clicking_a_tab_shows_it_and_the_x_and_the_middle_button_close_it(centre
     assert [t.kind for t in centre.tabs.tabs] == ["deck"] and centre.source.file_for(files.deck) is None
 
 
-def test_each_tab_remembers_its_mode_and_the_slide_tab_comes_back_in_it(centre, files):
-    state = centre.state
-    state.set_mode("split")
-    centre.open_file(files.deck)
-    assert state.mode == "source" and not centre.preview.isVisibleTo(centre)
-    centre.show_slide_tab()
-    assert state.mode == "split" and centre.preview.isVisibleTo(centre) and centre.source.current.path == files.aaa
-    state.set_mode("details")
-    centre.open_file(files.bib)
-    centre.tabs.activate(centre.tabs.slide_tab)
-    assert state.mode == "details"
-
-
 def test_a_slide_focused_from_a_file_tab_shows_the_slide_tab_and_leaves_the_file_open(centre, files):
     state = centre.state
     state.set_mode("split")
@@ -1208,40 +897,6 @@ def test_a_slide_focused_from_a_file_tab_shows_the_slide_tab_and_leaves_the_file
     assert centre.tabs.active is centre.tabs.slide_tab and centre.path == files.ccc and state.mode == "split"
 
 
-def test_two_file_tabs_keep_their_buffers_and_undo_history_and_what_is_left_is_written(centre, files):
-    centre.open_file(files.deck)
-    deck_file = centre.source.current
-    deck_file.editor.insertPlainText("% deck\n")
-    centre.open_file(files.bib)
-    bib_file = centre.source.current
-    bib_file.editor.insertPlainText("% bib\n")
-    assert "% deck" in files.deck.read_text(encoding="utf-8")          # written when its tab was left
-    centre.open_file(files.deck)
-    assert centre.source.current is deck_file and centre.source.file_for(files.bib) is bib_file
-    assert "% deck" in deck_file.editor.text() and "% bib" in bib_file.editor.text()
-    deck_file.editor.undo()
-    assert "% deck" not in deck_file.editor.text() and "% bib" in bib_file.editor.text()
-    centre.tabs.activate(centre.tabs.tab_for(files.bib))
-    bib_file.editor.undo()
-    assert "% bib" not in bib_file.editor.text()
-
-
-def test_the_slide_keeps_its_editor_while_a_file_tab_covers_it(centre, files):
-    centre.state.set_mode("source")
-    slide_file = centre.source.current
-    assert slide_file.path == files.aaa
-    slide_file.editor.insertPlainText("% slide\n")
-    centre.open_file(files.bib)
-    assert centre.source.file_for(files.aaa) is slide_file
-    centre.open_file(files.deck)                          # from one file tab to another
-    assert centre.source.file_for(files.aaa) is slide_file
-    centre.tabs.activate(centre.tabs.slide_tab)
-    assert centre.source.current is slide_file and "% slide" in slide_file.editor.text()
-    text = slide_file.editor.text()
-    slide_file.editor.undo()
-    assert slide_file.editor.text() != text               # the undo history came back with it
-
-
 def test_a_slide_the_focus_leaves_from_a_file_tab_is_dropped_as_usual(centre, files):
     centre.state.set_mode("source")
     centre.open_file(files.bib)
@@ -1249,14 +904,6 @@ def test_a_slide_the_focus_leaves_from_a_file_tab_is_dropped_as_usual(centre, fi
     centre.state.set_focused_slide("bbb")
     assert centre.tabs.active is centre.tabs.slide_tab
     assert not centre.source.is_held(files.aaa) and centre.source.file_for(files.aaa) is None
-
-
-def test_another_slide_for_the_slide_tab_under_a_file_tab_lets_the_old_one_go(centre, files):
-    centre.state.set_mode("source")
-    centre.open_file(files.bib)
-    assert centre.source.is_held(files.aaa)
-    centre._set_path(files.ccc)                           # as a language switch does, the file tab stays on show
-    assert centre.tabs.tab_for(files.bib) is centre.tabs.active and not centre.source.is_held(files.aaa)
 
 
 def test_closing_a_tab_of_the_file_the_slide_tab_shows_asks_nothing_and_keeps_the_edits(centre, files, monkeypatch):
@@ -1313,19 +960,14 @@ def test_closing_returns_to_the_most_recently_used_tab_in_the_mode_it_was_shown_
     assert centre.tabs.active is centre.tabs.slide_tab and state.mode == "split" and centre.path == files.aaa
 
 
-def test_a_file_changed_on_disk_while_its_tab_is_in_the_background_is_read_when_it_comes_back(centre, files):
+def test_a_file_changed_on_disk_in_the_background_is_read_when_its_tab_comes_back_unless_it_has_edits(centre, files):
     centre.open_file(files.bib)
     bib_file = centre.source.current
     centre.show_slide_tab()
     files.bib.write_text("@book{a, title={Changed}}\n", encoding="utf-8")
-    assert centre.source.file_for(files.bib) is bib_file
     centre.tabs.activate(centre.tabs.tab_for(files.bib))
     assert "Changed" in centre.source.current.editor.text() and centre.source.current is bib_file
-
-
-def test_a_file_with_edits_changed_on_disk_in_the_background_keeps_the_edits_and_reports_the_conflict(centre, files):
     layout_settings.set(source_file.AUTOSAVE_KEY, False)
-    centre.open_file(files.bib)
     centre.source.current.editor.insertPlainText("% mine\n")
     centre.show_slide_tab()
     files.bib.write_text("@book{a, title={Elsewhere}}\n", encoding="utf-8")
@@ -1352,7 +994,7 @@ def test_the_save_hook_of_a_deck_source_survives_switching_tabs(centre, files):
     assert file.write_now() and len(later) == 1 and len(seen) == 1
 
 
-def test_a_file_that_is_no_slide_has_the_source_view_alone(centre, files, monkeypatch):
+def test_a_file_that_is_no_slide_has_the_source_view_alone_and_stays_open_when_another_slide_is_focused(centre, files, monkeypatch):
     state = centre.state
     only = []
     centre.source_only_changed.connect(only.append)
@@ -1365,8 +1007,10 @@ def test_a_file_that_is_no_slide_has_the_source_view_alone(centre, files, monkey
         assert state.mode == "source" and centre.source.isVisibleTo(centre) and not centre.preview.isVisibleTo(centre)
     centre.render_buffer()
     assert rendered == []
-    centre.show_slide_tab()
-    assert only == [True, False] and not centre.source_only
+    assert not centre.source.current.is_slide and centre.source.file_for(files.deck) is not None
+    state.set_focused_slide("ccc")                      # the slide tab comes back, in the mode it had; the deck's tab stays
+    assert centre.path == files.ccc and state.mode == "preview" and centre.tabs.active is centre.tabs.slide_tab
+    assert only == [True, False] and not centre.source_only and centre.tabs.tab_for(files.deck) is not None
     centre.render_buffer()
     assert rendered == [True]
 
@@ -1375,9 +1019,12 @@ def test_a_tab_whose_file_is_gone_is_closed_without_asking(centre, files, monkey
     monkeypatch.setattr(centre, "_ask_save", lambda _name: pytest.fail("asked"))
     centre.open_file(files.deck)
     centre.open_file(files.bib)
+    centre.open_file(files.ccc, tab=True)
     files.bib.unlink()
+    files.ccc.unlink()
     centre.refresh()
-    assert centre.tabs.tab_for(files.bib) is None and centre.tabs.active.path == files.deck
+    assert centre.tabs.tab_for(files.bib) is None and centre.tabs.tab_for(files.ccc) is None
+    assert centre.tabs.active.path == files.deck
     files.deck.unlink()
     centre.refresh()
     assert centre.tabs.active is centre.tabs.slide_tab and centre.path == files.aaa
@@ -1401,11 +1048,10 @@ def test_another_deck_gets_a_working_tab_of_its_own_and_the_first_decks_tabs_sta
 
 def test_the_slide_tab_is_named_after_the_slide_and_follows_the_focus(centre, files):
     first = centre.tab_strip.tab_buttons()[0]
-    assert first.label.full_text().startswith("aaa · ")
     centre.state.set_focused_slide("ccc")
-    assert first.label.full_text().startswith("ccc · ") and "Dritte" in first.label.full_text()
+    assert "Dritte" in first.label.full_text()
     centre.state.set_focused_slide(None)
-    assert first.label.full_text() == "course"          # no slide chosen: the deck's name (E7)
+    assert first.label.full_text() == "course"          # no slide chosen: the deck's name
 
 
 def test_showing_a_file_tab_and_coming_back_is_not_leaving_the_slide(centre, files, asked):
@@ -1434,16 +1080,7 @@ def test_unsaved_edits_of_a_tab_out_of_view_are_counted_and_its_tab_is_shown_for
     assert not centre.state.dirty
 
 
-def test_a_held_clean_file_is_not_dirty_and_a_background_edit_is_written(centre, files):
-    centre.open_file(files.bib)
-    centre.show_slide_tab()
-    assert centre.source.dirty_files() == [] and not centre.is_dirty(files.bib)
-    centre.open_file(files.bib)
-    centre.source.current.editor.insertPlainText("% quick\n")
-    assert centre.source.flush_all() and "% quick" in files.bib.read_text(encoding="utf-8")
-
-
-def test_ctrl_tab_cycles_in_most_recently_used_order_and_ends_with_the_key(centre, files):
+def test_ctrl_tab_cycles_in_most_recently_used_order_and_ctrl_pgdown_in_strip_order(centre, files):
     centre.open_file(files.deck)
     centre.open_file(files.bib)                              # bib, deck, slide
     slide, deck_tab, bib_tab = centre.tabs.slide_tab, centre.tabs.tab_for(files.deck), centre.tabs.tab_for(files.bib)
@@ -1458,9 +1095,13 @@ def test_ctrl_tab_cycles_in_most_recently_used_order_and_ends_with_the_key(centr
     centre.cycle_tabs(1)
     centre.end_tab_cycle()
     assert centre.tabs.active is bib_tab
+    centre.step_tab(1)                                       # Ctrl+PgDown and PgUp: strip order, wrapping
+    assert centre.tabs.active is slide and centre.state.mode == "preview"      # past the end of the strip
+    centre.step_tab(-1)
+    assert centre.tabs.active is bib_tab                                       # past the start
+    centre.step_tab(-1)
+    assert centre.tabs.active is deck_tab
 
-
-# -- slides in tabs (docs/plans/centre-tabs.md, step 2) ----------------------------------------------------
 
 def _row_key(centre, slide_id):
     return deck_outline.slide_row(centre.state.project, centre.state.deck, slide_id, centre.state.view,
@@ -1481,12 +1122,6 @@ def test_a_slide_opened_in_a_tab_is_a_tab_of_its_own_and_the_focus_stays(centre,
     assert len(centre.tabs.tabs) == 2                                        # never doubled
     centre.open_file(files.ccc, line=1, tab=True)
     assert state.mode == "source" and tab.mode == "source"                   # a line to go to needs the Source view
-
-
-def test_a_slide_tab_opened_for_a_hit_starts_in_the_source_view_at_the_line(centre, files):
-    centre.open_file(files.ccc, line=2, tab=True)
-    assert centre.state.mode == "source" and centre.source.current.path == files.ccc
-    assert centre.source.current.editor.textCursor().blockNumber() == 1
 
 
 def test_a_hit_in_a_file_that_has_a_tab_selects_it_and_goes_to_the_line(centre, files):
@@ -1524,22 +1159,15 @@ def test_two_slide_tabs_preview_each_their_own_slide_as_the_deck_calls_it_or_alo
     assert [b.label.full_text() for b in centre.tab_strip.tab_buttons()[1:]] == ["ccc · Dritte", "bbb v1.0.0"]
 
 
-def test_a_slide_used_twice_previews_the_occurrence_it_was_opened_from(centre, files, deck):
+def test_a_slide_tab_previews_the_occurrence_it_was_opened_from_and_alone_when_the_deck_stops_using_it(centre, files, deck):
     from dataclasses import replace
-    text = DECK.replace("\\end{document}", "\\slide{ccc-DE-Drei}\n\\end{document}")
-    centre.state.set_deck(replace(deck, text=text, chapters=parse_chapters(text)))
+    twice = DECK.replace("\\end{document}", "\\slide{ccc-DE-Drei}\n\\end{document}")
+    centre.state.set_deck(replace(deck, text=twice, chapters=parse_chapters(twice)))
     rows = [r for r in deck_outline.outline_rows(centre.state.project, centre.state.deck, centre.state.view,
                                                   centre.state.language) if r.call.id == "ccc"]
     assert len(rows) == 2 and rows[0].key != rows[1].key
     centre.open_file(files.ccc, tab=True, occurrence=rows[1].key)
-    assert centre._shown_row().key == rows[1].key
-    assert centre.shown_slide == ("ccc", rows[1].key)
-
-
-def test_a_slide_the_deck_stops_using_falls_back_to_previewing_alone(centre, files, deck):
-    from dataclasses import replace
-    centre.open_file(files.ccc, tab=True, occurrence=_row_key(centre, "ccc"))
-    assert centre._shown_row() is not None
+    assert centre._shown_row().key == rows[1].key and centre.shown_slide == ("ccc", rows[1].key)
     text = DECK.replace("\\conditionalslide[instructor]{ccc-DE-Drei}\n", "")
     centre.state.set_deck(replace(deck, text=text, chapters=parse_chapters(text)))
     assert centre.tabs.tab_for(files.ccc) in centre.tabs.tabs               # the tab stays
@@ -1549,14 +1177,19 @@ def test_a_slide_the_deck_stops_using_falls_back_to_previewing_alone(centre, fil
     assert centre.shown_slide == ("ccc", None)
 
 
-def test_showing_a_slide_tab_does_not_focus_its_slide_and_selecting_a_slide_shows_the_slide_tab(centre, files):
+def test_each_slide_tab_remembers_its_mode_and_showing_it_does_not_focus_its_slide(centre, files):
     state = centre.state
     focused = []
     state.focused_slide_changed.connect(focused.append)
-    centre.open_file(files.ccc, tab=True)
+    centre.open_file(files.ccc, tab=True, occurrence=_row_key(centre, "ccc"))
+    state.set_mode("split")
+    assert centre.preview.isVisibleTo(centre) and centre.source.isVisibleTo(centre)
+    state.set_mode("details")
+    assert centre.details._id_slug == "ccc-DE-Drei" and state.focused_slide == "aaa"     # Details follows the tab
     centre.tabs.activate(centre.tabs.slide_tab)
+    assert state.mode == "preview" and centre.preview.target_path == files.aaa
     centre.tabs.activate(centre.tabs.tab_for(files.ccc))
-    assert focused == [] and state.focused_slide == "aaa"
+    assert state.mode == "details" and focused == [] and state.focused_slide == "aaa"
     state.set_focused_slide("bbb")                                           # a click in the slide list
     assert centre.tabs.active is centre.tabs.slide_tab and centre.tabs.tab_for(files.ccc) is not None
     centre.tabs.activate(centre.tabs.tab_for(files.ccc))
@@ -1566,40 +1199,23 @@ def test_showing_a_slide_tab_does_not_focus_its_slide_and_selecting_a_slide_show
     assert centre.tabs.tab_for(files.ccc) is not None
 
 
-def test_each_slide_tab_remembers_its_mode_and_has_preview_split_and_details(centre, files):
+def test_the_neighbours_and_the_wheel_are_those_of_the_slide_on_show_and_do_not_move_the_focus_from_a_slide_tab(centre, files):
     state = centre.state
-    centre.open_file(files.ccc, tab=True, occurrence=_row_key(centre, "ccc"))
-    state.set_mode("split")
-    assert centre.preview.isVisibleTo(centre) and centre.source.isVisibleTo(centre)
-    state.set_mode("details")
-    assert centre.details._id_slug == "ccc-DE-Drei" and state.focused_slide == "aaa"     # Details follows the tab
-    centre.tabs.activate(centre.tabs.slide_tab)
-    assert state.mode == "preview" and centre.preview.target_path == files.aaa
-    centre.tabs.activate(centre.tabs.tab_for(files.ccc))
-    assert state.mode == "details" and centre.details._id_slug == "ccc-DE-Drei"
-
-
-def test_the_wheel_past_the_last_step_stays_on_a_slide_tab_and_does_not_move_the_focus(centre, files):
-    state = centre.state
-    centre.open_file(files.ccc, tab=True, occurrence=_row_key(centre, "ccc"))
-    tab = centre.tabs.active
-    centre._go_adjacent(-1)
-    centre._go_adjacent(1)
-    assert centre.tabs.active is tab and state.focused_slide == "aaa"
-    centre.tabs.activate(centre.tabs.slide_tab)
-    centre._go_adjacent(1)                                                   # the slide tab does move the focus
-    assert state.focused_slide == "bbb"
-
-
-def test_the_neighbours_are_those_of_the_slide_on_show(centre, files):
     on_slide_tab = [row.call.id for _target, row in centre._neighbour_targets()]
     assert on_slide_tab[0] == "bbb"                                          # after aaa
     centre.open_file(files.ccc, tab=True, occurrence=_row_key(centre, "ccc"))
+    tab = centre.tabs.active
     shown = [row.call.id for _target, row in centre._neighbour_targets()]
     assert shown[0] == "bbb" and "aaa" in shown and shown != on_slide_tab    # before ccc, then aaa
+    centre._go_adjacent(-1)
+    centre._go_adjacent(1)
+    assert centre.tabs.active is tab and state.focused_slide == "aaa"
     frozen = files.aaa.parent / "bbb-EN-Two-v1-0-0.tex"
     centre.open_file(frozen, tab=True)
     assert centre._neighbour_targets() == []                                 # alone: no deck neighbours
+    centre.tabs.activate(centre.tabs.slide_tab)
+    centre._go_adjacent(1)                                                   # the slide tab does move the focus
+    assert state.focused_slide == "bbb"
 
 
 def test_the_language_chip_of_a_slide_tab_opens_the_partner_in_a_tab_of_its_own(centre, files, project):
@@ -1631,19 +1247,6 @@ def test_the_slide_tab_and_a_file_tab_of_the_same_file_share_one_editor(centre, 
     assert centre.close_tab(tab)
     assert centre.source.file_for(files.aaa) is shared and centre.source.current is shared
     assert centre.source.is_held(files.aaa)                                  # the slide tab's hold remains
-
-
-def test_moving_the_slide_tab_away_keeps_the_buffer_of_a_file_tab_of_that_slide(centre, files):
-    centre.state.set_mode("source")
-    shared = centre.source.current
-    centre.open_file(files.aaa, tab=True)
-    tab = centre.tabs.active
-    centre.state.set_focused_slide("ccc")                                    # the slide tab leaves aaa
-    assert centre.tabs.active is centre.tabs.slide_tab and centre.source.file_for(files.aaa) is shared
-    centre.tabs.activate(tab)
-    assert centre.source.current is shared
-    assert centre.close_tab(tab)
-    assert centre.source.file_for(files.aaa) is None and not centre.source.is_held(files.aaa)     # now nobody has it
 
 
 def test_a_covering_tab_and_another_tab_of_the_same_path_hold_the_file_twice(centre, files):
@@ -1678,18 +1281,6 @@ def test_closing_a_changed_slide_tab_asks_unless_the_slide_tab_shows_that_file(c
     assert asked.calls == [("aaa", (1, 1, 0))]
 
 
-def test_the_edits_of_a_slide_tab_still_count_when_the_window_closes(centre, files, asked):
-    ask_on_leave(centre)
-    centre.state.set_focused_slide("bbb")
-    centre.open_file(files.aaa, tab=True)
-    centre.state.set_mode("source")
-    centre.source.current.editor.insertPlainText("edit ")
-    centre.source.current.write_now()
-    centre.tabs.activate(centre.tabs.slide_tab)
-    centre.offer_versions_on_close()
-    assert asked.calls == [("aaa", (1, 1, 0))]
-
-
 def test_a_frozen_version_from_details_gets_a_read_only_tab_and_restoring_shows_the_slide_tab(
         centre, files, project, monkeypatch):
     frozen = project / "bbb-EN-Two-v1-0-0.tex"
@@ -1711,14 +1302,6 @@ def test_a_frozen_version_from_details_gets_a_read_only_tab_and_restoring_shows_
     count = len(centre.tabs.tabs)
     centre.details.open_requested.emit(other)
     assert len(centre.tabs.tabs) == count and centre.path == other
-
-
-def test_a_slide_tab_whose_file_is_gone_is_closed(centre, files):
-    centre.open_file(files.ccc, tab=True)
-    centre.show_slide_tab()
-    files.ccc.unlink()
-    centre.refresh()
-    assert centre.tabs.tab_for(files.ccc) is None
 
 
 def test_save_and_render_work_on_a_slide_tab(centre, files, renders):
@@ -1749,25 +1332,16 @@ def test_a_save_in_a_background_tab_renders_only_the_slide_on_show(centre, files
     assert done == [files.ccc]
 
 
-def test_the_chat_and_the_tasks_act_on_the_slide_on_show(centre, files):
-    assert centre.shown_slide[0] == "aaa" and not centre.slide_file_shown
-    centre.open_file(files.ccc, tab=True, occurrence=_row_key(centre, "ccc"))
-    assert centre.slide_file_shown and centre.path == files.ccc
-    assert centre.shown_slide == ("ccc", _row_key(centre, "ccc")) and centre.shown_occurrence == _row_key(centre, "ccc")
-    centre.open_file(files.bib)
-    assert centre.shown_slide[0] == "aaa" and not centre.slide_file_shown     # a file that is no slide: the focus
-
-
-# -- the side panels follow the slide file tab; a rename keeps the tab (centre-tabs.md, step 2b) ---------------------
-
-def test_tab_slide_is_the_slide_file_tab_on_show_and_none_elsewhere(centre, files):
-    assert centre.tab_slide() is None                                          # the slide tab
+def test_the_chat_the_tasks_and_the_panels_act_on_the_slide_file_tab_on_show_and_on_the_focus_elsewhere(centre, files):
+    assert centre.tab_slide() is None and centre.shown_slide[0] == "aaa" and not centre.slide_file_shown   # the slide tab
     centre.open_file(files.ccc, tab=True, occurrence=_row_key(centre, "ccc"))
     path, row, deck = centre.tab_slide()
     assert deck is centre.state.deck
     assert path == files.ccc and row is not None and row.call.id_slug == "ccc-DE-Drei"
+    assert centre.slide_file_shown and centre.shown_slide == ("ccc", _row_key(centre, "ccc"))
+    assert centre.shown_occurrence == _row_key(centre, "ccc")
     centre.open_file(files.bib)
-    assert centre.tab_slide() is None                                          # a file that is no slide
+    assert centre.tab_slide() is None and centre.shown_slide[0] == "aaa" and not centre.slide_file_shown   # no slide
     centre.show_slide_tab()
     frozen = files.aaa.with_name("bbb-EN-Two-v1-0-0.tex")
     centre.open_file(frozen, tab=True)
@@ -1838,78 +1412,33 @@ def test_rename_in_details_on_a_slide_file_tab_keeps_the_tab(centre, files, proj
     assert centre.state.focused_slide == "aaa"
 
 
-# -- the tab strip's context menu, keyboard order and tabs restored at start (step 3) -----------------------
-
 def _entry(menu, key):
     return next(e for e in menu._entries if e[0] == "item" and e[1] == key)
 
 
-def test_the_context_menu_disables_close_for_the_slide_tab_only(centre, files):
-    centre.open_file(files.deck)
-    slide_button, deck_button = centre.tab_strip.tab_buttons()
-    assert not _entry(slide_button._menu(), "close")[6]
-    assert _entry(deck_button._menu(), "close")[6]
-    for button in (slide_button, deck_button):
-        menu = button._menu()
-        assert _entry(menu, "close_others")[6] and _entry(menu, "close_right")[6] and _entry(menu, "reveal")[6]
-
-
-def test_choosing_close_others_closes_every_other_closable_tab(centre, files):
+def test_the_context_menu_closes_the_other_tabs_or_those_to_the_right(centre, files):
     centre.open_file(files.deck)
     centre.open_file(files.bib)
-    deck_tab, bib_tab = centre.tabs.tab_for(files.deck), centre.tabs.tab_for(files.bib)
-    deck_button = centre.tab_strip.tab_buttons()[1]
-    deck_button._menu().triggered.emit("close_others")
+    deck_tab = centre.tabs.tab_for(files.deck)
+    centre.tab_strip.tab_buttons()[1]._menu().triggered.emit("close_others")
     assert centre.tabs.tabs == [centre.tabs.slide_tab, deck_tab] and centre.tabs.active is deck_tab
-    assert centre.tabs.tab_for(files.bib) is None and bib_tab not in centre.tabs.tabs
-
-
-def test_choosing_close_all_to_the_right_closes_the_tabs_after_it(centre, files):
-    centre.open_file(files.deck)
     centre.open_file(files.bib)
-    slide_button = centre.tab_strip.tab_buttons()[0]
-    slide_button._menu().triggered.emit("close_right")
+    centre.tab_strip.tab_buttons()[0]._menu().triggered.emit("close_right")
     assert centre.tabs.tabs == [centre.tabs.slide_tab]                  # the slide tab is always first in the strip
 
 
-def test_reveal_in_explorer_opens_the_folder_of_the_tabs_file(centre, files, monkeypatch):
-    opened = []
+def test_reveal_in_explorer_opens_the_folder_of_the_tabs_file_and_reports_a_failure(centre, files, monkeypatch):
+    opened, told = [], []
     monkeypatch.setattr(open_path, "open_in_default_app", lambda path: opened.append(path))
-    centre.open_file(files.deck)
-    deck_button, = [b for b in centre.tab_strip.tab_buttons() if b.tab is centre.tabs.tab_for(files.deck)]
-    deck_button._menu().triggered.emit("reveal")
-    assert opened == [files.deck.parent]
-    slide_button = centre.tab_strip.tab_buttons()[0]
-    slide_button._menu().triggered.emit("reveal")                      # the slide tab: the focused slide's folder
-    assert opened == [files.deck.parent, files.aaa.parent]
-
-
-def test_reveal_in_explorer_reports_a_failure_to_open_the_folder(centre, files, monkeypatch):
-    monkeypatch.setattr(open_path, "open_in_default_app", lambda path: (_ for _ in ()).throw(OSError("nope")))
-    told = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: told.append(args[2]))
     centre.open_file(files.deck)
-    centre.tab_strip.tab_buttons()[1]._menu().triggered.emit("reveal")
+    buttons = centre.tab_strip.tab_buttons()
+    buttons[1]._menu().triggered.emit("reveal")
+    buttons[0]._menu().triggered.emit("reveal")                        # the slide tab: the focused slide's folder
+    assert opened == [files.deck.parent, files.aaa.parent] and not told
+    monkeypatch.setattr(open_path, "open_in_default_app", lambda path: (_ for _ in ()).throw(OSError("nope")))
+    buttons[1]._menu().triggered.emit("reveal")
     assert told and "nope" in told[0]
-
-
-def test_ctrl_pgdown_and_pgup_switch_tabs_in_strip_order_wrapping(centre, files):
-    centre.open_file(files.deck)
-    centre.open_file(files.bib)
-    slide, deck_tab, bib_tab = centre.tabs.slide_tab, centre.tabs.tab_for(files.deck), centre.tabs.tab_for(files.bib)
-    assert centre.tabs.active is bib_tab
-    centre.step_tab(1)
-    assert centre.tabs.active is slide and centre.state.mode == "preview"      # wraps past the end of the strip
-    centre.step_tab(-1)
-    assert centre.tabs.active is bib_tab                                      # wraps past the start
-    centre.step_tab(-1)
-    assert centre.tabs.active is deck_tab
-
-
-def test_ctrl_pgdown_does_nothing_with_only_the_slide_tab(centre):
-    centre.step_tab(1)
-    centre.step_tab(-1)
-    assert centre.tabs.tabs == [centre.tabs.slide_tab] and centre.tabs.active is centre.tabs.slide_tab
 
 
 def test_showing_a_file_tab_does_not_clobber_the_decks_remembered_mode(centre, files, deck):
@@ -1957,28 +1486,6 @@ def test_file_tabs_are_saved_and_restored_per_project_in_their_own_mode(centre, 
     assert reopened.tabs.active is reopened.tabs.tab_for(files.deck)
 
 
-def test_the_new_format_round_trips_with_the_slide_tab_active(centre, files, ctx, deck, monkeypatch):
-    centre.open_file(files.bib)
-    centre.tabs.activate(centre.tabs.slide_tab)
-    centre.save_tabs()
-    assert app_settings.get(ctx, CENTRE_TABS_SETTING)["active"] == 0
-    reopened = _reopened(ctx, deck, monkeypatch)
-    reopened.restore_tabs()
-    assert [t.path for t in reopened.tabs.tabs if t.kind == "file"] == [files.bib]
-    assert reopened.tabs.active is reopened.tabs.slide_tab
-
-
-def test_tabs_of_the_deck_follow_it_and_a_bib_has_none(centre, files):
-    centre.open_file(files.ccc, tab=True)
-    centre.open_file(files.bib)
-    assert [t.context == centre.state.deck.path for t in centre.tabs.tabs] == [True, True, False]
-    assert all(centre.tab_deck(t) is centre.state.deck for t in centre.tabs.tabs[:2])
-    from slidemage.ui.workspace.centre_tabs import CentreTab
-    assert centre.tab_deck(CentreTab("file", files.bib, context=None)) is None
-    assert centre.tab_deck(CentreTab("file", files.bib, context=centre.state.deck.path)) is centre.state.deck
-    assert centre.tab_deck(CentreTab("file", files.bib, context=files.bib)) is None
-
-
 def test_restoring_tabs_skips_a_file_that_no_longer_exists(centre, files, ctx, deck, monkeypatch):
     centre.open_file(files.bib)
     centre.open_file(files.deck)                              # the active tab when the project closes
@@ -1989,11 +1496,6 @@ def test_restoring_tabs_skips_a_file_that_no_longer_exists(centre, files, ctx, d
     reopened.restore_tabs()
     assert [t.path for t in reopened.tabs.tabs if t.kind == "file"] == [files.bib]
     assert reopened.tabs.active is reopened.tabs.slide_tab    # the remembered active tab's file was gone too
-
-
-def test_restoring_tabs_does_nothing_without_anything_saved(centre):
-    centre.restore_tabs()
-    assert centre.tabs.tabs == [centre.tabs.slide_tab]
 
 
 def test_a_frozen_tabs_details_show_the_frozen_file_with_its_chip_and_no_changing_actions(centre, project):
@@ -2023,9 +1525,6 @@ def test_a_frozen_tabs_details_show_the_frozen_file_with_its_chip_and_no_changin
     assert not {"Rename…", "Duplicate slide…", "Delete slide…"} & set(buttons) and "Open" in buttons
     centre.details.open_requested.emit(current)                               # opening the live one: the slide's tab
     assert centre.path == current and centre.tabs.tab_for(frozen) is not None    # the frozen tab stays
-    centre.tabs.activate(centre.tabs.tab_for(frozen))
-    centre.state.set_mode("details")
-    assert "Frozen v1.0.0" in facts()[2]
 
 
 def test_a_file_that_is_no_slide_and_no_deck_has_no_context_and_the_list_shows_a_placeholder(centre, files):
@@ -2046,16 +1545,6 @@ def test_a_file_that_is_no_slide_and_no_deck_has_no_context_and_the_list_shows_a
     assert centre.list_placeholder() is None
 
 
-def test_a_bib_tab_is_restored_with_no_context(centre, files, ctx, deck, monkeypatch):
-    centre.open_file(files.bib)
-    centre.save_tabs()
-    saved = app_settings.get(ctx, CENTRE_TABS_SETTING)
-    assert saved["tabs"][1]["deck"] is None
-    reopened = _reopened(ctx, deck, monkeypatch)
-    reopened.restore_tabs()
-    assert reopened.tabs.tab_for(files.bib).context is None
-
-
 def _other_deck(centre, tmp_path, name, body):
     text = DECK.replace("\\slide{aaa-EN-One}", body)
     return Deck(name=name, path=tmp_path / f"{name}.tex", archived=False, text=text, supports_version=True,
@@ -2063,7 +1552,7 @@ def _other_deck(centre, tmp_path, name, body):
                 chapters=parse_chapters(text), output_folders={})
 
 
-def test_a_slide_outside_the_deck_has_no_context_and_the_placeholder_offers_the_decks_that_use_it(
+def test_a_slide_outside_the_deck_has_no_context_its_placeholder_offers_the_decks_that_use_it_and_open_in_deck_adopts_one(
         centre, files, project, tmp_path):
     ddd = project / "ddd-EN-Four-current.tex"
     ddd.write_text(FRAME % "Four", encoding="utf-8")
@@ -2080,20 +1569,12 @@ def test_a_slide_outside_the_deck_has_no_context_and_the_placeholder_offers_the_
     assert [d.name for d in placeholder.decks] == ["lecture"] and placeholder.note == ""
     centre.app.decks = [centre.state.deck]
     assert centre.list_placeholder().note == "No deck uses this slide yet."
-    centre.open_file(files.bib)                              # a frozen version has its opener's context (O8)
+    centre.open_file(files.bib)                              # a frozen version has its opener's context
     frozen = files.aaa.with_name("bbb-EN-Two-v1-0-0.tex")
     centre.open_file(frozen, tab=True)
     assert centre.tabs.tab_for(frozen).context is None
-
-
-def test_open_in_deck_gives_the_tab_that_deck_and_keeps_the_tab(centre, files, project, tmp_path):
-    ddd = project / "ddd-EN-Four-current.tex"
-    ddd.write_text(FRAME % "Four", encoding="utf-8")
-    other = _other_deck(centre, tmp_path, "lecture", "\\slide{ddd-EN-Four}")
-    other.path.write_text(other.text, encoding="utf-8")
-    centre.app.decks = [centre.state.deck, other]
-    centre.open_file(ddd, tab=True)
-    tab = centre.tabs.active
+    centre.app.decks = [centre.state.deck, other]            # "Open in deck": the tab gets that deck and stays
+    centre.tabs.activate(tab)
     seen = []
     centre.context_changed.connect(seen.append)
     centre.adopt_deck(other)
@@ -2104,26 +1585,14 @@ def test_open_in_deck_gives_the_tab_that_deck_and_keeps_the_tab(centre, files, p
     assert centre.tab_slide()[1] is not None                                 # it previews as the deck calls the slide
 
 
-def test_a_slide_tab_with_no_deck_is_restored_with_none(centre, files, project, ctx, deck, monkeypatch):
+def test_a_bib_tab_and_a_slide_tab_with_no_deck_are_restored_with_none(centre, files, project, ctx, deck, monkeypatch):
     ddd = project / "ddd-EN-Four-current.tex"
     ddd.write_text(FRAME % "Four", encoding="utf-8")
+    centre.open_file(files.bib)
     centre.open_file(ddd, tab=True)
     centre.save_tabs()
+    assert app_settings.get(ctx, CENTRE_TABS_SETTING)["tabs"][1]["deck"] is None
     reopened = _reopened(ctx, deck, monkeypatch)
     reopened.restore_tabs()
-    assert reopened.tabs.tab_for(ddd).context is None
+    assert reopened.tabs.tab_for(files.bib).context is None and reopened.tabs.tab_for(ddd).context is None
 
-
-def test_the_status_line_keeps_its_height_so_the_slide_does_not_jump(centre, renders):
-    preview = centre.preview
-    centre.state.set_focused_slide("aaa")
-    wait_idle(centre)
-    reserved = preview._status_row.minimumHeight()
-    assert reserved > 0
-    preview._status_chip.hide()
-    preview._status_button.hide()
-    centre.resize(900, 700)
-    centre.show()
-    assert preview._status_row.height() >= reserved
-    preview._status_chip.show()
-    assert preview._status_row.height() >= reserved

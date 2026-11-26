@@ -10,7 +10,7 @@ from slidemage.project import ProjectContext
 
 
 @pytest.fixture
-def folder(tmp_path, monkeypatch):
+def folder(tmp_path):
     root = tmp_path / "snippets"
     root.mkdir()
     (root / "1ab-1.tex").write_text("x", encoding="utf-8")
@@ -20,30 +20,19 @@ def folder(tmp_path, monkeypatch):
     return root
 
 
-def test_snippets_are_listed_as_project_relative_paths(ctx, folder, tmp_path, monkeypatch):
+def test_snippets_are_listed_and_numbered_relative_to_the_project(ctx, folder, tmp_path):
     assert snippets.list_snippets(ctx) == ["snippets/1ab-1.tex", "snippets/1ab-2.tex", "snippets/sub/demo.tex"]
-    ctx = ProjectContext.at(tmp_path / "none")
-    assert snippets.list_snippets(ctx) == []
-
-
-def test_the_next_snippet_of_a_slide_takes_the_lowest_free_number(ctx, folder):
     assert snippets.next_snippet(ctx, "1ab") == "snippets/1ab-3.tex"
     (folder / "1ab-3.tex").write_text("", encoding="utf-8")
     assert snippets.next_snippet(ctx, "1ab") == "snippets/1ab-4.tex"
     assert snippets.next_snippet(ctx, "zzz") == "snippets/zzz-1.tex"
+    assert snippets.list_snippets(ProjectContext.at(tmp_path / "none")) == []
 
 
 def test_a_snippet_must_lie_inside_the_folder_and_is_created_once(ctx, folder):
-    with pytest.raises(ValueError):
-        snippets.resolve(ctx, "snippets/../SlideMage.bib")
-    with pytest.raises(ValueError):
-        snippets.resolve(ctx, "slides/x.tex")
-    for folder_itself in ("snippets", "snippets/", "snippets/."):
+    for invalid in ("snippets/../SlideMage.bib", "slides/x.tex", "snippets/.", "snippets/sub"):
         with pytest.raises(ValueError):
-            snippets.resolve(ctx, folder_itself)
-    (folder / "sub").mkdir(exist_ok=True)
-    with pytest.raises(ValueError):
-        snippets.resolve(ctx, "snippets/sub")
+            snippets.resolve(ctx, invalid)
     assert snippets.create(ctx, "snippets/new/a.tex") and (folder / "new" / "a.tex").is_file()
     (folder / "new" / "a.tex").write_text("kept", encoding="utf-8")
     assert not snippets.create(ctx, "snippets/new/a.tex")

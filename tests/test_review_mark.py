@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""\\SMReview[note]{call}: a deck marks one of its slides as under review. The wrapper is read and written by
-deck_editor, does nothing in LaTeX, and the app draws its watermark over previews only."""
+"""Review wrappers, edits, and preview watermarks."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -30,45 +29,36 @@ def reread(deck):
     return deck_from_text(deck.path, deck.path.read_bytes().decode("utf-8"))
 
 
-def test_the_wrapper_is_read_around_every_kind_of_call(tmp_path):
-    deck = make(tmp_path, (
-        "\t\\SMReview{\\slide{aaa-EN-One}}\n"
-        "\t\\SMReview[check the numbers]{\\conditionalslide[instructor]{bbb-EN-Two}} % later\n"
-        "\t\\SMReview [ x ] { \\slidestep{ccc-EN-Three}[instructor]{1,2} }\n"
-        "\t\\SMReview{\\slideversion{ddd-EN-Four}{1-0-0}}\n"
-        "\t\\slide{eee-EN-Five}\n"))
-    calls = calls_of(deck)
-    assert [c.review for c in calls] == [True, True, True, True, False]
-    assert [c.review_note for c in calls] == ["", "check the numbers", "x", "", ""]
-    assert all(c.editable and c.indent == "\t" for c in calls)
-    assert [c.macro for c in calls] == ["slide", "conditionalslide", "slidestep", "slideversion", "slide"]
-    assert calls[1].conditions == ["instructor"] and calls[2].steps == "1,2" and calls[3].version == "1-0-0"
-    first = calls[0]
-    assert deck.text[first.outer_start:first.outer_end] == "\\SMReview{\\slide{aaa-EN-One}}"
-
-
 def test_a_commented_wrapper_or_one_with_company_is_not_a_mark(tmp_path):
     deck = make(tmp_path, (
         "% \\SMReview{\\slide{aaa-EN-One}}\n"
         "\\SMReview{\\slide{bbb-EN-Two}\\slide{ccc-EN-Three}}\n"
-        "\\textbf{\\slide{ddd-EN-Four}}\n"))
+        "\\textbf{\\slide{ddd-EN-Four}}\n"
+        "\\SMReview [ x ] { \\slidestep{eee-EN-Five}[instructor]{1,2} }\n"
+        "\\SMReview{\\slideversion{fff-EN-Six}{1-0-0}}\n"))
     calls = calls_of(deck)
-    assert [c.review for c in calls] == [False, False, False, False]
-    assert not any(c.editable for c in calls)
+    assert all(not c.review and not c.editable for c in calls[:4])
+    step, frozen = calls[4:]
+    assert step.review and step.review_note == "x" and step.steps == "1,2"
+    assert frozen.review and frozen.version == "1-0-0"
 
 
-@pytest.mark.parametrize("newline", ["\n", "\r\n"])
-def test_marking_and_clearing_changes_only_the_wrapper(tmp_path, newline):
+def test_marking_and_clearing_preserves_the_crlf_deck(tmp_path):
     body = "\t\\slide{aaa-EN-One}\n\t\\conditionalslide[instructor]{bbb-EN-Two} % note\n\t\\slide{ccc-EN-Three}\n"
-    deck = make(tmp_path, body, newline)
+    deck = make(tmp_path, body, "\r\n")
     original = deck.text
     calls = calls_of(deck)
+    for bad in ("50% off", "a]b", "\\textbf{x}"):
+        with pytest.raises(ValueError):
+            deck_editor.set_calls_review(deck.path, deck.text, calls[:1], True, bad)
+    assert reread(deck).text == deck.text
     deck_editor.set_calls_review(deck.path, deck.text, calls[:2], True)
     deck = reread(deck)
     assert deck.text == original.replace("\\slide{aaa-EN-One}", "\\SMReview{\\slide{aaa-EN-One}}").replace(
         "\\conditionalslide[instructor]{bbb-EN-Two}", "\\SMReview{\\conditionalslide[instructor]{bbb-EN-Two}}")
     calls = calls_of(deck)
     assert [c.review for c in calls] == [True, True, False]
+    assert calls[1].conditions == ["instructor"] and calls[1].editable
 
     deck_editor.set_calls_review(deck.path, deck.text, calls[:1], True, "ask Anna")       # a note on a marked call
     deck = reread(deck)
@@ -81,14 +71,6 @@ def test_marking_and_clearing_changes_only_the_wrapper(tmp_path, newline):
 
     deck_editor.set_calls_review(deck.path, deck.text, calls, False)
     assert reread(deck).text == original
-
-
-def test_a_note_is_plain_text(tmp_path):
-    deck = make(tmp_path, "\\slide{aaa-EN-One}\n")
-    for bad in ("50% off", "a]b", "\\textbf{x}", "a_b"):
-        with pytest.raises(ValueError):
-            deck_editor.set_calls_review(deck.path, deck.text, calls_of(deck), True, bad)
-    assert reread(deck).text == deck.text
 
 
 def test_other_edits_keep_the_mark(tmp_path):

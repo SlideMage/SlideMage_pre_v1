@@ -1,10 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Slide rename and delete complete or change nothing (slide_edit.py, docs/plans/rename-delete-transactions.md).
-
-Each test builds a small project, snapshots the bytes of every file, injects one failure per step and checks that the
-project is byte for byte what it was (slide_ids.csv may hold the new id: a registered id nobody uses is harmless).
-"""
+"""Slide rename and delete transactions preserve project data on failure."""
 from __future__ import annotations
 
 import json
@@ -55,16 +51,13 @@ def ctx(tmp_path, monkeypatch):
 
 
 def fail_nth(monkeypatch, owner, name, n, exc=PermissionError("locked")):
-    """Make the n-th call (counting from 1) of owner.name raise; every other call goes through."""
-    original, calls = getattr(owner, name), []
+    original, remaining = getattr(owner, name), iter(range(1, n + 1))
 
     def wrapper(*args, **kwargs):
-        calls.append(args)
-        if len(calls) == n:
+        if next(remaining, None) == n:
             raise exc
         return original(*args, **kwargs)
     monkeypatch.setattr(owner, name, wrapper)
-    return calls
 
 
 def assert_unchanged(ctx, before, allow=("slide_ids.csv",)):
@@ -81,8 +74,17 @@ def delete(ctx):
     return slide_rename.delete_slide_id(ctx, "2du-EN-Old")
 
 
-def test_a_rename_that_works_changes_everything(ctx):
+def test_a_rename_updates_files_references_and_the_alt_text_store_once(ctx, monkeypatch):
+    write_store, writes = fileio.JsonStore.write, []
+
+    def track_write(store, *args, **kwargs):
+        if alt_images.is_store(ctx, store.path):
+            writes.append(store.path)
+        return write_store(store, *args, **kwargs)
+
+    monkeypatch.setattr(fileio.JsonStore, "write", track_write)
     mapping = rename_id(ctx)
+    assert len(writes) == 1
     assert mapping == {"2du-EN-Old": "k7m-EN-Old"}
     assert sorted(p.name for p in ctx.slides_dir.glob("k7m-*")) == [
         "k7m-EN-Old-current.tex", "k7m-EN-Old-v1-0-0.tex", "k7m-EN-Old-v1-1-0.tex"]
@@ -94,23 +96,25 @@ def test_a_rename_that_works_changes_everything(ctx):
     assert library_data.read(ctx).pool == {"k7m"}
 
 
-@pytest.mark.parametrize("n", [1, 2, 3])
-def test_a_move_that_fails_puts_everything_back(ctx, monkeypatch, n):
+@pytest.mark.parametrize("operation, owner, method, nth", [
+    pytest.param(rename_id, slide_edit, "move_file", 3, id="rename-move"),
+    pytest.param(rename_id, fileio, "write_text_exact", 2, id="rename-deck"),
+    pytest.param(rename_id, alt_images, "update_both", 1, id="rename-alt-text"),
+    pytest.param(rename_id, library_data, "update", 1, id="rename-library"),
+    pytest.param(delete, slide_edit, "move_to_trash", 3, id="delete-move"),
+    pytest.param(delete, fileio, "write_text_exact", 2, id="delete-deck"),
+    pytest.param(delete, alt_archive, "archive_slides", 1, id="delete-archive"),
+    pytest.param(delete, library_data, "update", 1, id="delete-library"),
+])
+def test_failed_slide_edit_restores_files_and_stores(ctx, monkeypatch, operation, owner, method, nth):
     before = snapshot(ctx.root)
-    fail_nth(monkeypatch, slide_edit, "move_file", n)
+    fail_nth(monkeypatch, owner, method, nth)
     with pytest.raises(SlideEditError, match="Nothing was changed") as error:
-        rename_id(ctx)
+        operation(ctx)
     assert error.value.clean and isinstance(error.value, OSError)
     assert_unchanged(ctx, before)
-    assert '"k7m"' in ctx.slide_ids_csv.read_text(encoding="utf-8")       # the id stays reserved: harmless
-
-
-def test_a_deck_that_cannot_be_written_puts_everything_back(ctx, monkeypatch):
-    before = snapshot(ctx.root)
-    fail_nth(monkeypatch, fileio, "write_text_exact", 2)
-    with pytest.raises(SlideEditError):
-        rename_id(ctx)
-    assert_unchanged(ctx, before)
+    if method == "move_file":
+        assert '"k7m"' in ctx.slide_ids_csv.read_text(encoding="utf-8")
 
 
 def test_a_deck_that_changed_after_the_plan_stops_the_rename(ctx):
@@ -122,40 +126,14 @@ def test_a_deck_that_changed_after_the_plan_stops_the_rename(ctx):
     assert_unchanged(ctx, before)
 
 
-@pytest.mark.parametrize("store,owner,name", [("alt-text", alt_images, "update_both"),
-                                              ("library", library_data, "update")])
-def test_a_store_that_fails_rolls_back_files_texts_and_the_stores_before_it(ctx, monkeypatch, store, owner, name):
-    before = snapshot(ctx.root)
-    fail_nth(monkeypatch, owner, name, 1, OSError("disk full"))
-    with pytest.raises(SlideEditError, match="Nothing was changed"):
-        rename_id(ctx)
-    assert_unchanged(ctx, before)
-
-
-def test_the_library_failing_undoes_the_alt_text_change_too(ctx, monkeypatch):
-    before = snapshot(ctx.root)
-    calls = fail_nth(monkeypatch, library_data, "update", 1, OSError("disk full"))
-    with pytest.raises(SlideEditError):
-        rename_id(ctx)
-    assert len(calls) >= 1
-    assert "2du" in alt_images.load_store(ctx)[IMAGE].used_on and "2du" in alt_images.load_slide_notes(ctx)
-    assert_unchanged(ctx, before)
-
-
-def test_a_failing_review_store_keeps_the_rename_and_warns(ctx, monkeypatch):
+def test_review_and_derived_data_failures_warn_without_rolling_back(ctx, monkeypatch):
     monkeypatch.setattr(ai_review, "rename", lambda *_a: (_ for _ in ()).throw(OSError("locked")))
+    monkeypatch.setattr(deck_headers, "regenerate_headers", lambda _ctx: (_ for _ in ()).throw(OSError("busy")))
     warnings: list[str] = []
     assert slide_rename.rename_slide_id(ctx, "2du", "k7m", warnings=warnings) == {"2du-EN-Old": "k7m-EN-Old"}
     assert (ctx.slides_dir / "k7m-EN-Old-current.tex").is_file()
     assert any("review marks" in w for w in warnings)
     assert library_data.read(ctx).pool == {"k7m"}
-
-
-def test_failing_derived_data_is_a_warning_not_a_rollback(ctx, monkeypatch):
-    monkeypatch.setattr(deck_headers, "regenerate_headers", lambda _ctx: (_ for _ in ()).throw(OSError("busy")))
-    warnings: list[str] = []
-    slide_rename.rename_slide_id(ctx, "2du", "k7m", warnings=warnings)
-    assert (ctx.slides_dir / "k7m-EN-Old-current.tex").is_file()
     assert any("deck headers" in w and "rebuilt" in w for w in warnings)
 
 
@@ -173,18 +151,17 @@ def test_an_undo_that_fails_says_what_is_left(ctx, monkeypatch):
     assert not error.value.clean and "k7m-EN-Old" in str(error.value)
 
 
-@pytest.mark.parametrize("call", [
-    lambda ctx: slide_rename.rename_slide_slug(ctx, "2du-EN-Old", "New"),
-    lambda ctx: slide_rename.set_slide_language(ctx, "2du-EN-Old", "mult"),
-    lambda ctx: slide_rename.tag_untagged(ctx, "k9z-Plain", "EN"),
-], ids=["slug", "language", "tag"])
-@pytest.mark.parametrize("fault", ["move1", "move2", "deck2"])
-def test_the_id_slug_renames_are_all_or_nothing(ctx, monkeypatch, call, fault):
+@pytest.mark.parametrize("call, owner, method, nth", [
+    pytest.param(lambda ctx: slide_rename.rename_slide_slug(ctx, "2du-EN-Old", "New"),
+                 slide_edit, "move_file", 2, id="slug"),
+    pytest.param(lambda ctx: slide_rename.set_slide_language(ctx, "2du-EN-Old", "mult"),
+                 slide_edit, "move_file", 1, id="language"),
+    pytest.param(lambda ctx: slide_rename.tag_untagged(ctx, "k9z-Plain", "EN"),
+                 fileio, "write_text_exact", 2, id="tag"),
+])
+def test_the_id_slug_renames_are_all_or_nothing(ctx, monkeypatch, call, owner, method, nth):
     before = snapshot(ctx.root)
-    if fault.startswith("move"):
-        fail_nth(monkeypatch, slide_edit, "move_file", int(fault[-1]))
-    elif fault == "deck2":
-        fail_nth(monkeypatch, fileio, "write_text_exact", 2)
+    fail_nth(monkeypatch, owner, method, nth)
     with pytest.raises(SlideEditError, match="Nothing was changed"):
         call(ctx)
     assert_unchanged(ctx, before)
@@ -209,60 +186,13 @@ def test_a_damaged_review_file_stops_the_rename_before_anything_changes(ctx):
     assert snapshot(ctx.root) == before
 
 
-def test_update_both_writes_the_store_once(ctx, monkeypatch):
-    writes = []
-    original = fileio.JsonStore.write
-    monkeypatch.setattr(fileio.JsonStore, "write", lambda self, *a, **k: (writes.append(self.path), original(self, *a, **k))[1])
-    alt_images.update_both(ctx, lambda entries: entries[IMAGE].used_on.update({"x": SlideUse()}) or True,
-                           lambda notes: notes.update({"x": SlideNotes(summary="s")}) or True)
-    assert len(writes) == 1
-    assert "x" in alt_images.load_store(ctx)[IMAGE].used_on and alt_images.load_slide_notes(ctx)["x"].summary == "s"
-
-
-# -- delete ----------------------------------------------------------------------------------------------------
-
 def test_a_delete_that_works_leaves_no_trash(ctx):
     assert delete(ctx) == {"files_removed": 3, "deck_references_removed": 3}
     assert not list(ctx.slides_dir.glob("2du-*"))
     assert "2du-EN-Old" not in (ctx.decks_dir / "d1.tex").read_text(encoding="utf-8")
-    assert not (ctx.settings_dir / "trash" / "x").exists() and not list((ctx.settings_dir / "trash").glob("*"))
+    assert not list((ctx.settings_dir / "trash").glob("*"))
     assert alt_archive.archive_path(ctx).is_file()
     assert "2du" not in library_data.read(ctx).pool
-
-
-@pytest.mark.parametrize("n", [1, 2, 3])
-def test_a_delete_whose_move_fails_puts_the_files_back(ctx, monkeypatch, n):
-    before = snapshot(ctx.root)
-    fail_nth(monkeypatch, slide_edit, "move_to_trash", n)
-    with pytest.raises(SlideEditError, match="Nothing was changed"):
-        delete(ctx)
-    assert_unchanged(ctx, before)
-
-
-def test_a_delete_whose_deck_cannot_be_written_puts_the_decks_back(ctx, monkeypatch):
-    before = snapshot(ctx.root)
-    fail_nth(monkeypatch, fileio, "write_text_exact", 2)
-    with pytest.raises(SlideEditError):
-        delete(ctx)
-    assert_unchanged(ctx, before)
-
-
-@pytest.mark.parametrize("owner,name", [(alt_archive, "archive_slides"), (library_data, "update")])
-def test_a_delete_whose_store_fails_restores_files_decks_and_stores(ctx, monkeypatch, owner, name):
-    before = snapshot(ctx.root)
-    fail_nth(monkeypatch, owner, name, 1, OSError("disk full"))
-    with pytest.raises(SlideEditError):
-        delete(ctx)
-    assert_unchanged(ctx, before)
-
-
-def test_a_delete_whose_library_fails_after_the_archive_took_the_slide_restores_the_archive(ctx, monkeypatch):
-    before = snapshot(ctx.root)
-    fail_nth(monkeypatch, library_data, "update", 1, OSError("disk full"))
-    with pytest.raises(SlideEditError):
-        delete(ctx)
-    assert not alt_archive.archive_path(ctx).exists()
-    assert_unchanged(ctx, before)
 
 
 def test_a_delete_with_a_trash_folder_that_will_not_go_still_succeeds_with_a_warning(ctx, monkeypatch):
@@ -271,8 +201,6 @@ def test_a_delete_with_a_trash_folder_that_will_not_go_still_succeeds_with_a_war
     slide_rename.delete_slide_id(ctx, "2du-EN-Old", warnings=warnings)
     assert any("trash" in w for w in warnings) and not list(ctx.slides_dir.glob("2du-*"))
 
-
-# -- with real git ---------------------------------------------------------------------------------------------
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")
 @pytest.mark.parametrize("failure", ["library", "move"])

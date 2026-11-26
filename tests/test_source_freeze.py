@@ -11,7 +11,7 @@ from slidemage.project import ProjectContext
 from conftest import EXAMPLE, build_window
 
 
-def test_deleting_the_include_line_of_the_focused_slide_and_autosaving_keeps_the_source_open(qapp, monkeypatch, tmp_path):
+def test_deck_source_stays_open_after_include_removal_and_saves_on_close(qapp, monkeypatch, tmp_path):
     errors = []
     monkeypatch.setattr(sys, "excepthook", lambda *args: errors.append(args))
     root = tmp_path / "example"
@@ -20,7 +20,6 @@ def test_deleting_the_include_line_of_the_focused_slide_and_autosaving_keeps_the
     window.reload_decks()
     deck = next(d for d in window.decks if d.name == "slidemage-manual")
     window.state.set_deck(deck)
-    window.reload_decks()
     window.state.set_mode("source")
     item = next(i for i in window.slide_list.tree.slide_items() if window.slide_list.tree.data_of(i).call.id == "1ym")
     window.slide_list.tree.setCurrentItem(item)
@@ -40,14 +39,6 @@ def test_deleting_the_include_line_of_the_focused_slide_and_autosaving_keeps_the
     assert window.centre.source.file_for(deck.path) is source
     assert window.centre.source.current is source
 
-
-def test_closing_a_deck_source_tab_writes_its_edits_at_once(qapp, monkeypatch, tmp_path):
-    root = tmp_path / "example"
-    shutil.copytree(EXAMPLE, root)
-    window = build_window(monkeypatch, ProjectContext.at(root))
-    window.reload_decks()
-    deck = next(d for d in window.decks if d.name == "slidemage-manual")
-    window.open_deck_source_editor(deck)
     window.centre.source.current.editor.insertPlainText("% a\n")
     window._on_edit_bib()
     window.centre.close_tab(window.centre.tabs.tab_for(deck.path))

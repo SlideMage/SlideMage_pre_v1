@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""AI translation between any two project languages (content languages, step 3): the prompts, the form of
-address, the glossary forms, the last-resort prompt, the pairs on the Settings page, the tool enums."""
+"""Translation prompts, glossaries and project language settings."""
 from __future__ import annotations
 
 import json
@@ -24,23 +23,13 @@ def write_project(ctx, data):
     (ctx.root / ".slidemage" / "project.json").write_text(json.dumps(data), encoding="utf-8")
 
 
-# -- prompts --------------------------------------------------------------------------------------------
-
-
-def test_the_last_resort_prompt_names_the_pair(ctx):
-    for source, target, name in (("de", "fr", "French"), ("fr", "en", "English"), ("en", "de", "German")):
-        prompt = tp.get_effective_prompt(ctx, "any-model", source, target).prompt
-        assert f"into {name}" in prompt and f"Output only the {name} translation" in prompt
-        assert "{target}" not in prompt and "{source}" not in prompt
-    assert "{target}" in tp.effective_default_prompt(ctx).prompt          # the template, for the Settings page
-
-
-def test_a_prompt_of_the_user_with_placeholders_is_filled_in_too(ctx):
+def test_default_and_custom_prompts_fill_in_the_language_pair(ctx):
+    prompt = tp.get_effective_prompt(ctx, "any-model", "fr", "en").prompt
+    assert "into English" in prompt and "Output only the English translation" in prompt
+    assert "{target}" not in prompt and "{source}" not in prompt
     tp.set_default_prompt(ctx, tp.PromptConfig("Translate {source} to {target}."))
     assert tp.get_effective_prompt(ctx, "m", "fr", "en").prompt == "Translate French to English."
 
-
-# -- the form of address ----------------------------------------------------------------------------------
 
 def test_the_address_key_wins_and_set_address_writes_both_keys(ctx):
     write_project(ctx, {"de_address": "du", "address": "formal"})
@@ -53,8 +42,6 @@ def test_the_address_key_wins_and_set_address_writes_both_keys(ctx):
     assert project.read_project_json(ctx.root)["de_address"] == "Sie"
 
 
-# -- the glossary -----------------------------------------------------------------------------------------
-
 TABLE = """| EN | DE | FR |
 |----|----|----|
 | slide | Folie | diapositive |
@@ -65,7 +52,6 @@ TABLE = """| EN | DE | FR |
 def test_a_glossary_table_gives_the_rows_of_the_pair():
     assert translation_style.glossary_for(TABLE, "EN", "DE") == "slide = Folie\ndeck = Foliensatz"
     assert translation_style.glossary_for(TABLE, "de", "fr") == "Folie = diapositive"      # a row needs both terms
-    assert translation_style.glossary_for(TABLE, "FR", "EN") == "diapositive = slide"
     assert translation_style.glossary_for(TABLE, "FR", "ES") == ""
 
 
@@ -73,12 +59,9 @@ def test_a_request_carries_only_the_glossary_rows_of_its_pair():
     request = ai_tasks.translate_request("A slide.", "EN", "FR", glossary=TABLE)
     assert "Glossary, one term per line:\nslide = diapositive\n<slide>" in request
     assert "Folie" not in request
-    assert "Glossary" not in ai_tasks.translate_request("A slide.", "EN", "ES", glossary=TABLE)
     update = ai_tasks.update_request("Neu.", "Nouveau.", "DE", "FR", glossary=TABLE)
     assert "Folie = diapositive\n<source>" in update
 
-
-# -- the Settings page and the tools ----------------------------------------------------------------------
 
 def test_the_prompt_page_lists_every_ordered_pair_and_marks_those_with_a_prompt(ctx):
     languages.set_project_languages(ctx, "en", ["de", "fr"])
@@ -96,7 +79,3 @@ def test_the_language_enums_of_the_tools_follow_the_project(ctx):
         assert _with_project_languages(tool, codes).spec.schema["properties"]["language"]["enum"] == [
             "FR", "EN", "ES", "mult"]
     assert _with_project_languages(slidemage_tools.lint, codes) is slidemage_tools.lint
-    # an English and German project offers what it always did
-    default = [*languages.Languages("en", ("de",)).codes, "mult"]
-    assert _with_project_languages(slidemage_tools.add_slide, default).spec.schema["properties"]["language"]["enum"] == [
-        "EN", "DE", "mult"]

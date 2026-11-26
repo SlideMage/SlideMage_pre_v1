@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-""""Open pdf": the instructor PDF, unless a newer PDF of the deck comes from
-another compile run (2026-10-08, direct instructions). Every PDF of one click
-on Create PDF carries the same /SlideMageRun in its info dictionary."""
+"""PDF selection by deck preference and compile run."""
 from __future__ import annotations
 
 import os
@@ -11,7 +9,7 @@ from pathlib import Path
 
 import pymupdf as fitz
 import pytest
-from PySide6.QtWidgets import QApplication, QInputDialog, QWidget
+from PySide6.QtWidgets import QInputDialog, QWidget
 
 from slidemage import compile_records, compiler, deck_scan
 from slidemage.ui.workspace import deck_actions
@@ -39,22 +37,11 @@ def test_pdf_choice(pdfs, chosen):
     assert pdf_to_open(pdfs) is (None if chosen is None else pdfs[chosen])
 
 
-def test_run_id_line_is_left_out_of_the_record_hash():
-    base = "\\def\\deckversionoverride{instructor}\n\\input{t-A.tex}\n"
-    stamped = ("\\def\\deckversionoverride{instructor}\n" + compile_records.run_id_line(RUN)
-               + "\n\\input{t-A.tex}\n")
-    assert compile_records.run_id_line(RUN) == "\\pdfextension info{/SlideMageRun (" + RUN + ")}"
-    assert compile_records.wrapper_sha256(stamped) == compile_records.wrapper_sha256(base)
-    assert compile_records.wrapper_sha256(stamped) != compile_records.wrapper_sha256(
-        base.replace("instructor", "after-course"))
-
-
 def test_run_id_read_and_stamped(tmp_path):
     path = tmp_path / "a.pdf"
-    doc = fitz.open()
-    doc.new_page()
-    doc.save(path)
-    doc.close()
+    with fitz.open() as doc:
+        doc.new_page()
+        doc.save(path)
     assert compile_records.read_run_id(path) is None
     with fitz.open(path) as doc:
         compile_records.stamp_run_id(doc, RUN)
@@ -62,17 +49,23 @@ def test_run_id_read_and_stamped(tmp_path):
     assert compile_records.read_run_id(tmp_path / "b.pdf") == RUN
 
 
-def test_compile_job_stamps_its_run(tmp_path):
+def test_compile_job_stamps_its_run_without_changing_the_wrapper_hash(tmp_path):
     deck = deck_scan.Deck(name="t-A", path=tmp_path / "t-A.tex", archived=False, text="",
                           supports_version=True, uses_biblatex=False, preamble_end=None,
                           chapters=[], output_folders={})
     job = compiler.CompileJob(deck, "instructor", None, run_id=RUN)
-    assert compile_records.run_id_line(RUN) in compiler.wrapper_text(EXAMPLE_PROJECT, job)
-    assert "SlideMageRun" not in compiler.wrapper_text(EXAMPLE_PROJECT, compiler.CompileJob(deck, "instructor", None))
+    stamped = compiler.wrapper_text(EXAMPLE_PROJECT, job)
+    job.run_id = None
+    base = compiler.wrapper_text(EXAMPLE_PROJECT, job)
+    assert compile_records.run_id_line(RUN) in stamped and "SlideMageRun" not in base
+    assert f"\\pdfextension info{{/SlideMageRun ({RUN})}}" in stamped
+    assert compile_records.wrapper_sha256(stamped) == compile_records.wrapper_sha256(base)
+    assert compile_records.wrapper_sha256(stamped) != compile_records.wrapper_sha256(
+        base.replace("instructor", "after-course"))
 
 
 @pytest.fixture
-def deck_with_pdfs(tmp_path, monkeypatch):
+def deck_with_pdfs(tmp_path):
     (tmp_path / "decks").mkdir()
     (tmp_path / "decks" / "t-A.tex").write_text(
         "\\documentclass{beamer}\n\\deckversionoverride\n\\begin{document}\n\\end{document}\n",
@@ -82,23 +75,27 @@ def deck_with_pdfs(tmp_path, monkeypatch):
     for name, age_minutes, run_id in (("t-A-instructor", 30, RUN),
                                       ("t-A-after-course", 0, "2026-10-08T09:00:00")):
         path = tmp_path / "pdf" / f"{name}.pdf"
-        doc = fitz.open()
-        doc.new_page()
-        compile_records.stamp_run_id(doc, run_id)
-        doc.save(path)
-        doc.close()
+        with fitz.open() as doc:
+            doc.new_page()
+            compile_records.stamp_run_id(doc, run_id)
+            doc.save(path)
         os.utime(path, (NOW - age_minutes * 60,) * 2)
     return deck
 
 
-def test_deck_pdfs_newest_first_with_labels_and_runs(ctx, deck_with_pdfs):
+def test_deck_pdfs_are_ordered_and_flag_the_preferred_view(ctx, deck_with_pdfs):
     pdfs = compiler.deck_pdfs(ctx, deck_with_pdfs)
     assert [(p.label, p.preferred, p.run_id) for p in pdfs] == [
         ("After-course", False, "2026-10-08T09:00:00"), ("Instructor", True, RUN)]
 
+    deck_with_pdfs.open_pdf = "after-course"
+    pdfs = compiler.deck_pdfs(ctx, deck_with_pdfs)
+    assert [(p.label, p.preferred) for p in pdfs] == [("After-course", True), ("Instructor", False)]
+    # the after-course PDF is the newest: opened without asking
+    assert pdf_to_open(pdfs).label == "After-course"
 
-def test_open_pdf_asks_and_opens_the_choice(ctx, deck_with_pdfs, monkeypatch):
-    QApplication.instance() or QApplication([])
+
+def test_open_pdf_asks_and_opens_the_choice(ctx, deck_with_pdfs, monkeypatch, qapp):
     asked = {}
 
     def get_item(parent, title, text, items, current, editable):
@@ -115,14 +112,6 @@ def test_open_pdf_asks_and_opens_the_choice(ctx, deck_with_pdfs, monkeypatch):
     assert asked["items"][0].startswith("After-course -- ")
     assert asked["current"] == 1                          # the instructor PDF preselected
     assert opened == [ctx.pdf_dir / "t-A-instructor.pdf"]
-
-
-def test_deck_setting_chooses_the_preferred_pdf(ctx, deck_with_pdfs):
-    deck_with_pdfs.open_pdf = "after-course"
-    pdfs = compiler.deck_pdfs(ctx, deck_with_pdfs)
-    assert [(p.label, p.preferred) for p in pdfs] == [("After-course", True), ("Instructor", False)]
-    # the after-course PDF is the newest: opened without asking
-    assert pdf_to_open(pdfs).label == "After-course"
 
 
 def test_open_pdf_setting_round_trip():

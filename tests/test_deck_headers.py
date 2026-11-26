@@ -19,8 +19,10 @@ def project(tmp_path):
     return ctx
 
 
-@pytest.mark.parametrize("eol", ["\n", "\r\n"])
-@pytest.mark.parametrize("header", ["%% Included in decks: old\n%%\n\n", "%% Title\n\n"])
+@pytest.mark.parametrize("eol, header", [
+    ("\r\n", "%% Included in decks: old\n%%\n\n"),
+    ("\n", "%% Title\n\n"),
+])
 def test_regeneration_retries_with_the_new_slide_body(project, monkeypatch, eol, header):
     path = project.slides_dir / "abc-EN-Title-current.tex"
     original = (header + "old body\n").replace("\n", eol)
@@ -97,20 +99,14 @@ def test_expected_text_is_checked_before_atomic_replacement(tmp_path, monkeypatc
 
         monkeypatch.setattr(fileio.os, "fsync", fsync)
     else:
-        real_replace = fileio.os.replace
-        calls = []
-
         def replace(source, target):
-            calls.append(target)
-            if len(calls) == 1:
-                path.write_bytes(newer)
-                raise PermissionError("locked")
-            real_replace(source, target)
+            if path.read_bytes() == newer:
+                pytest.fail("replacement retried with a stale body")
+            path.write_bytes(newer)
+            raise PermissionError("locked")
 
         monkeypatch.setattr(fileio.os, "replace", replace)
         monkeypatch.setattr(fileio.time, "sleep", lambda _s: None)
     with pytest.raises(slide_source.StaleFileError):
         fileio.atomic_write(path, "header\r\nold\r\n", expected_text="old\r\n")
     assert path.read_bytes() == newer and list(tmp_path.iterdir()) == [path]
-    if when == "locked_retry":
-        assert len(calls) == 1

@@ -1,16 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Deck context with real TeX (skipped without latexmk): a contents slide listing every section of a tiny deck, as
-a page compile in the deck's last whole-deck compile (approach A) and with the skeleton around it (approach B)."""
+"""Real TeX deck-context previews, with and without a previous compile."""
 from __future__ import annotations
 
 import shutil
 import time
 
-import pymupdf
 import pytest
 
-from conftest import EXAMPLE
+from conftest import EXAMPLE, pages_text
 from slidemage import compile_records, compiler, deck_context, deck_editor, deck_scan, preview_target
 from slidemage.project import ProjectContext, _ignore_template_build_output
 
@@ -31,7 +29,6 @@ BODY = ("\\begin{document}\n\\slide{zz1-EN-Intro}\n\\section{Alpha}\n\\slide{zz2
 
 @pytest.fixture(scope="module")
 def tiny(tmp_path_factory):
-    """A copy of the example project with a five-slide, two-section deck, compiled once as a whole."""
     root = tmp_path_factory.mktemp("ctx") / "example"
     shutil.copytree(EXAMPLE, root, ignore=_ignore_template_build_output)
     for old in (root / "decks").glob("*.tex"):
@@ -46,17 +43,13 @@ def tiny(tmp_path_factory):
     deck_file.write_text(head + "\n" + BODY, encoding="utf-8")
     deck = deck_scan.scan_dir(root / "decks", False)[0]
     job = compiler.CompileJob(deck, "instructor", None)
-    assert compiler.run_job(ctx, job, lambda line: None)
+    log = []
+    assert compiler.run_job(ctx, job, log.append), "\n".join(log[-20:])
     deadline = time.monotonic() + 120
     while compile_records.read_record(ctx.build_dir, job.jobname) is None and time.monotonic() < deadline:
         time.sleep(1)                                    # the record is written when the PDF has been published
     assert compile_records.read_record(ctx.build_dir, job.jobname) is not None
-    return ctx, deck_file
-
-
-def pages_text(pdf):
-    with pymupdf.open(pdf) as doc:
-        return [page.get_text().replace("\n", " ") for page in doc]
+    return ctx, deck
 
 
 def call_of(deck, slide_id):
@@ -64,8 +57,7 @@ def call_of(deck, slide_id):
 
 
 def test_in_the_deck_a_contents_slide_lists_every_section_and_has_its_real_frame_number(tiny):
-    ctx, deck_file = tiny
-    deck = deck_scan.scan_dir(deck_file.parent, False)[0]
+    ctx, deck = tiny
     pdf = deck_context.render_in_deck(ctx, deck, "instructor", "zz2", "zz2-EN-Contents", print)
     assert pdf is not None and deck_context.mode_of(pdf) == deck_context.DECK
     (text,) = pages_text(pdf)
@@ -73,8 +65,7 @@ def test_in_the_deck_a_contents_slide_lists_every_section_and_has_its_real_frame
 
 
 def test_in_the_deck_a_chapter_agenda_lists_the_titles_of_its_slides(tiny):
-    ctx, deck_file = tiny
-    deck = deck_scan.scan_dir(deck_file.parent, False)[0]
+    ctx, deck = tiny
     pdf = deck_context.render_in_deck(ctx, deck, "instructor", "zz3", "zz3-EN-Agenda", print)
     assert pdf is not None
     (text,) = pages_text(pdf)
@@ -82,7 +73,8 @@ def test_in_the_deck_a_chapter_agenda_lists_the_titles_of_its_slides(tiny):
 
 
 def test_a_deck_that_changed_before_the_slide_gives_no_deck_render(tiny):
-    ctx, deck_file = tiny
+    ctx, deck = tiny
+    deck_file = deck.path
     original = deck_file.read_text(encoding="utf-8")
     try:
         deck_file.write_text(original.replace("\\slide{zz1-EN-Intro}", "\\slide{zz1-EN-Intro}\n\\slide{zz4-EN-Fourth}"),
@@ -94,8 +86,7 @@ def test_a_deck_that_changed_before_the_slide_gives_no_deck_render(tiny):
 
 
 def test_with_the_skeleton_a_contents_slide_lists_every_section_and_an_agenda_its_titles(tiny):
-    ctx, deck_file = tiny
-    deck = deck_scan.scan_dir(deck_file.parent, False)[0]
+    ctx, deck = tiny
     for slide_id, position, expected, absent in (("zz2", 2, ("Alpha", "Beta"), ()),
                                                   ("zz3", 3, ("Contents", "Fourth slide"), ("Fifth slide",))):
         target = preview_target.for_call(ctx, deck, call_of(deck, slide_id), position)
@@ -117,8 +108,7 @@ def preview_target_render_with(ctx, target, skeleton):
 
 
 def test_without_any_context_the_same_slide_has_an_empty_contents_list(tiny):
-    ctx, deck_file = tiny
-    deck = deck_scan.scan_dir(deck_file.parent, False)[0]
+    ctx, deck = tiny
     target = preview_target.for_call(ctx, deck, call_of(deck, "zz2"), 2)
     from slidemage import slide_preview
 

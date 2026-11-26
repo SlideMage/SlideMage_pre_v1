@@ -13,14 +13,12 @@ def lines(*shown, dim=None):
 RULE = "─" * 40
 
 
-def test_a_one_line_draft_between_rules():
+def test_draft_reads_the_input_box_in_both_border_styles():
     screen = lines("> an earlier prompt", "  An earlier answer.", "", RULE, "> Make the title shorter", RULE,
                    "  ? for shortcuts")
     assert draft.prompt_draft(screen) == "Make the title shorter"      # the transcript's "> " line is not the box
     assert not draft.input_box_shown(screen)
 
-
-def test_a_multi_line_draft_in_a_bordered_box():
     screen = lines("╭" + RULE + "╮", "│ > First line" + " " * 20 + "│", "│   second line" + " " * 19 + "│",
                    "╰" + RULE + "╯")
     assert draft.prompt_draft(screen) == "First line\nsecond line"
@@ -33,7 +31,8 @@ def test_the_dim_placeholder_is_no_draft_and_shows_the_box_is_ready():
 
 
 def test_no_box_on_the_screen():
-    assert draft.prompt_draft(lines("Starting…", "")) == "" and not draft.input_box_shown(lines("Starting…"))
+    screen = lines("Starting…", "")
+    assert draft.prompt_draft(screen) == "" and not draft.input_box_shown(screen)
 
 
 def test_a_draft_with_line_ends_is_pasted_and_one_without_is_typed():

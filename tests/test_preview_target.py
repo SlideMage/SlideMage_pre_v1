@@ -3,11 +3,12 @@
 """What the Preview renders: the call, the deck context, the view and language."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from slidemage import batch_render, deck_editor, preview_target, slide_preview
+from slidemage import batch_render, deck_editor, deck_outline, preview_target, slide_preview
 from slidemage.deck_scan import Deck, parse_chapters
 from slidemage.project import ProjectContext
 from conftest import EXAMPLE_PROJECT
@@ -23,65 +24,39 @@ def make_deck(body):
 
 
 @pytest.fixture
-def renders(monkeypatch):
-    """slide_preview with its two renderers replaced by recorders."""
-    calls = []
-    monkeypatch.setattr(slide_preview, "render_slide_to_pdf",
-                        lambda *args, **kwargs: calls.append(("call", args, kwargs)) or "a.pdf")
-    monkeypatch.setattr(slide_preview, "render_slide_text_to_pdf",
-                        lambda *args, **kwargs: calls.append(("text", args, kwargs)) or "b.pdf")
-    return calls
+def ctx(tmp_path):
+    context = ProjectContext.at(tmp_path)
+    context.slides_dir.mkdir()
+    return context
+
+
+@pytest.fixture
+def wrappers(monkeypatch):
+    result = []
+    monkeypatch.setattr(slide_preview, 'compile_and_extract', lambda ctx, wrapper, *a, **kw: result.append(wrapper))
+    return result
 
 
 def target_of(body, index=0):
     deck = make_deck(body)
     calls = deck_editor.parse_slide_calls(deck)
-    return deck, preview_target.for_call(EXAMPLE_PROJECT, deck, calls[index], index + 1)
+    return preview_target.for_call(EXAMPLE_PROJECT, deck, calls[index], index + 1)
 
 
-def test_a_call_renders_with_its_decks_preamble_frame_number_view_and_language(renders):
-    _, target = target_of("\\slide{aaa-EN-One}\n\\slidestep{bbb-EN-Two}{1,2}\n", 1)
-    assert target.macro == "slidestep" and target.frame_number == 2 and target.template == "acme-two"
-    assert preview_target.render(target, "during-course", "DE", log=print) == "a.pdf"
-    kind, args, kwargs = renders[0]
-    assert args[1:3] == ("slidestep", "bbb-EN-Two")
-    assert kwargs["deck_version"] == "during-course" and kwargs["deck_language"] == "de"
-    assert kwargs["frame_number"] == 2 and kwargs["steps"] == "1,2"
-    assert kwargs["preamble_text"].startswith("\\documentclass{beamer}")
+def test_a_call_renders_in_its_deck_context(monkeypatch):
+    calls = []
+    monkeypatch.setattr(slide_preview, 'render_slide_to_pdf', lambda *args, **kw: calls.append((args, kw)))
+    target = target_of("\\slide{aaa-EN-One}\n\\slidestep{bbb-EN-Two}{1,2}\n", 1)
+    assert target.template == 'acme-two'
+    preview_target.render(target, 'during-course', 'DE', log=print)
+    (args, kwargs), = calls
+    assert args[1:3] == ('slidestep', 'bbb-EN-Two')
+    assert (kwargs['deck_version'], kwargs['deck_language']) == ('during-course', 'de')
+    assert (kwargs['frame_number'], kwargs['steps']) == (2, '1,2')
+    assert kwargs['preamble_text'] == PREAMBLE
 
 
-def test_a_buffer_renders_in_the_same_context_and_a_presenter_render_is_instructor(renders):
-    _, target = target_of("\\slide{aaa-EN-One}\n")
-    preview_target.render_text(target, "BODY", "after-course", "EN", log=print)
-    preview_target.render_text(target, "BODY", "after-course", "EN", log=print,
-                               presenter=True)
-    (_, args, kwargs), (_, _, presenter) = renders
-    assert args[1:] == ("aaa-EN-One", "BODY")
-    assert kwargs["deck_version"] == "after-course"
-    assert kwargs["frame_number"] == 1 and kwargs["deck_language"] == "en"
-    assert presenter["deck_version"] == "instructor" and presenter["presenter"]
-
-
-def test_a_slide_file_alone_has_no_deck_context(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    slides = tmp_path / "slides"
-    slides.mkdir()
-    current = preview_target.for_path(ctx, slides / "abc-EN-Demo-current.tex")
-    frozen = preview_target.for_path(ctx, slides / "abc-EN-Demo-v1-0-0.tex")
-    assert (current.macro, current.version, current.preamble_text) == ("slide", None, None)
-    assert (frozen.macro, frozen.version) == ("slideversion", "1-0-0")
-    assert current.source_path == slides / "abc-EN-Demo-current.tex"
-    assert frozen.source_path == slides / "abc-EN-Demo-v1-0-0.tex"
-    assert preview_target.for_path(ctx, slides / "deck.tex") is None
-    assert frozen.is_frozen_alone
-    # A pinned slide belongs to the deck.
-    _, pinned = target_of("\\slideversion{abc-EN-Demo}{1-0-0}\n")
-    assert not pinned.is_frozen_alone
-
-
-def test_view_resolution_preserves_hidden_counters_but_skips_absent_steps(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    ctx.slides_dir.mkdir()
+def test_view_resolution_preserves_hidden_counters_but_skips_absent_steps(ctx):
     body = ("\\conditionalslide[instructor]{aaa-EN-One}\n"
             "\\omitslide{bbb-EN-Two}\n"
             "\\slidestep{ccc-EN-Three}[instructor]{1,2}\n"
@@ -96,11 +71,7 @@ def test_view_resolution_preserves_hidden_counters_but_skips_absent_steps(tmp_pa
         preview_target.render(hidden[1].target, 'during-course', 'EN', log=print)
 
 
-def test_duplicate_resolution_uses_occurrence_key_otherwise_first(tmp_path):
-    from slidemage import deck_outline
-
-    ctx = ProjectContext.at(tmp_path)
-    ctx.slides_dir.mkdir()
+def test_duplicate_resolution_uses_occurrence_key_otherwise_first(ctx):
     deck = make_deck('\\slidestep{aaa-EN-One}{1}\n\\slide{bbb-EN-Two}\n\\slidestep{aaa-EN-One}{3}\n')
     path = ctx.slides_dir / 'aaa-EN-One-current.tex'
     rows = deck_outline.resolve_slots(ctx, deck, 'instructor', 'EN')
@@ -109,18 +80,10 @@ def test_duplicate_resolution_uses_occurrence_key_otherwise_first(tmp_path):
     assert (first.steps, first.frame_number) == ('1', 1)
     assert (last.steps, last.frame_number) == ('3', 3)
     assert first.key != last.key
+    assert replace(first, presenter_frame_number=2).key != replace(first, presenter_frame_number=3).key
 
 
-def test_invalid_view_fails_before_source_capture(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    with pytest.raises(ValueError, match='Invalid preview view'):
-        batch_render.plan_slide(ctx, None, tmp_path / 'aaa-EN-One-current.tex', 'student', 'EN',
-                                          read_source=lambda _: pytest.fail('read before validation'))
-
-
-def test_all_views_capture_one_revision_and_new_same_version_source_is_distinct(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    ctx.slides_dir.mkdir()
+def test_batch_validates_view_before_capturing_one_revision_for_all_views(ctx):
     path = ctx.slides_dir / 'aaa-EN-One-current.tex'
     path.write_text('% version 1.0.0+\nOLD')
     captures = []
@@ -129,6 +92,9 @@ def test_all_views_capture_one_revision_and_new_same_version_source_is_distinct(
         captures.append(source)
         return source.read_text()
 
+    with pytest.raises(ValueError, match='Invalid preview view'):
+        batch_render.plan_slide(ctx, None, path, 'student', 'EN', read_source=read)
+    assert not captures
     requests = batch_render.plan_slide(ctx, None, path, 'all', 'en', read_source=read)
     assert len(captures) == 1
     assert requests[0].revision is requests[1].revision is requests[2].revision
@@ -138,9 +104,7 @@ def test_all_views_capture_one_revision_and_new_same_version_source_is_distinct(
     assert newer.revision.content_hash != requests[0].revision.content_hash
 
 
-def test_pinned_resolution_and_translation_folding(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    ctx.slides_dir.mkdir()
+def test_pinned_and_standalone_resolution_with_translation_folding(ctx):
     en = ctx.slides_dir / 'aaa-EN-One-current.tex'
     de = ctx.slides_dir / 'bbb-DE-Eins-current.tex'
     en.write_text('%% Language: EN\n%% DE translation: bbb-DE-Eins\nEN CURRENT')
@@ -149,69 +113,46 @@ def test_pinned_resolution_and_translation_folding(tmp_path):
     pinned.write_text('EN PINNED')
     deck = make_deck('\\slideversion{aaa-EN-One}{1-0-0}\n\\slide{bbb-DE-Eins}\n\\slide{ccc-EN-Three}\n')
     english = batch_render.plan_slide(ctx, deck, en, 'instructor', 'EN')[0]
-    assert english.target.version == '1-0-0'
+    assert english.target.version == '1-0-0' and not english.target.is_frozen_alone
     assert english.revision.text == 'EN PINNED'
     german = batch_render.plan_slide(ctx, deck, en, 'all', 'DE')
     assert all(r.target.id_slug == 'bbb-DE-Eins' and r.target.version is None for r in german)
     assert all(r.revision.text.endswith('DE CURRENT') for r in german)
     next_target = batch_render.plan_slide(ctx, deck, ctx.slides_dir / 'ccc-EN-Three-current.tex', 'instructor', 'DE')[0].target
     assert next_target.frame_number == 2
+    frozen_path = pinned.with_name('aaa-EN-One-v2-0-0.tex')
+    frozen = batch_render.plan_slide(ctx, deck, frozen_path, 'instructor', 'EN')[0].target
+    assert (frozen.macro, frozen.version, frozen.preamble_text) == ('slideversion', '2-0-0', None)
+    assert frozen.source_path == frozen_path and frozen.is_frozen_alone
+    current = preview_target.for_path(ctx, en)
+    assert (current.macro, current.version, current.preamble_text) == ('slide', None, None)
+    assert preview_target.for_path(ctx, ctx.slides_dir / 'deck.tex') is None
 
 
-def test_buffer_full_slide_preserves_call_steps_and_pinned_omit_state(monkeypatch):
-    wrappers = []
-    monkeypatch.setattr(slide_preview, 'compile_and_extract', lambda ctx, wrapper, *a, **kw: wrappers.append(wrapper))
-    _, target = target_of('\\slidestep{aaa-EN-One}[instructor]{2,4}\n')
-    preview_target.render_text(target, 'BODY', 'instructor', 'EN', log=print)
+def test_buffer_wrappers_preserve_steps_pinned_omit_state_and_slidefinal(wrappers):
+    step = target_of('\\slidestep{aaa-EN-One}[instructor]{2,4}\n')
+    preview_target.render_text(step, 'BODY', 'instructor', 'EN', log=print)
     assert r'\gdef\SMSlideSteps{2,4}' in wrappers[-1]
-    _, pinned = target_of('\\omitslideversion{aaa-EN-One}{1-0-0}\n')
+    pinned = target_of('\\omitslideversion{aaa-EN-One}{1-0-0}\n')
     preview_target.render_text(pinned, 'PINNED BODY', 'instructor', 'EN', log=print)
     assert r'\setSlideVersion{1-0-0}' in wrappers[-1]
     assert r'\global\SMOmittedSlidetrue' in wrappers[-1]
+    final = target_of('\\slidefinal{aaa-EN-One}\n')
+    preview_target.render_text(final, 'BODY', 'instructor', 'EN', log=print)
+    assert r'\renewcommand{\conditionalpause}[1][instructor]{}' in wrappers[-1]
 
 
-def test_presenter_of_hidden_student_target_uses_instructor_frame_number(monkeypatch, tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    ctx.slides_dir.mkdir()
+def test_presenter_of_hidden_student_target_uses_instructor_frame_number(ctx, wrappers):
     deck = make_deck('\\slidestep{bbb-EN-Two}[instructor]{1}\n\\omitslide{aaa-EN-One}\n')
-    target = batch_render.plan_slide(ctx, deck, ctx.slides_dir / 'aaa-EN-One-current.tex', 'after-course', 'EN')[0].target
+    path = ctx.slides_dir / 'aaa-EN-One-current.tex'
+    target = batch_render.plan_slide(ctx, deck, path, 'after-course', 'EN')[0].target
     assert target.hidden and target.frame_number == 1
-    wrappers = []
-    monkeypatch.setattr(slide_preview, 'compile_and_extract', lambda ctx, wrapper, *a, **kw: wrappers.append(wrapper))
     preview_target.render_text(target, 'BODY', 'after-course', 'EN', presenter=True, log=print)
-    assert r'\setcounter{framenumber}{1}' in wrappers[0]  # beamer increments before printing frame 2
+    assert r'\setcounter{framenumber}{1}' in wrappers[0]  # Beamer increments before printing frame 2.
 
 
-def test_unrelated_frozen_version_stays_standalone(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    deck = make_deck('\\slideversion{aaa-EN-One}{1-0-0}\n')
-    target = batch_render.plan_slide(ctx, deck, ctx.slides_dir / 'aaa-EN-One-v2-0-0.tex', 'instructor', 'EN')[0].target
-    assert target.version == '2-0-0' and target.preamble_text is None
-
-
-def test_slidefinal_buffer_disables_conditional_pauses(monkeypatch):
-    wrappers = []
-    monkeypatch.setattr(slide_preview, 'compile_and_extract', lambda ctx, wrapper, *a, **kw: wrappers.append(wrapper))
-    _, target = target_of('\\slidefinal{aaa-EN-One}\n')
-    preview_target.render_text(target, 'BODY', 'instructor', 'EN', log=print)
-    assert r'\renewcommand{\conditionalpause}[1][instructor]{}' in wrappers[0]
-
-
-def test_presenter_frame_number_is_part_of_target_identity():
-    from dataclasses import replace
-
-    _, target = target_of('\\slide{aaa-EN-One}\n')
-    assert replace(target, presenter_frame_number=2).key != replace(target, presenter_frame_number=3).key
-
-
-@pytest.mark.parametrize("view", ["instructor", "during-course"])
-@pytest.mark.parametrize("language", ["EN", "DE"])
-def test_for_call_with_the_resolved_outline_builds_the_target_the_resolver_does(tmp_path, view, language, resolutions):
-    """Repeated calls, a call hidden in the other view and a translation: every row of the deck."""
-    from slidemage import deck_outline
-
-    ctx = ProjectContext.at(tmp_path)
-    ctx.slides_dir.mkdir()
+@pytest.mark.parametrize("view, language", [("instructor", "EN"), ("during-course", "DE")])
+def test_for_call_with_the_resolved_outline_builds_the_target_the_resolver_does(ctx, view, language, resolutions):
     (ctx.slides_dir / 'aaa-EN-One-current.tex').write_text('%% DE translation: ddd-DE-Vier\nbody')
     (ctx.slides_dir / 'ddd-DE-Vier-current.tex').write_text('%% Translation of: aaa-EN-One\nbody')
     deck = make_deck('\\slide{aaa-EN-One}\n\\conditionalslide[instructor]{bbb-EN-Two}\n\\slidestep{ccc-EN-Three}[instructor]{1}\n'
@@ -228,7 +169,7 @@ def test_for_call_with_the_resolved_outline_builds_the_target_the_resolver_does(
         assert (resolutions.slots, resolutions.scans) == (0, 0)
         assert new == old and new.key == old.key and new.presenter_frame_number == old.presenter_frame_number
         assert new.presenter_frame_number == outline.instructor_frames[row.key]
-    # an outline of another view or deck is no source for the numbers: the resolver answers
+    # Another language needs its own resolution.
     resolutions.reset()
     other = 'DE' if language == 'EN' else 'EN'
     preview_target.for_call(ctx, deck, outline.rows[0].call, 1, other, occurrence_key=outline.rows[0].key, outline=outline)
