@@ -16,8 +16,8 @@ REPO = Path(__file__).resolve().parents[1]
 def test_one_deck_per_bundled_layout_and_template():
     layouts = {p.stem.removeprefix("SlideMage_layout_") for p in (REPO / "latex").glob("SlideMage_layout_*.tex")}
     templates = {p.stem.removeprefix("SlideMage_template_") for p in (REPO / "latex").glob("SlideMage_template_*.tex")}
-    covered_templates = {template for _name, template, _layout in compile_selftest.DECKS}
-    covered_layouts = {layout or "fira" for _name, template, layout in compile_selftest.DECKS if template == "slidemage"}
+    covered_templates = {template for _name, template, _layout, _font in compile_selftest.DECKS}
+    covered_layouts = {layout or "fira" for _name, template, layout, _font in compile_selftest.DECKS if template == "slidemage"}
     assert covered_templates == templates
     assert covered_layouts == layouts
 

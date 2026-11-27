@@ -43,6 +43,34 @@ merged with that fork's history).
 `.latexmkrc`) are relative to the project folder** — `example/` in this
 repo.
 
+## Installing
+
+The installers set up SlideMage for the current user (no administrator rights for SlideMage itself) together with
+what it needs to compile: LuaLaTeX, latexmk, biber and the TeX packages of
+[packaging/tex-requirements.toml](packaging/tex-requirements.toml). They list everything first and ask, leave a TeX
+installation that already has what is needed alone, never touch projects or settings, and end with
+`SlideMage --self-test --compile`, which compiles a deck per bundled layout with a citation. Running one again repairs
+or updates the installation.
+
+- **Windows:** `SlideMage-Setup.exe` from the [latest release](https://github.com/SlideMage/SlideMage/releases/latest)
+  ([packaging/slidemage.iss](packaging/slidemage.iss)). Installs to `%LOCALAPPDATA%\Programs\SlideMage`; without TeX,
+  MiKTeX through winget (automatic package installation on); without Perl (on PATH, in Git for Windows or a
+  Strawberry Perl), portable Strawberry Perl for latexmk. Uninstall from "Installed apps".
+- **Linux** (x86_64, glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40 and later; apt or dnf):
+
+  ```bash
+  curl -fsSL https://github.com/SlideMage/SlideMage/releases/latest/download/install-slidemage.sh | bash
+  ```
+
+  or download [install-slidemage.sh](packaging/install-slidemage.sh) from the release and run `bash
+  install-slidemage.sh` (`--help` lists the options, `--uninstall` removes SlideMage again). Installs to
+  `~/.local/share/SlideMage`, the command `~/.local/bin/slidemage` and a menu entry; the system and TeX packages
+  through sudo (only that step). It checks the release's signature before unpacking anything. An upstream TeX Live
+  (tlmgr) is not mixed with the distribution's TeX: the script prints the `tlmgr install` command for what it lacks.
+- **macOS**, or by hand: the zips of the release, as in "Releases and updates" below.
+
+`tests/installer/` tests the Linux script in clean Docker containers ([its README](tests/installer/README.md)).
+
 ## Quick start
 
 ```bash

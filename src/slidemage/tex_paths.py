@@ -51,8 +51,8 @@ def _windows_known_dirs() -> list[Path]:
             program_files / "MiKTeX" / "miktex" / "bin" / "x64"]
     dirs += [texlive / "bin" / platform for texlive in _newest_first(Path(r"C:\texlive"))
              for platform in ("windows", "win64", "win32")]
-    dirs += [PERL_PORTABLE_DIR / "perl" / "bin", PERL_PORTABLE_DIR / "c" / "bin",
-             Path(r"C:\Strawberry\perl\bin"), Path(r"C:\Strawberry\c\bin")]
+    # perl\bin only: Strawberry's c\bin (gcc, make, ...) would shadow other programs, and latexmk needs none of it.
+    dirs += [PERL_PORTABLE_DIR / "perl" / "bin", Path(r"C:\Strawberry\perl\bin")]
     return dirs
 
 

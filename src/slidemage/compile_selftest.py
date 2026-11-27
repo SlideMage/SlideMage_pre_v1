@@ -13,28 +13,35 @@ packages as it goes), so each deck has a generous time limit (DECK_SECONDS) and 
 """
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 import tempfile
 import threading
 from pathlib import Path
 
-# (deck name, template, layout profile or None for the template's own). One deck per bundled layout profile
-# (latex/SlideMage_layout_*.tex) and per bundled template (latex/SlideMage_template_*.tex).
+# (deck name, template, layout profile or None for the template's own, the font the PDF must embed). One deck per
+# bundled layout profile (latex/SlideMage_layout_*.tex) and per bundled template (latex/SlideMage_template_*.tex), and
+# one with the framework's own copy of Fira (latex/fonts/fira/), which the fira profile uses when the TeX distribution
+# has none. A missing font is only a warning in TeX (the text falls back to Latin Modern), hence the font check.
 DECKS = (
-    ("selftest-fira", "slidemage", None),
-    ("selftest-lmsans", "slidemage", "lmsans"),
-    ("selftest-lmroman", "slidemage", "lmroman"),
-    ("selftest-grayscale", "grayscale", None),
+    ("selftest-fira", "slidemage", None, "FiraSans-Light"),
+    ("selftest-fira-bundled", "slidemage", None, "FiraSans-Light"),
+    ("selftest-lmsans", "slidemage", "lmsans", "LMSans10-Regular"),
+    ("selftest-lmroman", "slidemage", "lmroman", "LMRoman10-Regular"),
+    ("selftest-grayscale", "grayscale", None, "LMRoman10-Regular"),
 )
+BUNDLED_FIRA_DECK = "selftest-fira-bundled"     # defines \SMBundledFiraOverride (SlideMage_layout_fira.tex)
 CITATION_KEY = "markowitz1952"      # in example/SlideMage.bib
 CITATION_AUTHOR = "Markowitz"       # what the resolved citation and the reference list print
 DECK_SECONDS = 900                  # per deck; the first one may install packages and build the font list
 EXIT_TEX_MISSING = 2                # no latexmk on PATH: nothing was compiled
 
 
-def deck_text(template: str, layout: str | None) -> str:
+def deck_text(template: str, layout: str | None, bundled_fira: bool = False) -> str:
     layout_line = f"\\newcommand{{\\SMLayoutProfile}}{{{layout}}}\n" if layout else ""
+    if bundled_fira:
+        layout_line += "\\def\\SMBundledFiraOverride{}\n"
     return (
         "\\documentclass[aspectratio=169]{beamer}\n"
         "\\makeatletter\\def\\input@path{{../}}\\makeatother\n"
@@ -54,7 +61,7 @@ def deck_text(template: str, layout: str | None) -> str:
     )
 
 
-def _compile(ctx, deck, log) -> tuple[bool, str]:
+def _compile(ctx, deck, font: str, log) -> tuple[bool, str]:
     """(passed, the first TeX error or the reason) for one deck, through compiler.run_job."""
     from . import compiler
 
@@ -83,8 +90,11 @@ def _compile(ctx, deck, log) -> tuple[bool, str]:
 
     with pymupdf.open(pdf) as document:
         text = " ".join(page.get_text() for page in document)
+        fonts = {entry[3].split("+")[-1] for page in document for entry in page.get_fonts()}
     if CITATION_KEY in text or CITATION_AUTHOR not in text:
         return False, f"the citation was not resolved (biber), see {pdf}"
+    if not any(name.lower().startswith(font.lower()) for name in fonts):
+        return False, f"the PDF has no {font} font (it has {', '.join(sorted(fonts))}), see {pdf}"
     return True, str(pdf)
 
 
@@ -100,19 +110,25 @@ def run(verbose: bool = False, keep: bool = False) -> int:
     folder = Path(tempfile.mkdtemp(prefix="slidemage-selftest-"))
     root = folder / "SelfTest"
     failures = 0
+    # The framework under test is the one this SlideMage brings (init_project copies it beside the project), not one
+    # $SLIDEMAGE_LATEX points to (a developer's checkout): the project's .latexmkrc would prefer that one.
+    saved_framework = os.environ.pop(project.LATEX_ENV_VAR, None)
     try:
         project.init_project(root, copy_example=True)
-        for name, template, layout in DECKS:
-            (root / "decks" / f"{name}.tex").write_text(deck_text(template, layout), encoding="utf-8", newline="\n")
+        for name, template, layout, _font in DECKS:
+            text = deck_text(template, layout, bundled_fira=name == BUNDLED_FIRA_DECK)
+            (root / "decks" / f"{name}.tex").write_text(text, encoding="utf-8", newline="\n")
         ctx = project.ProjectContext.at(root)
         decks = {d.name: d for d in deck_scan.scan_dir(root / "decks", False)}
         log = (lambda line: print("   ", line)) if verbose else (lambda line: None)
-        for name, _template, _layout in DECKS:
+        for name, _template, _layout, font in DECKS:
             print(f"SlideMage compile self-test: {name} ...", flush=True)
-            passed, detail = _compile(ctx, decks[name], log)
+            passed, detail = _compile(ctx, decks[name], font, log)
             print(f"SlideMage compile self-test: {name} {'ok' if passed else 'FAILED: ' + detail}", flush=True)
             failures += not passed
     finally:
+        if saved_framework is not None:
+            os.environ[project.LATEX_ENV_VAR] = saved_framework
         if keep:
             print(f"SlideMage compile self-test: the project is kept at {root}")
         else:
