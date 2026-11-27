@@ -128,7 +128,7 @@ begin
   while Dirs <> '' do
   begin
     Cut := Pos(';', Dirs);
-    Dir := Trim(ExpandConstant(Copy(Dirs, 1, Cut - 1)));
+    Dir := Trim(Copy(Dirs, 1, Cut - 1));
     Delete(Dirs, 1, Cut);
     StringChangeEx(Dir, '"', '', True);
     if (Dir <> '') and FileExists(AddBackslash(Dir) + Name) then
@@ -174,16 +174,18 @@ end;
 
 { --- running programs ------------------------------------------------------------------------------------------ }
 
-function RunLogged(Program, Params, Status: String): Integer;
+function RunLogged(Exe, Params, Status: String): Integer;
 var
   LogFile: String;
+  Code: Integer;
 begin
   LogFile := ExpandConstant('{tmp}\setup-steps.log');
   WizardForm.StatusLabel.Caption := Status;
-  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Program + '" ' + Params + ' >> "' + LogFile + '" 2>&1"', '',
-              SW_HIDE, ewWaitUntilTerminated, Result) then
-    Result := -1;
-  Log(Program + ' ' + Params + ' -> ' + IntToStr(Result));
+  if not Exec(ExpandConstant('{cmd}'), '/c ""' + Exe + '" ' + Params + ' >> "' + LogFile + '" 2>&1"', '',
+              SW_HIDE, ewWaitUntilTerminated, Code) then
+    Code := -1;
+  Log(Exe + ' ' + Params + ' -> ' + IntToStr(Code));
+  Result := Code;
 end;
 
 procedure InstallMiktex();
