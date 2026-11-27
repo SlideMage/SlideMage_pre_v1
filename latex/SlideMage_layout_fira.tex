@@ -54,17 +54,22 @@
 
 \cs_new_protected:Nn \__SM_if_fonts_available:nnn
   {
-    \int_zero:N \g__SM_fonts_not_found_int
-    \clist_map_function:nN { #1 } \__SM_check_font:n
-    \int_compare:nTF { \g__SM_fonts_not_found_int = 0 } { #2 } { #3 }
+    \tl_if_empty:NTF \g__SM_fira_path_tl
+      {
+        \int_zero:N \g__SM_fonts_not_found_int
+        \clist_map_function:nN { #1 } \__SM_check_font:n
+        \int_compare:nTF { \g__SM_fonts_not_found_int = 0 } { #2 } { #3 }
+      }
+      { #2 }
   }
 
-% The framework's own copy of the Fira files (fonts/fira/ next to this file, latex/fonts/fira/README.md): the folder,
-% with forward slashes and a trailing one, when the TeX distribution has no Fira Sans (or \SMBundledFiraOverride is
-% defined, for tests); else empty, and the distribution's fonts load by name as always. A TeX installation without
-% the large font collections (Debian's texlive-fonts-extra) then still typesets in Fira.
+% The framework's own copy of the Fira files (fonts/fira/ next to this file, latex/fonts/fira/README.md), used when
+% the TeX distribution has no Fira Sans (or \SMBundledFiraOverride is defined, for tests): its folder, with forward
+% slashes and a trailing one, becomes the Path of exactly these seven fonts (fontspec's per-font default features),
+% so every \setsansfont and \newfontfamily below stays as it is. Empty while the distribution's Fira is used. A TeX
+% installation without the large font collections (Debian's texlive-fonts-extra) then still typesets in Fira.
 \tl_new:N \g__SM_fira_path_tl
-\cs_new_protected:Nn \__SM_find_bundled_fira:
+\cs_new_protected:Nn \__SM_use_bundled_fira:
   {
     \tl_gset:Ne \g__SM_fira_path_tl
       {
@@ -74,15 +79,17 @@
             if~p~then~tex.sprint(-2, (p:gsub(string.char(92), "/"):gsub("[^/]*$", "")))~end
           }
       }
-  }
-% \SMFiraFontFamily\cs{file}{options}: \newfontfamily\cs{file}[options], from the framework's copy when the
-% distribution has no Fira.
-\cs_new_protected:Npn \SMFiraFontFamily #1#2#3
-  {
-    \use:e
+    \tl_if_empty:NF \g__SM_fira_path_tl
       {
-        \exp_not:N \newfontfamily \exp_not:N #1 { #2 }
-          [ \tl_if_empty:NF \g__SM_fira_path_tl { Path = \g__SM_fira_path_tl , } \exp_not:n { #3 } ]
+        \use:e
+          {
+            \exp_not:N \defaultfontfeatures
+              [
+                FiraSans-Light.otf, FiraSans-LightItalic.otf, FiraSans-Regular.otf, FiraSans-Italic.otf,
+                FiraMono-Regular.otf, FiraMono-Medium.otf, FiraMono-Bold.otf
+              ]
+              { Path = \g__SM_fira_path_tl }
+          }
       }
   }
 
@@ -94,51 +101,27 @@
       { \PassOptionsToPackage { no-math } { fontspec } }
       { \RequirePackage [ no-math ] { fontspec } }
     \cs_if_exist:NTF \SMBundledFiraOverride
-      { \__SM_find_bundled_fira: }
-      { \fontspec_font_if_exist:nF { FiraSans-Light.otf } { \__SM_find_bundled_fira: } }
-    \tl_if_empty:NTF \g__SM_fira_path_tl
+      { \__SM_use_bundled_fira: }
+      { \fontspec_font_if_exist:nF { FiraSans-Light.otf } { \__SM_use_bundled_fira: } }
+    \__SM_if_fonts_available:nnn
       {
-        \__SM_if_fonts_available:nnn
-          {
-            FiraSans-Light.otf, FiraSans-LightItalic.otf,
-            FiraSans-Regular.otf, FiraSans-Italic.otf
-          }
-          {
-            \setsansfont
-              [
-                ItalicFont = { FiraSans-LightItalic.otf },
-                BoldFont = { FiraSans-Regular.otf },
-                BoldItalicFont = { FiraSans-Italic.otf }
-              ]
-              { FiraSans-Light.otf }
-            \renewcommand { \ttdefault } { lmtt }
-          }
-          { \msg_warning:nn { SlideMage } { fonts-not-available } }
-        \__SM_if_fonts_available:nnn { FiraMono-Medium.otf, FiraMono-Bold.otf }
-          { \setmonofont [ BoldFont = { FiraMono-Medium.otf } ] { FiraMono-Bold.otf } }
-          { \msg_warning:nn { SlideMage } { fonts-not-available } }
+        FiraSans-Light.otf, FiraSans-LightItalic.otf,
+        FiraSans-Regular.otf, FiraSans-Italic.otf
       }
       {
-        % The framework's copy, by its path (the same faces and weights as above).
-        \use:e
-          {
-            \exp_not:N \setsansfont
-              [
-                Path = \g__SM_fira_path_tl ,
-                ItalicFont = { FiraSans-LightItalic.otf } ,
-                BoldFont = { FiraSans-Regular.otf } ,
-                BoldItalicFont = { FiraSans-Italic.otf }
-              ]
-              { FiraSans-Light.otf }
-          }
+        \setsansfont
+          [
+            ItalicFont = { FiraSans-LightItalic.otf },
+            BoldFont = { FiraSans-Regular.otf },
+            BoldItalicFont = { FiraSans-Italic.otf }
+          ]
+          { FiraSans-Light.otf }
         \renewcommand { \ttdefault } { lmtt }
-        \use:e
-          {
-            \exp_not:N \setmonofont
-              [ Path = \g__SM_fira_path_tl , BoldFont = { FiraMono-Medium.otf } ]
-              { FiraMono-Bold.otf }
-          }
       }
+      { \msg_warning:nn { SlideMage } { fonts-not-available } }
+    \__SM_if_fonts_available:nnn { FiraMono-Medium.otf, FiraMono-Bold.otf }
+      { \setmonofont [ BoldFont = { FiraMono-Medium.otf } ] { FiraMono-Bold.otf } }
+      { \msg_warning:nn { SlideMage } { fonts-not-available } }
     % Digits in tables line up in columns.
     \AtBeginEnvironment { tabular } { \addfontfeature { Numbers = { Monospaced } } }
   }
@@ -171,12 +154,12 @@
 % Code fonts ----------------------------------------------------------------------
 % \SMCodeFile (listings) and the like use Fira Mono Regular; the theme's \ttfamily
 % is the heavier Fira Mono Bold.
-\SMFiraFontFamily\SMCodeFont{FiraMono-Regular.otf}{BoldFont=FiraMono-Medium.otf}
+\newfontfamily\SMCodeFont{FiraMono-Regular.otf}[BoldFont=FiraMono-Medium.otf]
 % Code in running text (\SMCode, \SMCmd): Fira Mono Regular at 90%, which reads
 % lighter than \texttt next to Fira Sans Light. Ligatures=TeXOff: code shows -- and
 % `` as typed, not as an en dash and a curly quote (fontspec's default for
 % \newfontfamily).
-\SMFiraFontFamily\SMInlineCodeFont{FiraMono-Regular.otf}{Scale=0.9, Ligatures=TeXOff}
+\newfontfamily\SMInlineCodeFont{FiraMono-Regular.otf}[Scale=0.9, Ligatures=TeXOff]
 % The heading of a card in a diagram (\SMCard). A template never redefines it; one with
 % another weight sets the catalog's \SMCardHeadingStyle (SlideMage_setup.tex, 'Card headings').
 \newcommand{\SMCardHeadingFont}{\bfseries}
