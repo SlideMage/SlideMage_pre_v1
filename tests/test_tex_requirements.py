@@ -26,7 +26,7 @@ def test_the_installers_carry_the_current_lists_and_keys():
 def test_every_requirement_names_its_packages():
     data = _generator().load()
     for entry in data["tex"]:
-        assert re.fullmatch(r"[A-Za-z0-9-]+\.(sty|cls|lua|otf|tex)", entry["file"]), entry
+        assert re.fullmatch(r"[A-Za-z0-9-]+\.(sty|cls|lua|otf|tex|tfm)", entry["file"]), entry
         assert entry.get("fedora"), entry
         assert entry.get("debian") or entry.get("optional"), entry
         for key in ("ctan", "debian", "fedora", "miktex"):

@@ -2640,7 +2640,10 @@
 		\ifSMFooterShowID(slide id: \slideID\ifSMOmittedSlide\SMOmittedSlideMarker\fi\ifSMSlideVersionSet\ | v\slideVersion\SMSlideLanguageFooterTag\fi\ifSMFooterShowDeck\ | \SMDeckVersionText\fi)%
 		\else\ifSMFooterShowDeck(\SMDeckVersionText)\fi\fi}\hspace*{2em}\SMFrameNumberLink%
 	\hspace*{-4em}%
-	\ifx\SMFooterRightEdge\empty\setlength{\SMFooterRightEdgeUsed}{\SMFrametitleRightPadding}\else\setlength{\SMFooterRightEdgeUsed}{\SMFooterRightEdge}\fi
+	% Through an \edef copy: \SMFooterRightEdge comes from \newcommand, a \long macro, which \ifx never finds equal
+	% to \empty, so an empty one reached \setlength (an error with TeX Live 2023, found by --self-test --compile).
+	\edef\SMFooterRightEdgeNow{\SMFooterRightEdge}%
+	\ifx\SMFooterRightEdgeNow\empty\setlength{\SMFooterRightEdgeUsed}{\SMFrametitleRightPadding}\else\setlength{\SMFooterRightEdgeUsed}{\SMFooterRightEdge}\fi
 	\setlength{\SMFooterRightShift}{\dimexpr\paperwidth-\SMFooterRightEdgeUsed-\hsize+\rightskip+\SMFootlineHRightOffset-4em\relax}%
 	\hspace*{-\SMFooterRightShift}%
 	\vspace*{0.4ex}%

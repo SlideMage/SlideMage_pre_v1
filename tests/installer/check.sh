@@ -38,12 +38,15 @@ grep -q "compile self-test: ok" /tmp/install.log
 check compile_self_test $? "no 'compile self-test: ok' in the installer's output"
 
 # 2. Libraries: every shared object of the app resolves (Qt's optional plugins are listed, but only the ones the
-#    window needs fail the check).
+#    window needs fail the check). With _internal/ on the search path, as the app has it at run time: PyInstaller
+#    bundles some libraries under the build machine's names (Ubuntu's libbz2.so.1.0, which Fedora calls libbz2.so.1).
+export LD_LIBRARY_PATH="$APP/_internal"
 missing=$(find "$APP" -name '*.so*' -type f -exec ldd {} \; 2>/dev/null | grep "not found" | sort -u)
 echo "RESULT ldd_missing $(echo "$missing" | awk '{print $1}' | sort -u | tr '\n' ' ')"
 essential=$(for so in $(find "$APP" \( -name 'libqxcb.so' -o -name 'libQt6WebEngineCore.so*' -o -name 'libQt6Gui.so*' \
                           -o -name 'libQt6XcbQpa.so*' -o -name 'QtWebEngineProcess' \) -type f); do
               ldd "$so" 2>/dev/null | grep "not found"; done | sort -u)
+unset LD_LIBRARY_PATH
 check libraries "$([ -z "$essential" ]; echo $?)" "$essential"
 
 # 3. The window under a virtual X server for 20 seconds: no missing library or platform plugin in its output. The

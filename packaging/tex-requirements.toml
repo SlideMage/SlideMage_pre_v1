@@ -104,6 +104,12 @@ debian = "texlive-latex-base"
 fedora = "texlive-psnfss"
 
 [[tex]]
+file = "pzdr.tfm"           # Zapf Dingbats, which pifont (the framework's check marks) typesets with
+ctan = "zapfding"
+debian = "texlive-fonts-recommended"
+fedora = "texlive-zapfding"
+
+[[tex]]
 file = "translator.sty"
 ctan = "translator"
 debian = "texlive-latex-recommended"
