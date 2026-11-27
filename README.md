@@ -226,7 +226,11 @@ Pushing a tag `vX.Y.Z` to `SlideMage/SlideMage` makes GitHub build the
 Windows and Linux executables (`.github/workflows/release.yml`) and attach
 them, zipped, to that tag's release page. The workflow refuses a tag that
 doesn't equal `VERSION_NUMBER` in `src/slidemage/version.py`, so a release
-always says which code it was built from:
+always says which code it was built from. With the repository variable
+`SLIDEMAGE_CODE_SIGNING` set to `on`, the Windows programs and the setup are
+also signed with SlideMage's Certum certificate, on a self-hosted runner where
+SimplySign Desktop is logged in ([docs/CODE_SIGNING.md](docs/CODE_SIGNING.md),
+including what to do before pushing the tag):
 
 1. Every PR that changes the app adds a fragment to `changes/` (format in
    `changes/README.md`): its kind (`fixed`, `new` or `breaking`), its reason,
