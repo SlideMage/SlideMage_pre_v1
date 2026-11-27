@@ -11,10 +11,12 @@ python tests/installer/run.py --zip ... --image fedora --keep              # one
 ```
 
 A Linux build of a checkout, from Windows too (Docker with Linux containers), the way release.yml builds it:
-an `ubuntu:24.04` container with `python3 python3-venv python3-dev binutils git libegl1 libgl1 libxkbcommon0
-libdbus-1-3 libfontconfig1`, then `pip install -e ".[build]"`, `SLIDEMAGE_BUILD=folder pyinstaller --noconfirm
+an `ubuntu:24.04` container with `python3 python3-venv python3-dev binutils git` and every library of the script's
+`APT_LIBRARIES`, then `pip install -e ".[build]"`, `SLIDEMAGE_BUILD=folder pyinstaller --noconfirm
 packaging/slidemage.spec` and `shutil.make_archive('SlideMage-linux-folder', 'zip', 'dist', 'SlideMage-folder')`.
-Build it on Ubuntu 24.04 or older: the build needs the build machine's glibc.
+Build it on Ubuntu 24.04 or older: the build needs the build machine's glibc. Without those libraries PySide6 cannot
+start during the build, PyInstaller's Qt hook then bundles no Qt plugin, and the window does not open
+("Could not find the Qt platform plugin xcb"); `find dist -name libqxcb.so` must find it.
 
 ## Images
 

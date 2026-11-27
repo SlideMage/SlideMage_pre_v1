@@ -15,7 +15,7 @@
 #      command for what is missing instead.
 #   3. Downloads SlideMage-linux-folder.zip of the latest release and checks its signature (the .sig beside it,
 #      Ed25519, the keys SlideMage itself trusts) before unpacking anything.
-#   4. Unpacks it to ~/.local/share/SlideMage (the folder SlideMage updates itself in), adds the command ~/.local/bin/slidemage,
+#   4. Unpacks it to ~/.local/share/SlideMage (the folder SlideMage updates itself in), links ~/.local/bin/slidemage,
 #      and adds the menu entry and the icon.
 #   5. Runs `SlideMage --self-test` and `SlideMage --self-test --compile` (compiles a deck per layout with a citation).
 # Running it again repairs or updates the installation. It never touches projects or settings (~/.config/SlideMage).
@@ -119,7 +119,6 @@ uninstall() {
   ask "Remove SlideMage?" || exit 1
   rm -rf "$INSTALL_DIR" "$INSTALL_DIR.old" "$INSTALL_DIR.update"
   if [ -L "$LINK" ] && [ "$(readlink "$LINK")" = "$INSTALL_DIR/SlideMage" ]; then rm -f "$LINK"; fi
-  if [ -f "$LINK" ] && grep -q "Written by install-slidemage.sh" "$LINK"; then rm -f "$LINK"; fi
   rm -f "$DESKTOP_FILE" "$ICON_FILE"
   command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database -q "$DATA_HOME/applications" || true
   say "SlideMage is removed. The system and TeX packages it installed are still there."
@@ -314,15 +313,7 @@ mv "$INSTALL_DIR.installing" "$INSTALL_DIR"
 rm -rf "$INSTALL_DIR.replaced"
 
 mkdir -p "$BIN_DIR" "$(dirname "$DESKTOP_FILE")" "$(dirname "$ICON_FILE")"
-# A small script, not a symbolic link: started through a link, Qt looks for its plugins next to the link and the
-# window does not open ("Could not find the Qt platform plugin xcb").
-rm -f "$LINK"
-cat > "$LINK" <<EOF
-#!/bin/sh
-# Starts SlideMage. Written by install-slidemage.sh; --uninstall removes it.
-exec "$INSTALL_DIR/SlideMage" "\$@"
-EOF
-chmod 755 "$LINK"
+ln -sfn "$INSTALL_DIR/SlideMage" "$LINK"
 # The icon and the menu entry live outside the app folder: SlideMage's updater replaces that folder as a whole.
 install -m 644 "$INSTALL_DIR/_internal/slidemage/assets/icon.svg" "$ICON_FILE"
 cat > "$DESKTOP_FILE" <<EOF

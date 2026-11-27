@@ -127,6 +127,12 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: dist/SlideMage-folder/SlideMage --self-test
+      # The self-test runs offscreen, so it passes without the plugin that opens the window on a Linux desktop.
+      # PyInstaller's Qt hook leaves every Qt plugin out when PySide6 cannot start on the build machine (a missing
+      # system library; found in a bare Docker build, 2026-11-27).
+      - name: The folder has Qt's xcb plugin (Linux)
+        if: runner.os == 'Linux'
+        run: test -n "$(find dist/SlideMage-folder -name libqxcb.so)" || { echo "::error::no platforms/libqxcb.so in the build"; exit 1; }
       - name: Self-test the folder (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 5
