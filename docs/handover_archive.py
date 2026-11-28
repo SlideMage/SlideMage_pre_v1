@@ -4,7 +4,7 @@ Usage:  python docs/handover_archive.py [--dry-run] [--handover PATH]
 
 handover.md is not in git, so a worktree does not have it: without --handover the script uses the one next to it, else
 the main checkout's. The archive is the file handover-archive.md beside the handover. /finish runs this after updating the
-handover, and handover_list.py (the /handover picker) runs it first, so finished work does not pile up in handover.md.
+handover, and handover_list.py (the /handover picker, kept outside the repository beside handover.md) runs it first, so finished work does not pile up in handover.md.
 
 What moves (nothing is edited, only moved):
 * every TASKS line with "status": "done" (or "archived") goes to the end of the archive, under "# Archived task lines" (ids are never
