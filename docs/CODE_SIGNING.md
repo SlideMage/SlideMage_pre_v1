@@ -48,14 +48,15 @@ The SimplySign Desktop licence covers one computer and one portable device, not 
    ```
 
 3. **Tools**: Git, PowerShell 7 (`winget install Microsoft.PowerShell`), Inno Setup 6
-   (`winget install JRSoftware.InnoSetup`; it installs for the current user, `%LOCALAPPDATA%ProgramsInno Setup 6`,
-   which the workflow finds), and `signtool.exe` from the Windows SDK (the installer's feature
-   "Windows SDK Signing Tools for Desktop Apps"; `winget install Microsoft.WindowsSDK.10.0.26100` installs the whole
-   SDK). Python comes from the workflow (`actions/setup-python`, which installs it into the runner's tool cache;
-   should that step fail on the first run for lack of rights, install Python 3.12 from python.org for the current
-   user and run it again). `actions/setup-python` runs an installer script through Windows PowerShell, whose default
-   policy forbids scripts ("Die Ausführung von Skripts ist auf diesem System deaktiviert"); allow them for your user
-   once: `powershell -Command "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned"` (done on the laptop 2026-11-28).
+   (`winget install JRSoftware.InnoSetup`; it installs for the current user, `%LOCALAPPDATA%\Programs\Inno Setup 6`,
+   which the workflow finds), `signtool.exe` from the Windows SDK (the installer's feature
+   "Windows SDK Signing Tools for Desktop Apps"; `winget install --id Microsoft.WindowsSDK.10.0.26100 --override
+   "/features OptionId.SigningTools /quiet /norestart"` installs only that), and **Python 3.12 for the current user**
+   (`winget install --id Python.Python.3.12 --scope user`, into `%LOCALAPPDATA%\Programs\Python\Python312`). On this
+   runner the workflow does not use `actions/setup-python` (on the laptop its installer failed, 2026-11-28) but that
+   Python, in a fresh virtual environment per job; keep it at 3.12, as on GitHub's runners. The Microsoft Store's
+   Python does not do: sandboxed, another version, updated by the Store. (Windows PowerShell's script policy was set
+   to RemoteSigned for the user on the laptop while trying `setup-python`; the workflow no longer needs it.)
 4. **Runner**: on GitHub, SlideMage/SlideMage → Settings → Actions → Runners → **New self-hosted runner**, Windows,
    x64. Follow the shown commands into a folder of its own (e.g. `C:\actions-runner`) and give it the label
    `certum` when `config.cmd` asks for additional labels. Answer **no** to "run as service": a service runs as another
