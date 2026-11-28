@@ -55,9 +55,13 @@ RENUMBERING_RELEASE = "v0.11.0"
 
 
 def previous_tag(tag: str) -> str | None:
+    """The newest tag before TAG. For a release the newest earlier *release*, betas skipped: its notes then cover
+    everything since the last release, which is what users who do not take betas have. For a beta, any tag (its
+    notes say what changed since the previous beta)."""
+    exclude = [] if version.is_beta(tag) else ["--exclude", "*-beta.*"]
     try:
         result = subprocess.run(
-            ["git", "describe", "--tags", "--abbrev=0", f"{tag}^"],
+            ["git", "describe", "--tags", "--abbrev=0", *exclude, f"{tag}^"],
             capture_output=True, text=True, check=True,
         )
     except (OSError, subprocess.CalledProcessError):
@@ -76,15 +80,16 @@ def history_since(tag: str, previous: str | None) -> list[version.HistoryEntry]:
     """Every history entry after the previous release up to and including
     TAG, newest first -- a release that bundles several unreleased versions
     (v5.4.0 after v4.1.0) covers them all, and the checks see all of them.
-    Without a previous release: TAG's entry only."""
-    new, old = updater.parse_version(tag), updater.parse_version(previous or "")
+    Without a previous release: TAG's entry only. Betas are ordered before their release (version.release_key), so
+    a release after betas covers the betas' entries too."""
+    new, old = version.release_key(tag), version.release_key(previous or "")
     picked = []
     for entry in version.parse_history():
-        v = updater.parse_version(entry.version)
+        v = version.release_key(entry.version)
         if entry.version == tag or (
                 old is not None and v is not None and new is not None and old < v <= new):
             picked.append(entry)
-    picked.sort(key=lambda e: updater.parse_version(e.version) or (0, 0, 0), reverse=True)
+    picked.sort(key=lambda e: version.release_key(e.version) or (0, 0, 0), reverse=True)
     return picked
 
 
@@ -98,7 +103,7 @@ def check(tag: str, previous: str | None, paragraphs: list[str]) -> list[str]:
     new, old = updater.parse_version(tag), updater.parse_version(previous or "")
     marked = any(p.startswith(BREAKING_PREFIX) for p in paragraphs)
     if new is not None and old is not None and tag != RENUMBERING_RELEASE \
-            and updater.major_key(new) > updater.major_key(old) and not marked:
+            and updater.raises_major(new, old) and not marked:
         return [
             f"{tag} raises the major version (previous release {previous}) but its "
             f"history entry in CHANGELOG.md has no paragraph starting {BREAKING_PREFIX!r}. "

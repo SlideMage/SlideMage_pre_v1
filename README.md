@@ -259,6 +259,19 @@ including what to do before pushing the tag):
    bullets, any breaking changes and a link to the full changelog. The
    workflow refuses a tag with fragments or `NEXT` left over.
 
+`--version v1.0.0` names the version instead of computing it (refused unless
+it comes after `VERSION_NUMBER`; 0.x to exactly 1.0.0 needs no `BREAKING:`
+paragraph).
+
+**Betas.** `make_release.py --beta` makes `vX.Y.Z-beta.1` of the version the
+release would get, or the next beta after a beta. The workflow publishes it
+as a GitHub pre-release, which only installations with **Settings → General →
+Offer beta versions** are offered (off by default; `releases/latest`, the
+installers and the website skip it). A beta uses up its fragments like a
+release; the release after betas (`make_release.py` without `--beta`) keeps
+their number (`v1.1.0-beta.2` → `v1.1.0`), gathers their `NEW:` bullets when no
+fragments are left, and its notes cover everything since the last release.
+
 **Breaking releases.** A release that breaks with the past -- a project,
 deck, setting or workflow that worked before no longer does, or now
 behaves differently -- raises the minor number while SlideMage is in 0.x
