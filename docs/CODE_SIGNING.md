@@ -86,7 +86,9 @@ $env:SLIDEMAGE_SIGNING_CERT_SHA1 = '<thumbprint>'; .\packaging\sign_windows.ps1 
    jobs run on GitHub meanwhile. The Presenter is built only when it (or release.yml) changed since the previous
    release, so often only the Windows build comes to the laptop. Expect about a quarter of an hour; the first run on
    a runner takes longer (it installs Python and SlideMage's packages, kept for later runs).
-4. Keep the computer awake until the Windows jobs are done; then close the runner windows.
+4. Keep the computer awake until the Windows jobs are done. The script closes the runner windows by itself once the
+   Release run has finished (or when none started within two hours; it needs `gh`, logged in). `-KeepOpen` leaves
+   them open, `-StopOnly` closes running ones at once, Ctrl+C in the script's window stops the waiting.
 
 The first Windows step, "Code signing ready", fails at once with a clear message when SimplySign Desktop is not
 logged in or the thumbprint is wrong. A SimplySign session that ends during a run fails the signing step: log in
