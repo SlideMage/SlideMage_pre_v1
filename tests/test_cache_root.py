@@ -37,16 +37,19 @@ def test_old_folders_move_into_the_one_root_intact(tmp_path):
     assert not pages.exists() and not previews.exists() and not store.exists()    # render-results went with its folder
 
 
-def test_an_existing_new_root_is_left_alone_and_the_old_folder_stays(tmp_path):
+def test_an_old_folder_beside_a_new_one_in_use_is_removed(tmp_path):
+    """The leftover of a move that failed before the old folder stayed in use: the app had started an empty folder
+    in the new place and filled it, so the new one is current and the old one unused (2026-11-28, 5.4 GB)."""
     root = tmp_path / "Proj"
     pages, previews, store = old_layout(root)
     new = project.cache_dir() / "projects" / project.project_id(root) / "render-store"
     new.mkdir(parents=True)
     (new / "mine").write_text("new", encoding="utf-8")
     base = fresh(root)
-    assert [p.name for p in new.iterdir()] == ["mine"] and (store / "index.sqlite").is_file()
+    assert [p.name for p in new.iterdir()] == ["mine"] and not store.exists()
     assert (base / "previews" / "preview-maintenance.lock").is_file() and not previews.exists()
-    assert not (base / ".cache-root-migrated").exists()          # tried again next start
+    assert (base / ".cache-root-migrated").exists()
+    assert project.render_store_cache_dir(root) == new
 
 
 def test_a_failed_move_does_not_raise_and_keeps_the_old_folder(tmp_path, monkeypatch):
@@ -59,6 +62,29 @@ def test_a_failed_move_does_not_raise_and_keeps_the_old_folder(tmp_path, monkeyp
     base = fresh(root)
     assert (store / "index.sqlite").is_file() and (previews / "preview-maintenance.lock").is_file()
     assert not (base / ".cache-root-migrated").exists()
+
+
+def test_after_a_failed_move_the_old_folders_stay_in_use_until_a_later_start_moves_them(tmp_path, monkeypatch):
+    """No empty folder in the new place, so nothing renders again (2026-11-28: "Access denied" on the render store
+    made the app render the whole project again)."""
+    root = tmp_path / "Proj"
+    pages, previews, store = old_layout(root)
+    from slidemage import fileio
+    real = fileio.replace_with_retry
+
+    def locked(source, target, *args, **kwargs):
+        raise PermissionError("in use")
+    monkeypatch.setattr(fileio, "replace_with_retry", locked)
+    fresh(root)
+    assert project.render_store_cache_dir(root) == store
+    assert project.previews_cache_dir(root) == previews
+    assert project.preview_cache_dir(root) == pages / "page-images"
+    assert ProjectContext.at(root).previews_dir == previews
+    monkeypatch.setattr(fileio, "replace_with_retry", real)       # the lock is gone at the next start
+    base = fresh(root)
+    assert project.render_store_cache_dir(root) == base / "render-store"
+    assert (base / "render-store" / "index.sqlite").read_text() == "db" and not store.exists()
+    assert (base / ".cache-root-migrated").exists()
 
 
 def test_a_second_start_does_nothing(tmp_path, monkeypatch):

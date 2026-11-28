@@ -157,13 +157,27 @@ def project_cache_dir(root: Path) -> Path:
     return base
 
 
+def _cache_folder(root: Path, name: str) -> Path:
+    """The folder `name` (PAGE_IMAGES, PREVIEWS or RENDER_STORE) of the project's cache: in project_cache_dir(root),
+    unless moving it there from where an earlier version kept it failed (a locked file, another SlideMage running).
+    Then the old folder stays in use, so nothing renders again, and a later start moves it (migrate_cache_root).
+    Found 2026-11-28: a move refused with "Access denied" made the app start an empty render store next to the old
+    one and render the whole project again."""
+    base = project_cache_dir(root)
+    target = base / name
+    source = {new: old for old, new in _legacy_sources(root, base)}.get(target)
+    if source is not None and os.path.lexists(source) and not os.path.lexists(target):
+        return source
+    return target
+
+
 def preview_cache_dir(root: Path) -> Path:
     """The project's PDF page-image cache."""
-    return project_cache_dir(root) / PAGE_IMAGES
+    return _cache_folder(root, PAGE_IMAGES)
 
 
 def render_store_cache_dir(root: Path) -> Path:
-    return project_cache_dir(root) / RENDER_STORE
+    return _cache_folder(root, RENDER_STORE)
 
 
 def legacy_cache_roots(root: Path) -> list[Path]:
@@ -172,26 +186,38 @@ def legacy_cache_roots(root: Path) -> list[Path]:
     return [cache_dir() / "preview-cache" / pid, cache_dir() / "previews" / pid, cache_dir() / "render-store" / pid]
 
 
+def _legacy_sources(root: Path, base: Path) -> list[tuple[Path, Path]]:
+    """(old folder, its place in `base`) for the three cache folders of earlier versions."""
+    old_pages, old_previews, old_store = legacy_cache_roots(root)
+    return [(old_pages / PAGE_IMAGES, base / PAGE_IMAGES), (old_previews, base / PREVIEWS),
+            (old_store, base / RENDER_STORE)]
+
+
 def migrate_cache_root(root: Path) -> None:
-    """Move the earlier three cache folders of the project into project_cache_dir(root), once, without rendering
-    again. A target that already exists, or a move that fails (a locked file, another SlideMage running), leaves
-    the old folder where it is and is logged: nothing is deleted but the long-unused `render-results`, and the
-    project always opens. A marker file in the new root makes every later start one existence check."""
+    """Move the earlier three cache folders of the project into project_cache_dir(root), without rendering again.
+    A move that fails (a locked file, another SlideMage running) leaves the old folder where it is, in use
+    (_cache_folder), and is logged; every later start tries again until all three have moved. A target that exists
+    already while its old folder is still there is the leftover of a move that failed before this rule (the app then
+    started an empty folder in the new place and filled it): the new folder is the one in use, so the old one is
+    removed. Nothing else is deleted but the long-unused `render-results`, and the project always opens. A marker file
+    in the new root makes every later start one existence check."""
     from .fileio import replace_with_retry
     log = logging.getLogger(__name__)
     base = cache_dir() / "projects" / project_id(root)
     if (base / _MIGRATION_MARKER).exists():
         return
-    old_pages, old_previews, old_store = legacy_cache_roots(root)
-    pending = [(old_pages / PAGE_IMAGES, base / PAGE_IMAGES), (old_previews, base / PREVIEWS),
-               (old_store, base / RENDER_STORE)]
+    old_pages = legacy_cache_roots(root)[0]
     clean = True
-    for source, target in pending:
+    for source, target in _legacy_sources(root, base):
         if not os.path.lexists(source):
             continue
         if os.path.lexists(target):
-            log.info("Cache folder %s left in place: %s already exists", source, target)
-            clean = False
+            shutil.rmtree(source, ignore_errors=True)
+            if os.path.lexists(source):
+                log.warning("Unused cache folder %s not removed (%s is in use)", source, target)
+                clean = False
+            else:
+                log.info("Removed unused cache folder %s (%s is in use)", source, target)
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
@@ -627,7 +653,7 @@ PDF_RENDER_CACHE = "pdf_render_cache"
 
 def previews_cache_dir(root: Path) -> Path:
     """This computer's TikZ pictures and rendered PDF pages for the project at `root`."""
-    return project_cache_dir(root) / PREVIEWS
+    return _cache_folder(root, PREVIEWS)
 
 
 @dataclass(frozen=True)
