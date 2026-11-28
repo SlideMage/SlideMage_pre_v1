@@ -3,11 +3,37 @@
 #
 # Starts every GitHub Actions runner of this computer for a signed release (docs/CODE_SIGNING.md): each folder
 # C:\actions-runner, C:\actions-runner-2, ... that holds a configured runner gets its run.cmd started in a window of
-# its own. Two runners let the Windows build and the Windows Presenter jobs run at the same time. Close a window (or
-# Ctrl+C in it) to stop that runner.
+# its own. Two runners let the Windows build and the Windows Presenter jobs run at the same time.
 #
-#   pwsh packaging/start_signing_runners.ps1
+# Then it waits and closes them again (user, 2026-11-28): once a Release run that started after the runners has
+# finished and no runner is busy, it stops the runners, which closes their windows. Without any Release run within
+# -WaitForReleaseMinutes it closes them too. It needs the GitHub CLI (gh), logged in. Ctrl+C in this window stops the
+# waiting and leaves the runners open; -KeepOpen does the same from the start.
+#
+#   pwsh packaging/start_signing_runners.ps1                  # start, wait for the release, close
+#   pwsh packaging/start_signing_runners.ps1 -KeepOpen        # start only (close the windows yourself)
+#   pwsh packaging/start_signing_runners.ps1 -StopOnly        # close running runners now
+param(
+    [switch] $KeepOpen,
+    [switch] $StopOnly,
+    [int] $WaitForReleaseMinutes = 120,
+    [string] $Repository = 'SlideMage/SlideMage'
+)
 $ErrorActionPreference = 'Stop'
+
+function Stop-Runners {
+    # The listener of each runner folder and the run.cmd window around it.
+    $listeners = Get-Process Runner.Listener -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like 'C:\actions-runner*' }
+    $windows = Get-CimInstance Win32_Process |
+        Where-Object { $_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'actions-runner' }
+    foreach ($listener in $listeners) { Stop-Process -Id $listener.Id -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Seconds 2
+    foreach ($window in $windows) { Stop-Process -Id $window.ProcessId -Force -ErrorAction SilentlyContinue }
+    Write-Host "closed $(@($listeners).Count) runner(s)"
+}
+
+if ($StopOnly) { Stop-Runners; return }
 
 $folders = Get-ChildItem C:\ -Directory -Filter 'actions-runner*' |
     Where-Object { Test-Path (Join-Path $_.FullName '.runner') } | Sort-Object Name
@@ -23,7 +49,40 @@ if (-not $certificate) {
 # runners get the computer's and the user's own module path, as a fresh login has it.
 $env:PSModulePath = @([Environment]::GetEnvironmentVariable('PSModulePath', 'User'),
                       [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')) -ne $null -join ';'
+$started = (Get-Date).ToUniversalTime()
 foreach ($folder in $folders) {
     Start-Process -FilePath (Join-Path $folder.FullName 'run.cmd') -WorkingDirectory $folder.FullName
     Write-Host "started $($folder.Name)"
+}
+if ($KeepOpen) { return }
+if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
+    Write-Warning 'gh (GitHub CLI) is not installed: the runners stay open; close their windows after the release.'
+    return
+}
+
+Write-Host "Waiting for a Release run of $Repository; the runners close when it is done (Ctrl+C: leave them open)."
+$deadline = $started.AddMinutes($WaitForReleaseMinutes)
+$seen = $false
+while ($true) {
+    Start-Sleep -Seconds 30
+    try {
+        $runs = gh run list -R $Repository --workflow release.yml --limit 10 --json databaseId,status,createdAt |
+            ConvertFrom-Json
+        $busy = gh api "repos/$Repository/actions/runners" --jq '[.runners[] | select(.busy)] | length'
+    } catch {
+        continue                                     # GitHub unreachable for a moment: ask again
+    }
+    $ours = @($runs | Where-Object { ([datetime]$_.createdAt).ToUniversalTime() -ge $started.AddMinutes(-1) })
+    if ($ours) { $seen = $true }
+    $open = @($ours | Where-Object { $_.status -ne 'completed' })
+    if ($seen -and -not $open -and [int]$busy -eq 0) {
+        Write-Host "Release run(s) $(($ours.databaseId) -join ', ') finished."
+        Stop-Runners
+        return
+    }
+    if (-not $seen -and (Get-Date).ToUniversalTime() -gt $deadline) {
+        Write-Host "No Release run within $WaitForReleaseMinutes minutes."
+        Stop-Runners
+        return
+    }
 }
