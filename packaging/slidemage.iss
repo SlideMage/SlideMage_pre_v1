@@ -5,7 +5,8 @@
 ; compile: MiKTeX and SlideMage's TeX packages, and Perl for latexmk. Built by release.yml with Inno Setup 6:
 ;
 ;   iscc /DAppVersion=0.18.6 /DSourceDir=..\dist\SlideMage-folder packaging\slidemage.iss
-;   (signed: add /DSignToolName=slidemage "/Sslidemage=signtool sign ... $f", task windows-code-signing)
+;   (signed, as release.yml does on the "certum" runner: /DSignToolName=certum
+;    "/Scertum=pwsh.exe -NoProfile -ExecutionPolicy Bypass -File <repo>\packaging\sign_windows.ps1 $f"; docs/CODE_SIGNING.md)
 ;
 ; What it does, after listing it on the "Ready" page:
 ;   * SlideMage's folder build to %LOCALAPPDATA%\Programs\SlideMage, the folder SlideMage updates itself in. The

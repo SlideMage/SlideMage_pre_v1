@@ -32,7 +32,14 @@ jobs:
 
   build:
     name: Build (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Code signing (docs/CODE_SIGNING.md): with the repository variable SLIDEMAGE_CODE_SIGNING = "on", the Windows
+    # build runs on the self-hosted runner labelled "certum", where SimplySign Desktop holds the Certum certificate,
+    # and signs every program it makes. Off (the variable unset): GitHub's runner, nothing signed, as before.
+    # release.yml runs only for tags and manual starts, never for pull requests, so no outside code reaches that runner.
+    runs-on: ${{ (matrix.os == 'windows-latest' && vars.SLIDEMAGE_CODE_SIGNING == 'on') && fromJSON('["self-hosted", "Windows", "certum"]') || matrix.os }}
+    env:
+      CODE_SIGNING: ${{ matrix.os == 'windows-latest' && vars.SLIDEMAGE_CODE_SIGNING == 'on' }}
+      SLIDEMAGE_SIGNING_CERT_SHA1: ${{ vars.SLIDEMAGE_SIGNING_CERT_SHA1 }}
     strategy:
       fail-fast: false
       matrix:
@@ -61,6 +68,11 @@ jobs:
             echo "::error::The repository secret SLIDEMAGE_RELEASE_SIGNING_KEY is missing: no unsigned release goes out (packaging/make_signing_key.py explains the setup)"
             exit 1
           fi
+      # Before the long build: signtool, the certificate's thumbprint, and SimplySign Desktop logged in.
+      - name: Code signing ready (Windows)
+        if: env.CODE_SIGNING == 'true'
+        shell: pwsh
+        run: packaging/sign_windows.ps1 -Check
       # Info -> "Check for updates…" compares the release tag with the
       # running build's VERSION_NUMBER, so the two must be the same.
       - name: Tag matches VERSION_NUMBER
@@ -118,6 +130,11 @@ jobs:
         env:
           SLIDEMAGE_BUILD: folder
         run: pyinstaller --noconfirm packaging/slidemage.spec
+      # Before the zip and its .sig: the updater checks the .sig against the zip's bytes, signed program included.
+      - name: Sign the folder's program (Windows)
+        if: env.CODE_SIGNING == 'true'
+        shell: pwsh
+        run: packaging/sign_windows.ps1 dist/SlideMage-folder/SlideMage.exe
       # Start every build once before it is published: --self-test imports every module the window needs and
       # exits 0. v8.33.0's Windows build stopped at startup (PyMuPDF 2.0 wanted model files the bundle lacked)
       # and was published anyway; a build like that fails here instead.
@@ -191,15 +208,25 @@ jobs:
         shell: pwsh
         run: |
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          # Program Files (GitHub's runner, choco) or the user's own programs (winget's install on the signing runner).
+          if (-not $iscc) { $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+          if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           $version = (Select-String -Path src/slidemage/version.py -Pattern '^VERSION_NUMBER = "v([^"]+)"').Matches[0].Groups[1].Value
-          & $iscc "/DAppVersion=$version" "/DSourceDir=..\dist\SlideMage-folder" packaging\slidemage.iss
+          $arguments = @("/DAppVersion=$version", "/DSourceDir=..\dist\SlideMage-folder")
+          if ($env:CODE_SIGNING -eq 'true') {
+            # Inno Setup signs the setup and its uninstaller through this command; it puts the quoted file for $f and a
+            # quote for $q (a literal " would reach ISCC mangled by PowerShell's argument passing).
+            $script = Join-Path (Get-Location) 'packaging\sign_windows.ps1'
+            $arguments += '/DSignToolName=certum', "/Scertum=pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `$q$script`$q `$f"
+          }
+          & $iscc @arguments packaging\slidemage.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
       # Installs without the TeX and Perl tasks (the runner has neither; their downloads are not tested here), then
-      # checks the program, the uninstall entry's location outside the app folder, and a clean uninstall.
+      # checks the program, the uninstall entry's location outside the app folder, and a clean uninstall. Not on the
+      # signing runner: that is a person's computer, where it would install and uninstall SlideMage for its user (the
+      # same setup, unsigned, is smoke-tested by every run on GitHub's runner).
       - name: Smoke-test the setup program (Windows)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && env.CODE_SIGNING != 'true'
         timeout-minutes: 15
         shell: pwsh
         run: |
@@ -236,6 +263,10 @@ jobs:
         env:
           SLIDEMAGE_BUILD: onefile
         run: pyinstaller --noconfirm packaging/slidemage.spec
+      - name: Sign the single file (Windows)
+        if: env.CODE_SIGNING == 'true'
+        shell: pwsh
+        run: packaging/sign_windows.ps1 dist/SlideMage.exe
       - name: Self-test the single file (Linux)
         if: runner.os != 'Windows'
         timeout-minutes: 5
@@ -310,7 +341,11 @@ jobs:
   # A Presenter that updates itself therefore hears only of releases that concern it. Same version number as SlideMage.
   presenter:
     name: Presenter (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    # Code signing as in the build job (docs/CODE_SIGNING.md): the Windows Presenter on the "certum" runner when it is on.
+    runs-on: ${{ (matrix.os == 'windows-latest' && vars.SLIDEMAGE_CODE_SIGNING == 'on') && fromJSON('["self-hosted", "Windows", "certum"]') || matrix.os }}
+    env:
+      CODE_SIGNING: ${{ matrix.os == 'windows-latest' && vars.SLIDEMAGE_CODE_SIGNING == 'on' }}
+      SLIDEMAGE_SIGNING_CERT_SHA1: ${{ vars.SLIDEMAGE_SIGNING_CERT_SHA1 }}
     strategy:
       fail-fast: false
       matrix:
@@ -364,8 +399,16 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 xvfb libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
       - run: pip install -e ".[build]"
+      - name: Code signing ready (Windows)
+        if: env.CODE_SIGNING == 'true'
+        shell: pwsh
+        run: packaging/sign_windows.ps1 -Check
       - name: Build SlideMage Presenter
         run: pyinstaller --noconfirm packaging/slidemage_presenter.spec
+      - name: Sign the Presenter (Windows)
+        if: env.CODE_SIGNING == 'true'
+        shell: pwsh
+        run: packaging/sign_windows.ps1 dist/SlideMagePresenter/SlideMagePresenter.exe
       # --self-test imports everything the Presenter needs (PyMuPDF, Qt, SVG, HTTPS) and exits 0, as SlideMage's does.
       - name: Self-test (Linux)
         if: runner.os == 'Linux'
