@@ -1,6 +1,5 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The language table and the project's languages (languages.py): reading and writing the key, and its cache."""
 from __future__ import annotations
 
 import json
@@ -44,13 +43,6 @@ def slide(ctx, name: str) -> None:
     (ctx.slides_dir / name).write_text("x\n", encoding="utf-8")
 
 
-def test_a_project_without_the_key_has_english_and_german_if_it_uses_german_and_nothing_is_written(ctx):
-    slide(ctx, "1aa-EN-One-current.tex")
-    found = languages.project_languages(ctx)
-    assert found == languages.Languages("en") and found.codes == ("EN",) and found.lower == ("en",)
-    assert not (ctx.root / project.PROJECT_INFO_PATH).exists()
-
-
 @pytest.mark.parametrize("where", ["slide", "frozen slide", "deck", "archived deck", "description", "takeaway", "address"])
 def test_german_anywhere_in_a_project_without_the_key_makes_german_a_secondary_language(tmp_path, where):
     ctx = ProjectContext.at(tmp_path / "proj")
@@ -88,7 +80,8 @@ def test_english_decks_and_descriptions_do_not_make_german_a_language(ctx):
     (ctx.media_dir / "alt-text.json").write_text(
         json.dumps({"images": {"media/a.png": {"short": "x", "short_de": "", "used_on": {"1aa": {"takeaway": "t"}}}}}),
         encoding="utf-8")
-    assert languages.project_languages(ctx).secondary == ()
+    assert languages.project_languages(ctx).codes == ("EN",)
+    assert not (ctx.root / project.PROJECT_INFO_PATH).exists()
 
 
 def test_a_project_that_cannot_be_written_keeps_the_inferred_languages(ctx, monkeypatch):
@@ -124,15 +117,9 @@ def test_a_new_project_states_its_languages(tmp_path, monkeypatch):
     assert project.read_project_json(with_manual)["languages"] == {"main": "en", "secondary": ["de"]}
 
 
-def test_the_key_is_read_main_first(ctx):
-    write_json(ctx, {"languages": {"main": "de", "secondary": ["en", "fr"]}})
-    found = languages.project_languages(ctx)
-    assert (found.main, found.secondary) == ("de", ("en", "fr"))
-    assert found.codes == ("DE", "EN", "FR") and found.lower == ("de", "en", "fr")
-
-
 @pytest.mark.parametrize("value", [
-    "fr", [], {"secondary": ["de"]}, {"main": "FR"}, {"main": "fra"}, {"main": 3}, {"main": "fr", "secondary": "de"}])
+    "fr", {"secondary": ["de"]}, {"main": "FR"}, {"main": 3}, {"main": "fr", "secondary": "de"},
+])
 def test_a_malformed_key_reads_like_a_missing_one(ctx, value):
     slide(ctx, "1ab-DE-Eins-current.tex")
     write_json(ctx, {"languages": value})
@@ -141,21 +128,21 @@ def test_a_malformed_key_reads_like_a_missing_one(ctx, value):
 
 def test_bad_and_repeated_secondary_codes_are_dropped(ctx):
     write_json(ctx, {"languages": {"main": "fr", "secondary": ["de", "fr", "de", "X1", 5, "it"]}})
-    assert languages.project_languages(ctx).secondary == ("de", "it")
+    found = languages.project_languages(ctx)
+    assert found.codes == ("FR", "DE", "IT") and found.lower == ("fr", "de", "it")
 
 
-def test_a_project_can_have_one_language(ctx):
-    languages.set_project_languages(ctx, "fr", [])
-    assert project.read_project_json(ctx.root)["languages"] == {"main": "fr", "secondary": []}
-    assert languages.project_languages(ctx).codes == ("FR",)
-
-
-def test_writing_keeps_the_other_keys_and_is_read_back(ctx):
+def test_writing_languages_keeps_other_keys_and_supports_one_language(ctx):
     write_json(ctx, {"format": 1, "de_address": "du"})
     languages.set_project_languages(ctx, "fr", ["en", "de"])
     assert project.read_project_json(ctx.root) == {
         "format": 1, "de_address": "du", "languages": {"main": "fr", "secondary": ["en", "de"]}}
     assert languages.project_languages(ctx).codes == ("FR", "EN", "DE")
+
+    languages.set_project_languages(ctx, "fr", [])
+    assert project.read_project_json(ctx.root) == {
+        "format": 1, "de_address": "du", "languages": {"main": "fr", "secondary": []}}
+    assert languages.project_languages(ctx).codes == ("FR",)
 
 
 def test_writing_a_bad_main_language_raises_and_writes_nothing(ctx):

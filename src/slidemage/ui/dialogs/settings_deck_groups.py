@@ -19,7 +19,6 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
 from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (
@@ -412,29 +411,23 @@ class DeckGroupsSection(Surface):
     def retag_decks(self, decks: Sequence, old: str, new: str | None) -> None:
         """Rewrite each deck's \\decktags with `old` replaced by `new` (or dropped), one undo step per deck."""
         centre = getattr(self.app, "centre", None)
-        done: list[tuple[Path, str, str]] = []
+        changed = False
         failed: list[str] = []
         for deck in decks:
             if centre is not None and centre.unsaved(deck.path):
                 failed.append(f"{deck.name}: it has edits in the Source view that could not be saved")
                 continue
             try:
-                deck_editor.set_deck_tags(deck.path, deck.text, retag(deck.tags, old, new))
+                after = deck_editor.set_deck_tags(deck.path, deck.text, retag(deck.tags, old, new))
             except (deck_editor.StaleFileError, ValueError, OSError) as exc:
                 failed.append(f"{deck.name}: {exc}")
                 continue
-            done.append((deck.path, deck.name, deck.text))
-        if done:
-            self._reload()
-            self.fill()
-        slide_list = getattr(self.app, "slide_list", None)
-        for path, name, previous in done:
+            name = deck.name
             summary = f"Moved {name} from {old} to {new}" if new else f"Took the tag {old} off {name}"
-            if slide_list is not None:
-                slide_list.deck_edited(path, summary, previous)
-            log = getattr(self.app, "log", None)
-            if log is not None:
-                log(summary)
+            self.app.after_deck_edit(deck.path, summary, deck_editor.DeckUndo("Undo", {deck.path: (deck.text, after)}))
+            changed = True
+        if changed:
+            self.fill()
         if failed:
             QMessageBox.warning(self, "Deck groups", "These decks still carry the tag “" + old + "”:\n\n"
                                 + "\n".join(failed))

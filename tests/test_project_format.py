@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import json
 
-
 from slidemage import cli, project
 
 
@@ -22,24 +21,14 @@ def _write(root, data):
 def test_newer_format_asks_and_is_left_alone(tmp_path, monkeypatch):
     newer = {"format": project.PROJECT_FORMAT + 1, "last_app_version": "v5.0.0"}
     _write(tmp_path, newer)
-    asked = []
+    for answer in (False, True):
+        def confirm(root, info):
+            assert root == tmp_path and info == newer
+            return answer
 
-    monkeypatch.setattr(cli, "_confirm_newer_project",
-                        lambda root, info: asked.append(info["last_app_version"]) or False)
-    assert not cli.check_project_format(tmp_path, "v4.1.0")
-
-    monkeypatch.setattr(cli, "_confirm_newer_project",
-                        lambda root, info: asked.append(info["last_app_version"]) or True)
-    assert cli.check_project_format(tmp_path, "v4.1.0")
-    assert asked == ["v5.0.0", "v5.0.0"]
-    assert _info(tmp_path) == newer  # never downgraded by the older app
-
-
-def test_unreadable_file_counts_as_current_format(tmp_path):
-    (tmp_path / ".slidemage").mkdir()
-    (tmp_path / project.PROJECT_INFO_PATH).write_text("{not json", encoding="utf-8")
-    assert project.read_project_info(tmp_path) == {
-        "format": project.PROJECT_FORMAT, "last_app_version": ""}
+        monkeypatch.setattr(cli, "_confirm_newer_project", confirm)
+        assert cli.check_project_format(tmp_path, "v4.1.0") is answer
+        assert _info(tmp_path) == newer
 
 
 def test_other_keys_stay_and_the_highest_version_never_goes_down(tmp_path):

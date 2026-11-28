@@ -52,7 +52,10 @@ def test_framework_probes_are_covered_by_the_inventory():
                 argument = re.match(r'\s*(.*?)\)', rest, re.S)
                 assert argument and re.fullmatch(
                     r'"(?:hyphenation/)?hyph-"\s*\.\.\s*file\s*\.\.\s*"\.pat\.txt"'
-                    r'|"SlideMage_(?:alt|measure)\.lua",\s*"(?:lua|tex)"', argument[1]), where
+                    r'|"SlideMage_(?:alt|measure)\.lua",\s*"(?:lua|tex)"'
+                    r'|"fonts/fira/FiraSans-Light\.otf",\s*"tex"', argument[1]), where
+                if argument[1].startswith('"fonts/fira/'):
+                    assert fnmatchcase('fonts/fira/FiraSans-Light.otf', 'fonts/fira/*') and 'fonts/fira/*' in PROBES, where
                 if argument[1].startswith('"hyph'):
                     assert all(any(fnmatchcase(name, pattern) for pattern in PROBES)
                                for name in ('hyphenation/hyph-de.pat.txt', 'hyph-de.pat.txt')), where
@@ -84,4 +87,4 @@ def test_framework_probes_are_covered_by_the_inventory():
                 parts = Path(name).parts
                 assert parts[0] not in {'slides', 'media', 'snippets'} and not skipped.intersection(parts), (where, name)
                 assert len(parts) == 1 and any(fnmatchcase(name, pattern) for pattern in PROBES), (where, name)
-    assert counts == {r'\IfFileExists': 4, r'\InputIfFileExists': 2, 'kpse.find_file': 6, 'io.open': 3}
+    assert counts == {r'\IfFileExists': 4, r'\InputIfFileExists': 2, 'kpse.find_file': 7, 'io.open': 3}

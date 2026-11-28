@@ -103,6 +103,7 @@ class EditApplied:
     via_buffer: bool              # went into the open editor buffer (undo there), not onto disk
     undoable: bool = True         # tools.undo_edit(...) can put `before` back
     note: str = ""
+    disk_edit: tuple[str, str] | None = None   # exact saved bytes as UTF-8 text, for Undo
 
 
 @dataclass(frozen=True)

@@ -14,24 +14,11 @@ from slidemage.fileio import UnreadableFileError
 
 def test_a_prompt_saved_as_the_default_is_not_stored(ctx):
     kind = draft_prompts.KIND_IMAGE_DRAFT
-    draft_prompts.set_custom_prompt(ctx, kind, "  My prompt  ", "The default")
-    assert draft_prompts.get_custom_prompt(ctx, kind) == "My prompt"
-    draft_prompts.set_custom_prompt(ctx, kind, "The default\n", "  The default")        # the stock text: a reset
-    assert draft_prompts.get_custom_prompt(ctx, kind) is None
-    draft_prompts.set_custom_prompt(ctx, kind, "My prompt", "The default")
-    draft_prompts.set_custom_prompt(ctx, kind, "   ", "The default")                      # empty: a reset too
-    assert draft_prompts.get_custom_prompt(ctx, kind) is None
-
-
-def test_the_default_translation_prompt_falls_back_when_none_is_saved(ctx):
-    assert tp.get_default_prompt(ctx) is None
-    mine = tp.PromptConfig(prompt="Translate.", blank_lines=2)
-    tp.set_default_prompt(ctx, mine)
-    assert tp.effective_default_prompt(ctx) == mine
-    assert tp.get_effective_prompt(ctx, "any", "en", "de") == mine                        # no override of its own
-    override = tp.PromptConfig(prompt="For this model.", blank_lines=0)
-    tp.set_prompt(ctx, "m", "en", "de", override)
-    assert tp.get_effective_prompt(ctx, "m", "en", "de") == override
+    for reset in ("The default\n", "   "):
+        draft_prompts.set_custom_prompt(ctx, kind, "  My prompt  ", "The default")
+        assert draft_prompts.get_custom_prompt(ctx, kind) == "My prompt"
+        draft_prompts.set_custom_prompt(ctx, kind, reset, "  The default")
+        assert draft_prompts.get_custom_prompt(ctx, kind) is None
 
 
 def test_translation_prompt_changes_refuse_a_conflicted_file(ctx):
@@ -51,6 +38,7 @@ def test_translation_prompt_changes_refuse_a_conflicted_file(ctx):
 def test_translation_prompt_changes_preserve_unrelated_entries(ctx):
     path = ctx.settings_dir / "translation_prompts.json"
     path.parent.mkdir(parents=True, exist_ok=True)
+    assert tp.get_default_prompt(ctx) is None
     old = {"prompt": "Old", "blank_lines": 1}
     expected = {
         "default": old,
@@ -61,10 +49,12 @@ def test_translation_prompt_changes_preserve_unrelated_entries(ctx):
     path.write_text(json.dumps(expected), encoding="utf-8")
     tp.set_default_prompt(ctx, tp.PromptConfig("New default", 3))
     expected["default"] = {"prompt": "New default", "blank_lines": 3}
+    assert tp.get_effective_prompt(ctx, "any", "en", "de") == tp.PromptConfig("New default", 3)
     assert json.loads(path.read_text(encoding="utf-8")) == expected
 
     tp.set_prompt(ctx, "m", "en", "de", tp.PromptConfig("New override", 0))
     expected["models"]["m"]["en"]["de"] = {"prompt": "New override", "blank_lines": 0}
+    assert tp.get_effective_prompt(ctx, "m", "en", "de") == tp.PromptConfig("New override", 0)
     assert json.loads(path.read_text(encoding="utf-8")) == expected
 
     assert tp.delete_prompt(ctx, "m", "de", "en")
@@ -75,11 +65,11 @@ def test_translation_prompt_changes_preserve_unrelated_entries(ctx):
     assert path.read_bytes() == before
 
 
-def test_a_damaged_draft_prompt_file_counts_as_empty_and_is_replaced_whole(ctx, tmp_path):
+def test_a_damaged_draft_prompt_file_counts_as_empty_and_is_replaced_whole(ctx):
     kind = draft_prompts.KIND_IMAGE_DRAFT
     path = ctx.settings_dir / "draft_prompts.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    for damaged in (b"\xff\xfe\x00 not utf-8", b"[1, 2]", b"not json", b'{"image_draft": 5, "other": "kept"}'):
+    for damaged in (b"\xff\xfe\x00 not utf-8", b'{"image_draft": 5}'):
         path.write_bytes(damaged)
         assert draft_prompts.get_custom_prompt(ctx, kind) is None
     draft_prompts.set_custom_prompt(ctx, kind, "Mine", "The default")

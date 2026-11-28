@@ -6,13 +6,13 @@ explicit scope decision, see SESSION_HANDOFF.md).
 """
 from __future__ import annotations
 
+import logging
 import re
-import shutil
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
-from .fileio import StaleFileError as StaleFileError, read_text_exact, write_text_exact
+from .fileio import Edits, StaleFileError as StaleFileError, read_text_exact, write_texts
 from . import alt_blocks
 from .project import ProjectContext
 from .tex_source import braced_argument, masked_same_length
@@ -20,22 +20,18 @@ from .tex_source import braced_argument, masked_same_length
 
 
 def read_slide_source(path: Path) -> tuple[str, str]:
-    """Read a slide's own .tex file, returning (text, eol).
+    """The editor text and preferred line ending of a UTF-8 file."""
+    return editor_text(read_text_exact(path))
 
-    text always uses bare \\n internally (collapsed from the file's own
-    CRLF, if any) -- matching what a Tk Text widget itself stores/renders,
-    and avoiding a literal embedded \\r mis-rendering inside it. eol is
-    the file's own dominant line ending ("\\r\\n" if present, else "\\n"),
-    detected per-file rather than assumed, for save_slide_source() to
-    restore later.
-    """
-    raw = read_text_exact(path)
+
+def editor_text(raw: str) -> tuple[str, str]:
     eol = "\r\n" if "\r\n" in raw else "\n"
     text = raw.replace("\r\n", "\n")
     return text, eol
 
 
-def _unique_backup_path(backup_dir: Path) -> Path:
+def backup_path(ctx: ProjectContext, path: Path) -> Path:
+    backup_dir = ctx.slide_backups_dir / path.name
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     candidate = backup_dir / f"{ts}.tex"
     n = 2
@@ -45,71 +41,39 @@ def _unique_backup_path(backup_dir: Path) -> Path:
     return candidate
 
 
-def check_fresh(path: Path, expected_text: str) -> None:
-    """Raise StaleFileError unless the file is as `expected_text` says (or does not exist yet)."""
-    if path.exists() and read_slide_source(path)[0] != expected_text:
-        raise StaleFileError(
-            f"{path.name} changed on disk since it was last loaded -- reload the slide and retry."
-        )
-
-
 def save_slide_source(
     ctx: ProjectContext, path: Path, new_text: str, eol: str, expected_text: str | None = None,
     backup: bool = True,
-) -> Path:
-    """Back up the file's current on-disk bytes verbatim, then write
-    new_text back with every line re-terminated with `eol`. Returns the
-    backup file's path (or None if there was nothing on disk yet to back
-    up -- a brand-new slide's very first save).
+) -> Path | None:
+    """Save the source with a backup, guarded by the exact expected text."""
+    if expected_text is None:
+        try:
+            expected_text = read_text_exact(path)
+        except FileNotFoundError:
+            pass
+    after = new_text.replace("\r\n", "\n").replace("\n", eol)
+    return commit_slide(ctx, path, {path: (expected_text, after)}, backup=backup)
 
-    If `expected_text` is given and the file exists, it's compared (same
-    bare-"\\n" normalization read_slide_source() itself returns) against
-    what's actually on disk right now; a mismatch raises StaleFileError
-    and writes nothing, backup included, rather than silently backing up
-    and overwriting a write this editor tab doesn't know about. Callers
-    that don't pass it (or pass None) keep the old unconditional-overwrite
-    behavior -- this is the tab's own last-loaded copy, and only the tab
-    has one to check against.
 
-    The backup is a raw byte copy (shutil.copy2, not re-encoded) into
-    slides/.backups/<original filename>/<timestamp>.tex -- invisible to
-    every existing glob-based scan (deck_scan.py/unused_content.py/
-    deck_headers.py all use non-recursive, exact-suffix globs at the top
-    level of slides/ only).
-
-    Documented, accepted limitation: this normalizes the *whole* file to
-    one consistent eol rather than preserving per-line mixed endings --
-    never touches content, always visible in git diff, backstopped by
-    both this backup and git itself (slides/ is already tracked).
-
-    If `expected_text` is given and the file already exists, its current
-    on-disk text (read the same way read_slide_source() normalizes it --
-    bare \\n) must match `expected_text` exactly, or this raises
-    StaleFileError without touching the file or writing a backup at all.
-    Left as None (the default) for a caller that hasn't been ported to the
-    stale-check yet, which always saves last-write-wins as before.
-
-    `backup=False` skips the backup: the Source view's autosave keeps one per
-    editing session, not one per pause in typing. It touches the folder's
-    SAVED_STAMP instead, so last_saved() still sees the save.
-    """
-    if expected_text is not None:
-        check_fresh(path, expected_text)
-    backup_path = None
-    if backup and path.exists():
-        backup_dir = ctx.slide_backups_dir / path.name
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        backup_path = _unique_backup_path(backup_dir)
-        shutil.copy2(path, backup_path)
-    elif path.exists():
-        backup_dir = ctx.slide_backups_dir / path.name
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        (backup_dir / SAVED_STAMP).touch()
-
-    normalized = new_text.replace("\r\n", "\n").replace("\n", eol)
-    write_text_exact(path, normalized)
-
-    return backup_path
+def commit_slide(ctx: ProjectContext, path: Path, edits: Edits, *, backup: bool = True) -> Path | None:
+    """Publish the captured backup with the edits, before replacing the current file."""
+    expected_text, after = edits[path]
+    edits = edits.copy()
+    del edits[path]
+    backup_dir = ctx.slide_backups_dir / path.name
+    backup_file = None
+    if backup and expected_text is not None:
+        backup_file = backup_path(ctx, path)
+        edits[backup_file] = (None, expected_text)
+    edits[path] = (expected_text, after)
+    write_texts(edits)
+    if not backup and expected_text is not None and expected_text != after:
+        try:
+            backup_dir.mkdir(parents=True, exist_ok=True)
+            (backup_dir / SAVED_STAMP).touch()
+        except OSError:
+            logging.getLogger(__name__).warning("Saved %s but could not update its last-save time", path, exc_info=True)
+    return backup_file
 
 
 SAVED_STAMP = ".last-save"     # in a file's backup folder: touched by a save that keeps no backup

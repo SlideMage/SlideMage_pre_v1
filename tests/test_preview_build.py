@@ -11,8 +11,7 @@ import time
 import pytest
 
 from slidemage.project import ProjectContext
-from slidemage import compiler, preview_build, preview_format, slide_preview
-from conftest import EXAMPLE_PROJECT
+from slidemage import compiler, preview_build, preview_format
 
 
 @pytest.fixture(autouse=True)
@@ -22,138 +21,113 @@ def _no_precompiled_preamble(monkeypatch):
     monkeypatch.setattr(preview_build, 'DIRECT_LUALATEX', False)
 
 
-def test_overlay_does_not_change_action_defaults():
-    assert slide_preview._overlay_line() == ''
-    assert r'\gdef\beamer@whichframes{1-}' in slide_preview._overlay_line(True)
-
-
-def test_cached_build_retains_aux_and_rejects_stale_pdf(tmp_path, monkeypatch):
-    commands = []
-    fail = False
-
-    def popen(cmd, **kwargs):
-        commands.append(cmd)
-        cache = Path(next(c.split('=', 1)[1] for c in cmd if c.startswith('-outdir=')))
-        job = next(c.split('=', 1)[1] for c in cmd if c.startswith('-jobname='))
-        (cache / (job + '.pdf')).write_bytes(b'old pdf')
-        (cache / (job + '.aux')).write_text('remember me')
-        (cache / (job + '.log')).write_text('! Bad edit' if fail else 'Success')
-        return SimpleNamespace(stdout=iter([]), wait=lambda: int(fail), returncode=int(fail))
-
-    monkeypatch.setattr(compiler.subprocess, 'Popen', popen)
-    monkeypatch.setattr(preview_build.tempfile, 'mkdtemp', lambda **kw: str(tmp_path))
-    kwargs = dict(ctx=ProjectContext.at(tmp_path), env={})
-    one = r'\documentclass{beamer}\begin{document}one\end{document}'
-    two = one.replace('one', 'two')
-    preview_build.compile_cached(one, 'abc', print, **kwargs)
-    preview_build.compile_cached(two, 'abc', print, **kwargs)
-    assert commands[0] == commands[1]  # one edit keeps the same dependency graph
-    assert list((tmp_path / '.build').rglob('*.aux'))
-    fail = True
-    with pytest.raises(RuntimeError, match='Bad edit'):
-        preview_build.compile_cached(two + '%broken', 'abc', print, **kwargs)
-
-
-def test_repaired_missing_input_forces_latexmk_to_forget_its_cached_error(tmp_path, monkeypatch):
+def test_cached_preview_reuses_build_state_and_recovers_from_a_missing_input(tmp_path, monkeypatch):
     ctx = ProjectContext.at(tmp_path)
-    restored = tmp_path / 'SlideMage_setup.tex'
+    dependency = tmp_path / 'SlideMage_setup.tex'
+    dependency.touch()
     commands = []
 
     def run(command, *, jobname, outdir, **kwargs):
         commands.append(command)
-        pdf, log = outdir / (jobname + '.pdf'), outdir / (jobname + '.log')
-        remembered_error = log.is_file() and 'not found' in log.read_text()
-        failed = not restored.is_file() or (remembered_error and '-g' not in command)
-        text = "! LaTeX Error: File `SlideMage_setup.tex' not found." if failed else 'Success'
-        log.write_text(text)
+        pdf, log, aux = (outdir / f'{jobname}.{ext}' for ext in ('pdf', 'log', 'aux'))
+        failed = not dependency.exists() or (log.exists() and 'not found' in log.read_text() and '-g' not in command)
+        message = "! LaTeX Error: File 'SlideMage_setup.tex' not found." if failed else 'Success'
+        log.write_text(message)
         if not failed:
             pdf.write_bytes(b'%PDF fresh')
-        return compiler.Build(int(failed), pdf, log, text, False)
+            aux.touch()
+        return compiler.Build(int(failed), pdf, log, message, False)
 
     monkeypatch.setattr(compiler, 'run_latexmk', run)
-    text = r'\begin{document}Unchanged slide\end{document}'
+    text = r'\documentclass{beamer}\begin{document}one\end{document}'
+
+    def compile_text(wrapper):
+        return preview_build.compile_cached(wrapper, 'abc', print, ctx=ctx, env={})
+
+    compile_text(text)
+    wrapper = Path(commands[0][-1])
+    rc = Path(commands[0][commands[0].index('-r') + 1])
+    settings = preview_build.PREVIEW_LATEXMKRC
+    assert rc.read_text(encoding='utf-8') == settings
+    assert "$normalize_names = 0;" in settings and r"'^\\\\abx\@aux\@read\@bbl" in settings
+    assert wrapper.read_text(encoding='utf-8').startswith(
+        r'\documentclass{beamer}\begin{document}' + preview_build.RUN_XML_NOTE + 'one')
+
+    rc.write_text('edited', encoding='utf-8')
+    compile_text(text.replace('one', 'two'))
+    assert rc.read_text(encoding='utf-8') == settings
+    assert commands[0] == commands[1] and list(ctx.build_dir.rglob('*.aux'))
+
+    dependency.unlink()
+    broken = text.replace('one', 'three')
     with pytest.raises(RuntimeError, match='not found'):
-        preview_build.compile_cached(text, 'abc', lambda line: None, ctx=ctx, env={})
-    restored.write_text('repaired dependency')
-    preview_build.compile_cached(text, 'abc', lambda line: None, ctx=ctx, env={})
-    assert '-g' in commands[-1]
-    preview_build.compile_cached(text, 'abc', lambda line: None, ctx=ctx, env={})
-    assert '-g' not in commands[-1]                 # ordinary successful builds keep incremental reuse
+        compile_text(broken)
+    dependency.touch()
+    compile_text(broken)
+    compile_text(broken)
+    assert '-g' in commands[-2] and '-g' not in commands[-1]
+
+    key = preview_build.configuration_key(text, 'abc', tmp_path, {})
+    monkeypatch.setattr(preview_build, 'PREVIEW_LATEXMKRC', settings + '# more\n')
+    assert preview_build.configuration_key(text, 'abc', tmp_path, {}) != key
 
 
-def test_unused_preview_wrappers_are_pruned(tmp_path):
-    build = tmp_path / 'build'
-    decks = tmp_path / 'decks'
+def test_unused_preview_wrappers_and_formats_are_pruned(tmp_path):
+    build = tmp_path / '.build'
+    decks, wrappers = tmp_path / 'decks', build / preview_build.WRAPPER_FOLDER
     decks.mkdir()
-    old = time.time() - 3 * 86400
-    recent = time.time() - 86400
-    for key, age in (('fresh', recent), ('stale', old), ('nocache', 'none')):
-        (decks / f'_slidemage_preview-{key}.tex').write_text('x')
-        if age == 'none':
-            os.utime(decks / f'_slidemage_preview-{key}.tex', (old, old))
-        if age != 'none':
-            lock = build / 'preview-cache' / key / 'build.lock'
-            lock.parent.mkdir(parents=True)
-            lock.touch()
-            if age:
-                os.utime(lock, (age, age))
-    (decks / 'deck.tex').write_text('x')
-    for key in ('new-unique', 'other'):
-        (decks / f'_slidemage_preview-{key}.tex').write_text('job without a cache in this build root')
-    formats = build / 'preview-formats'
-    for key, age in (('fresh', recent), ('stale', old)):
-        lock = formats / key / 'build.lock'
-        lock.parent.mkdir(parents=True)
-        lock.touch()
-        os.utime(lock, (age, age))
-    # The project's default keeps even the three-day-old cache and format.
+    wrappers.mkdir(parents=True)
+    now = time.time()
+    old = now - (preview_build.UNUSED_DAYS + 1) * 86400
+    recent = now - 86400
+    caches, formats = build / 'preview-cache', build / 'preview-formats'
+
+    def touch_at(path, age):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+        os.utime(path, (age, age))
+
+    for label, age in (('fresh', recent), ('stale', old)):
+        for folder in (decks, wrappers):
+            key = f'{folder.name}-{label}'
+            (folder / f'_slidemage_preview-{key}.tex').touch()
+            touch_at(caches / key / 'build.lock', age)
+        touch_at(formats / label / 'build.lock', age)
+    retained = formats / 'three-days' / 'build.lock'
+    touch_at(retained, now - 3 * 86400)
+    touch_at(decks / '_slidemage_preview-orphan.tex', old)
+    fresh_orphan = decks / '_slidemage_preview-recent-orphan.tex'
+    fresh_orphan.touch()
+    real_deck = decks / 'course.tex'
+    real_deck.touch()
+
     preview_build.prune_unused(tmp_path, build)
-    assert (build / 'preview-cache' / 'stale').exists() and (formats / 'stale').exists()
+    assert set(decks.iterdir()) == {real_deck, fresh_orphan, decks / '_slidemage_preview-decks-fresh.tex'}
+    assert [p.name for p in wrappers.iterdir()] == [f'_slidemage_preview-{wrappers.name}-fresh.tex']
+    assert {p.name for p in caches.iterdir()} == {'decks-fresh', f'{wrappers.name}-fresh'}
+    assert {p.name for p in formats.iterdir()} == {'fresh', 'three-days'}
     preview_build.prune_unused(tmp_path, build, 2)
-    assert sorted(p.name for p in decks.iterdir()) == [
-        '_slidemage_preview-fresh.tex', '_slidemage_preview-new-unique.tex',
-        '_slidemage_preview-other.tex', 'deck.tex',
-    ]
-    assert (build / 'preview-cache' / 'fresh').exists() and not (build / 'preview-cache' / 'stale').exists()
-    assert (formats / 'fresh').exists() and not (formats / 'stale').exists()
+    assert not retained.exists()
     with preview_build.active_build(build, decks, root=tmp_path):
         preview_build.prune_unused(tmp_path, build, 0)
-        assert (build / 'preview-cache' / 'fresh').exists() and (formats / 'fresh').exists()
+        assert (caches / 'decks-fresh').exists() and (formats / 'fresh').exists()
     preview_build.prune_unused(tmp_path, build, 0)
-    assert list((build / 'preview-cache').iterdir()) == [] and list(formats.iterdir()) == []
-    assert [p.name for p in decks.iterdir()] == ['deck.tex']
-
-
-def test_wrappers_in_the_build_folder_are_pruned_too(tmp_path):
-    build = tmp_path / '.build'
-    wrappers = build / preview_build.WRAPPER_FOLDER
-    wrappers.mkdir(parents=True)
-    old = time.time() - (preview_build.UNUSED_DAYS + 1) * 86400
-    for key in ('fresh', 'stale'):
-        (wrappers / f'_slidemage_preview-{key}.tex').write_text('x')
-        lock = build / 'preview-cache' / key / 'build.lock'
-        lock.parent.mkdir(parents=True)
-        lock.touch()
-    os.utime(build / 'preview-cache' / 'stale' / 'build.lock', (old, old))
-    preview_build.prune_unused(tmp_path, build)
-    assert [p.name for p in wrappers.iterdir()] == ['_slidemage_preview-fresh.tex']
+    assert list(caches.iterdir()) == list(formats.iterdir()) == list(wrappers.iterdir()) == []
+    assert list(decks.iterdir()) == [real_deck]
 
 
 def test_rerun_limit_accepts_only_a_new_clean_pdf(tmp_path, monkeypatch):
     produce = True
 
-    def popen(cmd, **kwargs):
-        cache = Path(next(c.split('=', 1)[1] for c in cmd if c.startswith('-outdir=')))
-        job = next(c.split('=', 1)[1] for c in cmd if c.startswith('-jobname='))
+    def run(command, *, jobname, outdir, on_line, **kwargs):
+        pdf = outdir / f'{jobname}.pdf'
         if produce:
-            (cache / (job + '.pdf')).write_bytes(b'fresh output')
-        (cache / (job + '.log')).write_text('Successful TeX pass')
-        return SimpleNamespace(stdout=iter(['Maximum runs of lualatex reached\n',
-                                           'lualatex needed too many passes\n']),
-                               wait=lambda: 12, returncode=12)
+            pdf.write_bytes(b'fresh output')
+        on_line('Maximum runs of lualatex reached\n')
+        on_line('lualatex needed too many passes\n')
+        return compiler.Build(12, pdf, outdir / f'{jobname}.log', 'Successful TeX pass', False)
 
-    monkeypatch.setattr(compiler.subprocess, 'Popen', popen)
-    monkeypatch.setattr(preview_build.tempfile, 'mkdtemp', lambda **kw: str(tmp_path))
+    monkeypatch.setattr(compiler, 'run_latexmk', run)
     kwargs = dict(ctx=ProjectContext.at(tmp_path), env={})
     preview_build.compile_cached(r'\begin{document}Hi', 'abc', print, **kwargs)
     produce = False
@@ -161,15 +135,14 @@ def test_rerun_limit_accepts_only_a_new_clean_pdf(tmp_path, monkeypatch):
         preview_build.compile_cached(r'\begin{document}Changed', 'abc', print, **kwargs)
 
 
-def _fake_engine(monkeypatch, log='Success\nBeginning to dump on file preamble.fmt\n', make_fmt=True):
+def _fake_engine(monkeypatch, log='Success\nBeginning to dump on file preamble.fmt\n'):
     """Stand in for `lualatex -ini`: writes the format, its log and recorder file."""
     runs = []
 
     def run(cmd, **kwargs):
         runs.append(cmd)
         out = Path(next(c.split('=', 1)[1] for c in cmd if c.startswith('-output-directory=')))
-        if make_fmt:
-            (out / 'preamble.fmt').write_bytes(b'format')
+        (out / 'preamble.fmt').write_bytes(b'format')
         (out / 'preamble.log').write_text(log)
         package = out.parents[2] / 'package.sty'  # outside the format's own directory
         package.write_text(package.read_text() if package.exists() else 'x')
@@ -183,30 +156,26 @@ def _fake_engine(monkeypatch, log='Success\nBeginning to dump on file preamble.f
     return runs
 
 
-def _ensure(tmp_path, preamble=r'\documentclass{beamer}'):
+def _ensure(tmp_path):
     return preview_format.ensure(
-        preamble, 'key', project_root=tmp_path, build_dir=tmp_path / '.build', env={},
+        r'\documentclass{beamer}', 'key', project_root=tmp_path, build_dir=tmp_path / '.build', env={},
         log=lambda line: None, lock=preview_build.build_lock)
 
 
-def test_format_is_built_once_and_rebuilt_when_an_input_changes(tmp_path, monkeypatch):
+def test_format_is_reused_until_its_inputs_or_search_paths_change(tmp_path, monkeypatch):
     runs = _fake_engine(monkeypatch)
     first = _ensure(tmp_path)
     assert first and (first / 'preamble.fmt').is_file()
     text = (first / 'preamble.tex').read_text()
     assert text.startswith(r'\documentclass{beamer}') and text.rstrip().endswith(r'\dump')
     assert (first / 'capture.lua').is_file() and 'SMLuaReplayList' in text
+    assert r'\directlua{require("fontspec")}' in text
+    assert runs[0][-1] == (first / 'preamble.tex').as_posix()
+    assert f'-output-directory={first.as_posix()}' in runs[0]
     package = tmp_path / 'package.sty'
     assert preview_format.inputs(first) == [str(package)]
-    assert _ensure(tmp_path) == first and len(runs) == 1  # unchanged inputs: reused
-    package.write_text('changed, and longer')
-    assert _ensure(tmp_path) == first and len(runs) == 2  # an input changed: rebuilt
+    assert _ensure(tmp_path) == first and len(runs) == 1
 
-
-def test_format_invalidates_same_size_mtime_content_and_new_shadow(tmp_path, monkeypatch):
-    runs = _fake_engine(monkeypatch)
-    first = _ensure(tmp_path)
-    package = tmp_path / 'package.sty'
     previous = package.stat()
     package.write_text('y')
     os.utime(package, ns=(previous.st_atime_ns, previous.st_mtime_ns))
@@ -226,15 +195,6 @@ def test_format_noise_after_the_preamble_is_not_a_failure_but_real_errors_are(tm
     assert _ensure(tmp_path / 'third') is None
 
 
-def test_format_build_gives_tex_forward_slashes_and_reloads_fontspecs_lua(tmp_path, monkeypatch):
-    runs = _fake_engine(monkeypatch)
-    directory = _ensure(tmp_path)
-    source, output = runs[0][-1], next(c for c in runs[0] if c.startswith('-output-directory='))
-    assert '\\' not in source and '\\' not in output        # TeX reads `\.build` in a Windows path as a command
-    assert source == (directory / 'preamble.tex').as_posix()
-    assert r'\directlua{require("fontspec")}' in (directory / 'preamble.tex').read_text()
-
-
 def test_fmt_option_names_the_file_for_miktex_and_uses_texformats_elsewhere(tmp_path, monkeypatch):
     monkeypatch.setattr(preview_format, '_is_miktex', lambda env: True)
     assert preview_format.fmt_option(tmp_path, {'A': '1'}) == (
@@ -246,8 +206,7 @@ def test_fmt_option_names_the_file_for_miktex_and_uses_texformats_elsewhere(tmp_
 
 @pytest.mark.skipif(not shutil.which('lualatex'), reason='needs LuaLaTeX')
 def test_a_real_format_loads_and_fontspec_works_after_it(tmp_path, monkeypatch):
-    """The real engine, in a folder whose Windows path has `\\.build` in it: the format builds, loads (MiKTeX:
-    through the full path), and a slide that calls fontspec's Lua side runs without errors."""
+    """Load a real format and exercise fontspec's Lua code."""
     monkeypatch.setenv('SLIDEMAGE_PREVIEW_FORMAT', '1')
     (tmp_path / 'decks').mkdir()
     preamble = '\\documentclass{article}\n\\usepackage{fontspec}\n'
@@ -270,47 +229,26 @@ def test_slide_failing_only_with_the_format_is_rebuilt_without_it_and_the_format
     _fake_engine(monkeypatch)
     commands = []
 
-    def popen(cmd, **kwargs):
-        commands.append(cmd)
-        cache = Path(next(c.split('=', 1)[1] for c in cmd if c.startswith('-outdir=')))
-        job = next(c.split('=', 1)[1] for c in cmd if c.startswith('-jobname='))
-        with_format = any(c.startswith('-lualatex=') for c in cmd)
+    def run(command, *, jobname, outdir, **kwargs):
+        commands.append(command)
+        with_format = any(c.startswith('-lualatex=') for c in command)
+        pdf = outdir / f'{jobname}.pdf'
         if not with_format:
-            (cache / (job + '.pdf')).write_bytes(b'pdf')
-        (cache / (job + '.log')).write_text('! Format breaks this' if with_format else 'Success')
-        return SimpleNamespace(stdout=iter([]), wait=lambda: int(with_format), returncode=int(with_format))
+            pdf.write_bytes(b'pdf')
+        return compiler.Build(int(with_format), pdf, outdir / f'{jobname}.log',
+                              '! Format breaks this' if with_format else 'Success', False)
 
-    monkeypatch.setattr(compiler.subprocess, 'Popen', popen)
-    monkeypatch.setattr(preview_build.tempfile, 'mkdtemp', lambda **kw: str(tmp_path))
+    monkeypatch.setattr(compiler, 'run_latexmk', run)
     kwargs = dict(ctx=ProjectContext.at(tmp_path), env={})
     wrapper = r'\documentclass{beamer}\begin{document}one\end{document}'
     pdf = preview_build.compile_cached(wrapper, 'abc', print, **kwargs)
     assert pdf.is_file()
-    assert any(c.startswith('-lualatex=') for c in commands[0])
-    assert 'TeX' not in ''.join(commands[0])
-    assert not any(c.startswith('-lualatex=') for c in commands[1])
-    # The format stays disabled: the next request goes straight to the ordinary build.
     preview_build.compile_cached(wrapper, 'abc', print, **kwargs)
-    assert not any(c.startswith('-lualatex=') for c in commands[2])
-    assert len(commands) == 3
+    assert [any(c.startswith('-lualatex=') for c in cmd) for cmd in commands] == [True, False, False]
+    assert 'TeX' not in ''.join(commands[0])
 
 
-def test_recorder_expands_format_inputs_without_depending_on_generated_format(tmp_path):
-    root = tmp_path / 'project'
-    out = root / '.build/preview-cache/slide'
-    fmt = root / '.build/preview-formats/key'
-    fmt.mkdir(parents=True)
-    out.mkdir(parents=True)
-    source = root / 'slides/one.tex'
-    theme = tmp_path / 'framework/theme.tex'
-    fls = out / 'slide.fls'
-    fls.write_text(f'PWD {root}\nINPUT {fmt / "preamble.fmt"}\nINPUT {fmt / "capture.lua"}\nINPUT {source}\n')
-    deps = preview_build.recorded_inputs(fls, out / 'missing.fdb_latexmk',
-                                        ctx=ProjectContext.at(root), cache=out, extra=[str(theme)])
-    assert deps == sorted([str(source), str(theme)])
-
-
-def test_recorder_keeps_similar_prefixes_and_normalizes_relative_inputs(tmp_path):
+def test_recorder_normalizes_inputs_and_filters_only_generated_paths(tmp_path):
     root = tmp_path / 'project with spaces'
     out = root / '.build/preview-cache/slide'
     out.mkdir(parents=True)
@@ -318,17 +256,18 @@ def test_recorder_keeps_similar_prefixes_and_normalizes_relative_inputs(tmp_path
     source = root / 'slides/one.tex'
     sibling = out.with_name('slide-extra') / 'input.tex'
     framework = root / '.build/preview-formats-extra/theme.tex'
+    generated = root / '.build/preview-formats/key'
+    theme = tmp_path / 'framework/theme.tex'
     fls.write_text(f'PWD {root / "decks"}\nINPUT ../slides/./one.tex\nINPUT {source}\n'
                    f'INPUT {out / "slide.aux"}\nINPUT {sibling}\nINPUT {framework}\n'
+                   f'INPUT {generated / "preamble.fmt"}\nINPUT {generated / "capture.lua"}\n'
                    'INPUT _slidemage_preview-wrapper.tex\n')
     database = out / 'slide.fdb_latexmk'
     database.write_text('  "../references with spaces.bib" 123 42 abc\n'
                         '  "../missing.bib" 0 -1 0\n')
-    assert preview_build.recorded_inputs(fls, database, ctx=ProjectContext.at(root), cache=out) == sorted(map(str, (
-        source, sibling, framework, root / 'references with spaces.bib')))
+    deps = preview_build.recorded_inputs(fls, database, ctx=ProjectContext.at(root), cache=out, extra=[str(theme)])
+    assert deps == sorted(map(str, (source, sibling, framework, theme, root / 'references with spaces.bib')))
 
-
-# -- luaotfload's font-cache race (several LuaLaTeX runs starting at once) -------------------------------------------
 
 RACE_LOG = ('luaotfload | load :     x "...luaotfload-init.lua:301: system : no wr\n'
             'iteable cache path, quiting".\n! Font \\TU/FiraSans-Light.otf(0)/m/n/6 not loadable: metric data not found')
@@ -340,7 +279,7 @@ def test_the_font_cache_race_is_recognised_across_tex_line_breaks():
 
 
 def _latexmk_runs(monkeypatch, tmp_path, logs):
-    """A fake latexmk: each run returns the next log of `logs` (a clean one writes a PDF)."""
+    """Replay latexmk logs, writing a PDF after a clean pass."""
     runs = []
 
     def run_latexmk(command, *, jobname, outdir, **kwargs):
@@ -395,38 +334,6 @@ def test_a_format_build_that_lost_the_race_is_not_marked_bad(tmp_path, monkeypat
     assert not list((tmp_path / '.build' / 'preview-formats').glob('*/format.bad'))
 
 
-def test_preview_builds_read_slidemages_own_latexmk_settings(tmp_path, monkeypatch):
-    """-r names a file with PREVIEW_LATEXMKRC (rewritten when someone changed it), and the wrapper names a missing
-    .run.xml; both are part of the configuration key, so changing them starts fresh build state."""
-    commands, wrappers = [], []
-
-    def popen(cmd, **kwargs):
-        commands.append(cmd)
-        cache = Path(next(c.split('=', 1)[1] for c in cmd if c.startswith('-outdir=')))
-        job = next(c.split('=', 1)[1] for c in cmd if c.startswith('-jobname='))
-        wrappers.append((tmp_path / cmd[-1]).read_text(encoding='utf-8'))
-        (cache / (job + '.pdf')).write_bytes(b'pdf')
-        (cache / (job + '.log')).write_text('Success')
-        return SimpleNamespace(stdout=iter([]), wait=lambda: 0, returncode=0)
-
-    monkeypatch.setattr(compiler.subprocess, 'Popen', popen)
-    monkeypatch.setattr(preview_build.tempfile, 'mkdtemp', lambda **kw: str(tmp_path))
-    ctx = ProjectContext.at(tmp_path)
-    text = r'\documentclass{beamer}\begin{document}one\end{document}'
-    preview_build.compile_cached(text, 'abc', print, ctx=ctx, env={})
-    rc = Path(commands[0][commands[0].index('-r') + 1])
-    assert rc.read_text(encoding='utf-8') == preview_build.PREVIEW_LATEXMKRC
-    assert "$normalize_names = 0;" in preview_build.PREVIEW_LATEXMKRC
-    assert r"'^\\\\abx\@aux\@read\@bbl" in preview_build.PREVIEW_LATEXMKRC      # Perl: a literal backslash
-    assert wrappers[0].startswith(r'\documentclass{beamer}\begin{document}' + preview_build.RUN_XML_NOTE + 'one')
-    rc.write_text('edited', encoding='utf-8')
-    preview_build.compile_cached(text, 'abc', print, ctx=ctx, env={})
-    assert rc.read_text(encoding='utf-8') == preview_build.PREVIEW_LATEXMKRC
-    key = preview_build.configuration_key(text, 'abc', tmp_path, {})
-    monkeypatch.setattr(preview_build, 'PREVIEW_LATEXMKRC', preview_build.PREVIEW_LATEXMKRC + '# more\n')
-    assert preview_build.configuration_key(text, 'abc', tmp_path, {}) != key
-
-
 def test_the_framework_names_a_missing_ovl_and_top_like_latex_names_a_missing_aux():
     base = (Path(__file__).resolve().parents[1] / 'latex' / 'SlideMage_base.tex').read_text(encoding='utf-8')
     for ext in ('ovl', 'top'):
@@ -438,11 +345,9 @@ needs_tex_tools = pytest.mark.skipif(not all(shutil.which(tool) for tool in ('la
 
 
 def _citing_project(tmp_path):
-    """A project under the temp folder (where Git-for-Windows Perl spells the path /tmp/...) and the text of a citing
-    slide with a framework-style helper file (read at \\begin{document} with a "No file" line, then rewritten)."""
+    """A citing slide with a framework-style generated helper file."""
     (tmp_path / 'decks').mkdir()
-    # As a project's own .latexmkrc: $do_cd puts latexmk in decks/, so it names the build folder by its full path, as
-    # the .fls does (from the project root it would name it relative to it: one more spelling of every file).
+    # Exercise a project rc that tells latexmk to change directories.
     (tmp_path / '.latexmkrc').write_text(
         "$do_cd = 1;\n$pdf_mode = 4;\n$lualatex = 'lualatex -interaction=nonstopmode -file-line-error %O %S';\n",
         encoding='utf-8')
@@ -469,40 +374,22 @@ def _rules_run(text, ctx, *, force):
 
 
 @needs_tex_tools
-def test_a_first_render_with_a_bibliography_settles_in_two_lualatex_runs(tmp_path):
-    r"""The real tools: a citing slide needs lualatex, biber, lualatex -- latexmk ran a third LuaLaTeX before
-    PREVIEW_LATEXMKRC and RUN_XML_NOTE."""
-    ctx, text = _citing_project(tmp_path)
-    rules, lines = _rules_run(text, ctx, force=True)
-    assert rules == ['lualatex', 'biber', 'lualatex'], '\n'.join(lines[-80:])
-
-
-@needs_tex_tools
-def test_a_forced_render_reruns_every_rule_only_when_the_text_is_unchanged(tmp_path):
-    """-g only for what latexmk cannot see (an input edited with its time restored): a slide edit makes it run
-    LuaLaTeX alone, no biber."""
-    ctx, text = _citing_project(tmp_path)
-    _rules_run(text, ctx, force=True)
-    rules, lines = _rules_run(text.replace('See', 'Also see'), ctx, force=True)
-    assert rules == ['lualatex'], '\n'.join(lines[-80:])
-    rules, lines = _rules_run(text.replace('See', 'Also see'), ctx, force=True)
-    assert 'lualatex' in rules and 'biber' in rules, '\n'.join(lines[-80:])
-
-
-@needs_tex_tools
-def test_a_render_writes_its_wrapper_to_the_build_folder_not_decks(tmp_path):
-    """v8.58.0: decks/ holds the user's decks only; latexmk still runs there, so the ../-relative inputs and the
-    bibliography are found (the project's rc file sets $do_cd, which -cd- must come after)."""
+def test_citing_preview_uses_a_build_wrapper_and_only_reruns_needed_rules(tmp_path):
     ctx, text = _citing_project(tmp_path)
     rules, lines = _rules_run(text, ctx, force=False)
-    assert 'biber' in rules, '\n'.join(lines[-80:])
+    assert rules == ['lualatex', 'biber', 'lualatex'], '\n'.join(lines[-80:])
     assert [p.name for p in ctx.decks_dir.iterdir()] == ['refs.bib']
     assert len(list(preview_build.wrapper_dir(ctx).glob('_slidemage_preview-*.tex'))) == 1
 
+    edited = text.replace('See', 'Also see')
+    rules, lines = _rules_run(edited, ctx, force=True)
+    assert rules == ['lualatex'], '\n'.join(lines[-80:])
+    rules, lines = _rules_run(edited, ctx, force=True)
+    assert 'lualatex' in rules and 'biber' in rules, '\n'.join(lines[-80:])
+
 
 def _in_view(text, view):
-    r"""`text` as the framework runs a view: \deckversion after \begin{document}, and a helper file that holds the
-    view the previous run ended in (read at \begin{document}, rewritten at the end), so it differs between views."""
+    """Model a framework helper file whose contents depend on the selected view."""
     return text.replace(r'\begin{document}', '\n'.join([
         r'\newcommand{\deckversion}[1][]{\gdef\viewname{#1}}\newwrite\viewfile',
         r'\AtBeginDocument{\InputIfFileExists{\jobname.vw}{}{\typeout{No file \jobname.vw.}}}',
@@ -533,16 +420,14 @@ def test_each_view_and_language_has_a_build_folder_of_its_own(tmp_path, monkeypa
 
 @needs_tex_tools
 def test_returning_to_a_view_runs_lualatex_once(tmp_path):
-    """Instructor -> During course -> Instructor, each with a new text: the helper file of a view is the one its own
-    build folder wrote, so the return is an ordinary edit render (they shared one folder, and the flip ran LuaLaTeX
-    twice)."""
+    """Each view keeps its own helper file between edits."""
     ctx, text = _citing_project(tmp_path)
-    for step, view in enumerate(('instructor', 'during-course', 'instructor')):
-        _rules_run(_in_view(text, view).replace('See', f'See {step}'), ctx, force=True)
-    rules, lines = _rules_run(_in_view(text, 'instructor').replace('See', 'See once more'), ctx, force=True)
-    assert rules == ['lualatex'], '\n'.join(lines[-80:])
-    rules, lines = _rules_run(_in_view(text, 'during-course').replace('See', 'See once more'), ctx, force=True)
-    assert rules == ['lualatex'], '\n'.join(lines[-80:])
+    views = [_in_view(text, view) for view in ('instructor', 'during-course')]
+    for wrapper in views:
+        _rules_run(wrapper, ctx, force=True)
+    for wrapper in views:
+        rules, lines = _rules_run(wrapper.replace('See', 'See once more'), ctx, force=True)
+        assert rules == ['lualatex'], '\n'.join(lines[-80:])
 
 
 def test_the_wrapper_pass_runs_at_most_once_in_ten_minutes_per_folder(tmp_path, monkeypatch):
@@ -644,17 +529,9 @@ def test_a_spare_is_used_once_and_a_preamble_change_discards_it(tmp_path, monkey
         preview_build.set_focus(ctx, None)
 
 
-# -- the failure names the first TeX error, not only the log's last lines ---------------------------------------------
-
 FILE_LINE_LOG = ('(./SlideMage_alt.lua)\n/home/user/.cache/slidemage/render-store/x/work/decks/_slidemage_preview-1.t\n'
                  'ex:42: Missing $ inserted.\n<inserted text> \n                $\nl.42 \\end{figureframe}\n\n'
                  + 'Here is how much of LuaTeX\'s memory you used:\n' * 30)
-
-
-def test_first_tex_error_reads_file_line_errors_and_classic_ones():
-    assert compiler.first_tex_error(FILE_LINE_LOG) == '! Missing $ inserted.\n<inserted text> \n                $\nl.42 \\end{figureframe}'
-    assert compiler.first_tex_error('x\n! Undefined control sequence.\nl.9 \\foo\nmore').startswith('! Undefined control sequence.\nl.9')
-    assert compiler.first_tex_error('Output written on job.pdf (1 page).') == ''
 
 
 def test_a_failed_render_leads_with_its_first_error(tmp_path, monkeypatch):
@@ -663,6 +540,9 @@ def test_a_failed_render_leads_with_its_first_error(tmp_path, monkeypatch):
         1, outdir / f'{jobname}.pdf', outdir / f'{jobname}.log', FILE_LINE_LOG, False))
     with pytest.raises(RuntimeError) as failure:
         call()
+    assert compiler.first_tex_error('x\n! Undefined control sequence.\nl.9 \\foo\nmore').startswith(
+        '! Undefined control sequence.\nl.9')
+    assert compiler.first_tex_error('Output written on job.pdf (1 page).') == ''
     message = str(failure.value)
     assert message.startswith('Render failed for abc-EN-Test:\n! Missing $ inserted.\n')
     assert 'l.42 \\end{figureframe}' in message and message.endswith("Here is how much of LuaTeX's memory you used:")

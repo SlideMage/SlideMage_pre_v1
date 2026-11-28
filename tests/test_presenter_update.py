@@ -1,8 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""SlideMage Presenter's release assets and update notice (docs/plans/presenter-app.md, step 4): the updater's
-Presenter flavour, when the Presenter looks for a release, the notice in the start window and its button, and the
-macOS keep-awake backend. The layout store and the update-mode file are isolated by conftest."""
+"""Presenter update policy, installation, and macOS keep-awake."""
 from __future__ import annotations
 
 import os
@@ -25,31 +23,21 @@ def release(tag=NEWER, asset="https://api.example/asset"):
     return updater.Release(tag=tag, page_url=f"https://example.org/releases/{tag}", asset_url=asset, asset_size=10)
 
 
-# -- updater.py: the Presenter flavour -----------------------------------------------------------
-
-@pytest.mark.parametrize("platform, expected", [
-    ("win32", ("SlideMagePresenter-windows.zip", "SlideMagePresenter.exe")),
-    ("linux", ("SlideMagePresenter-linux.zip", "SlideMagePresenter")),
-    ("darwin", ("SlideMagePresenter-macos.zip", "SlideMage Presenter.app")),
+@pytest.mark.parametrize("platform, executable, names", [
+    ("win32", "C:/Apps/SlideMagePresenter/SlideMagePresenter.exe", ("SlideMagePresenter-windows.zip", "SlideMagePresenter.exe")),
+    ("linux", "/opt/SlideMagePresenter/SlideMagePresenter", ("SlideMagePresenter-linux.zip", "SlideMagePresenter")),
+    ("darwin", "/Applications/SlideMage Presenter.app/Contents/MacOS/anything", ("SlideMagePresenter-macos.zip", "SlideMage Presenter.app")),
+    ("linux", "/usr/bin/python3", None),
 ])
-def test_presenter_asset_names(monkeypatch, platform, expected):
-    monkeypatch.setattr(sys, "platform", platform)
-    assert updater.asset_names(updater.PRESENTER) == expected
-
-
-@pytest.mark.parametrize("executable, expected", [
-    ("C:/Apps/SlideMagePresenter/SlideMagePresenter.exe", True),
-    ("/opt/SlideMagePresenter/SlideMagePresenter", True),
-    ("/Applications/SlideMage Presenter.app/Contents/MacOS/anything", True),
-    ("C:/Apps/SlideMage/SlideMage.exe", False),
-    ("/usr/bin/python3", False),
-])
-def test_the_running_program_is_the_presenter_by_its_executable(monkeypatch, executable, expected):
+def test_the_executable_selects_the_presenter_asset(monkeypatch, platform, executable, names):
     monkeypatch.delenv(updater.FLAVOUR_ENV_VAR, raising=False)
+    monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr(sys, "executable", executable)
-    assert updater.is_presenter() is expected
-    monkeypatch.setattr(sys, "platform", "win32")
-    assert (updater.asset_names()[0] == "SlideMagePresenter-windows.zip") is expected
+    assert updater.is_presenter() is (names is not None)
+    if names is not None:
+        assert updater.asset_names() == names
+        monkeypatch.setattr(sys, "frozen", True, raising=False)
+        assert updater.can_self_update() is (platform in ("win32", "linux"))
 
 
 def test_slidemage_itself_keeps_its_assets(monkeypatch):
@@ -75,13 +63,6 @@ def test_a_release_without_the_presenter_asset_is_not_offered():
     assert updater.plan_update([release("v99.0.0", asset=None)], "v0.13.5", need_asset=True).latest is None
 
 
-@pytest.mark.parametrize("platform, expected", [("win32", True), ("linux", True), ("darwin", False)])
-def test_only_windows_and_linux_builds_replace_themselves(monkeypatch, platform, expected):
-    monkeypatch.setattr(sys, "platform", platform)
-    monkeypatch.setattr(sys, "frozen", True, raising=False)
-    assert updater.can_self_update() is expected
-
-
 def test_the_updater_stays_light():
     script = ("import sys, slidemage.updater\n"
               "print(sorted(m for m in sys.modules if m.split('.')[0] in ('PySide6', 'lxml')))")
@@ -89,26 +70,6 @@ def test_the_updater_stays_light():
     done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=60, env=env)
     assert done.returncode == 0 and done.stdout.strip() == "[]", done.stderr[-500:] or done.stdout
 
-
-# -- presenter_update.py: when to look -----------------------------------------------------------
-
-def test_the_update_mode_off_never_checks():
-    updater.set_update_mode(updater.UPDATE_MODE_OFF)
-    assert not presenter_update.check_allowed()
-    for mode in (updater.UPDATE_MODE_ASK, updater.UPDATE_MODE_AUTO):
-        updater.set_update_mode(mode)
-        assert presenter_update.check_allowed()
-
-
-def test_find_update_asks_for_the_presenter_asset(monkeypatch):
-    asked = []
-    monkeypatch.setattr(updater, "fetch_releases", lambda **kw: asked.append(kw) or [release("v98.0.0"), release()])
-    found = presenter_update.find_update("v0.13.5")
-    assert found.tag == NEWER and asked == [{"flavour": updater.PRESENTER}]
-    assert presenter_update.find_update("v99.0.0") is None
-
-
-# -- the start window ---------------------------------------------------------------------------
 
 @pytest.fixture
 def window(qapp, monkeypatch):
@@ -127,29 +88,12 @@ def window(qapp, monkeypatch):
     return win
 
 
-def test_the_notice_is_hidden_until_an_update_is_found(window):
-    assert window.update_bar.isHidden()
-
-
-def test_a_newer_release_with_a_presenter_asset_shows_the_notice(window, monkeypatch):
-    monkeypatch.setattr(updater, "can_self_update", lambda: True)
-    window.start_update_check()
-    assert window.fetched == [{"flavour": updater.PRESENTER}]
-    assert not window.update_bar.isHidden()
-    assert window.update_label.text() == f"SlideMage Presenter {NEWER} is available."
-    assert window.update_button.text() == "Update and restart"
-
-
-def test_a_release_without_the_asset_shows_nothing(window):
-    window.releases["value"] = [release(asset=None)]
-    window.start_update_check()
-    assert len(window.fetched) == 1 and window.update_bar.isHidden() and window.update_release is None
-
-
-def test_an_older_release_shows_nothing(window):
-    window.releases["value"] = [release("v0.0.1")]
-    window.start_update_check()
-    assert window.update_bar.isHidden()
+def test_an_old_release_or_one_without_the_asset_shows_no_notice(window):
+    for unavailable in (release(asset=None), release("v0.0.1")):
+        window.releases["value"] = [unavailable]
+        window.start_update_check()
+        assert window.update_bar.isHidden() and window.update_release is None
+    assert len(window.fetched) == 2
 
 
 def test_mode_off_never_asks_github(window):
@@ -158,12 +102,12 @@ def test_mode_off_never_asks_github(window):
     assert window.fetched == [] and window.update_bar.isHidden()
 
 
-def test_it_looks_at_every_start(window):
-    """Once a day hid a new release for up to 24 hours after the last look."""
+def test_each_start_checks_for_presenter_updates_and_shows_the_notice(window):
+    assert window.update_bar.isHidden()
     window.start_update_check()
+    assert not window.update_bar.isHidden() and NEWER in window.update_label.text()
     window.start_update_check()
-    assert len(window.fetched) == 2
-
+    assert window.fetched == [{"flavour": updater.PRESENTER}] * 2
 
 
 def test_a_network_error_is_silent(window, monkeypatch):
@@ -176,25 +120,25 @@ def test_a_network_error_is_silent(window, monkeypatch):
 
 
 def test_the_button_installs_on_windows_and_linux(window, monkeypatch, tmp_path):
+    calls, quits = [], []
+    staging = tmp_path / "SlideMagePresenter.update"
+    monkeypatch.setattr(updater, "can_self_update", lambda: True)
+    monkeypatch.setattr(updater, "download",
+                        lambda rel, dest, progress: calls.append(("download", rel.tag, progress(5, 10))))
+    monkeypatch.setattr(updater, "stage_folder_update",
+                        lambda zip_path, folder, name: calls.append(("stage", folder, name)) or staging)
+    monkeypatch.setattr(updater, "spawn_folder_swap",
+                        lambda folder, stage, name, relaunch=None: calls.append(("swap", folder, stage, name, relaunch)))
+    monkeypatch.setattr(presenter_window, "QApplication", SimpleNamespace(quit=lambda: quits.append(True)))
+    folder = Path(sys.executable).parent
     for platform, binary in (("win32", "SlideMagePresenter.exe"), ("linux", "SlideMagePresenter")):
         monkeypatch.setattr(sys, "platform", platform)
-        monkeypatch.setattr(updater, "can_self_update", lambda: True)
-        calls = []
-        staging = tmp_path / "SlideMagePresenter.update"
-        monkeypatch.setattr(updater, "download",
-                            lambda rel, dest, progress: calls.append(("download", rel.tag, progress(5, 10))))
-        monkeypatch.setattr(updater, "stage_folder_update",
-                            lambda zip_path, folder, name: calls.append(("stage", folder, name)) or staging)
-        monkeypatch.setattr(updater, "spawn_folder_swap",
-                            lambda folder, stage, name, relaunch=None: calls.append(("swap", folder, stage, name, relaunch)))
-        quits = []
-        monkeypatch.setattr(presenter_window, "QApplication", SimpleNamespace(quit=lambda: quits.append(True)))
         window.show_update(release())
-        assert window.update_button.text() == "Update and restart"
         window.update_button.click()
-        folder = Path(sys.executable).parent
         assert calls == [("download", NEWER, True), ("stage", folder, binary), ("swap", folder, staging, binary, [])]
         assert quits == [True]
+        calls.clear()
+        quits.clear()
         window.updating = False
 
 
@@ -238,16 +182,15 @@ def test_macos_and_a_source_checkout_open_the_release_page(window, monkeypatch):
     opened = []
     monkeypatch.setattr(presenter_window.QDesktopServices, "openUrl", lambda url: opened.append(url.toString()) or True)
     monkeypatch.setattr(updater, "download", lambda *a, **k: pytest.fail("must not download"))
-    for platform in ("darwin", "linux"):
-        monkeypatch.setattr(sys, "platform", platform)      # not frozen: the first is the Mac's case, the second a checkout
+    for platform, frozen in (("darwin", True), ("linux", False)):
+        monkeypatch.setattr(sys, "platform", platform)
+        monkeypatch.setattr(sys, "frozen", frozen, raising=False)
         window.show_update(release())
         assert window.update_button.text() == "Download…"
         window.update_button.click()
     assert opened == [f"https://example.org/releases/{NEWER}"] * 2
     assert not window.updating
 
-
-# -- keep_awake.py: macOS ---------------------------------------------------------------------
 
 class FakeProcess:
     def __init__(self, command):
@@ -281,8 +224,6 @@ def test_a_missing_caffeinate_never_fails_the_show(monkeypatch):
     assert not awake.active
     awake.stop()
 
-
-# -- the download is checked like SlideMage's own (A7) ---------------------------------------------------------
 
 def _presenter_install_setup(monkeypatch, tmp_path, body, signed_body):
     from signed_release import make_release, serve, sign

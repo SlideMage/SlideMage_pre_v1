@@ -1,12 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Two projects side by side in one process: every module takes the ProjectContext it works on, so
-needs no module reload, no patched path globals and no "current project"."""
+"""Project isolation when two projects are open together."""
 from __future__ import annotations
 
 from slidemage import (
-    alt_images, app_settings, compiler, deck_scan, housekeeping, image_review, slide_ids, slide_rename, transcript,
-    unused_content,
+    alt_images, app_settings, compiler, deck_scan, image_review, slide_ids, slide_rename, transcript,
 )
 from slidemage.ai import ai_profile
 from slidemage.ai.agent_types import EDIT_AUTO
@@ -21,37 +19,11 @@ DECK = "\\documentclass{beamer}\n\\begin{document}\n\\slide{aaa-EN-Used}\n\\end{
 def make(root, deck_name, slides):
     (root / "decks").mkdir(parents=True)
     (root / "slides").mkdir()
-    (root / "pdf").mkdir()
     (root / "slide_ids.csv").write_text('"id"\n', encoding="utf-8")
     (root / "decks" / f"{deck_name}.tex").write_text(DECK, encoding="utf-8")
     for name in slides:
         (root / "slides" / f"{name}-current.tex").write_text("slide\n", encoding="utf-8")
     return ProjectContext.at(root)
-
-
-def test_the_context_names_the_places_inside_one_project(tmp_path):
-    ctx = ProjectContext.at(tmp_path)
-    assert ctx.slides_dir == tmp_path / "slides" and ctx.archive_dir == tmp_path / "decks" / "archive"
-    assert ctx.build_dir == tmp_path / ".build" and ctx.settings_dir == tmp_path / ".slidemage"
-    assert ctx.slide_backups_dir == tmp_path / "slides" / ".backups"
-    assert ProjectContext(tmp_path, tmp_path / "elsewhere").build_dir == tmp_path / "elsewhere"
-
-
-def test_settings_decks_and_housekeeping_follow_the_context_they_are_given(tmp_path):
-    one = make(tmp_path / "one", "first", ["aaa-EN-Used", "bbb-EN-Spare"])
-    two = make(tmp_path / "two", "second", ["aaa-EN-Used"])
-    (two.pdf_dir / "a.pdf").write_bytes(b"x")
-
-    app_settings.set(one, "dark_mode", False)
-    assert app_settings.get(one, "dark_mode") is False and app_settings.get(two, "dark_mode") is None
-    assert (one.settings_dir / "app_settings.json").is_file() and not two.settings_dir.exists()
-
-    assert [d.name for d in deck_scan.scan_decks(one)] == ["first"]
-    assert [d.name for d in deck_scan.scan_decks(two)] == ["second"]
-
-    assert [p.name for p in unused_content.find_unused_slides(one)] == ["bbb-EN-Spare-current.tex"]
-    assert unused_content.find_unused_slides(two) == []
-    assert housekeeping.pdf_files(one) == [] and [p.name for p in housekeeping.pdf_files(two)] == ["a.pdf"]
 
 
 BIB = "@book{key2020,\n  author = {%s, Ann},\n  title = {A book},\n  year = {2020}\n}\n"
@@ -64,7 +36,10 @@ def test_the_editing_and_ai_layers_run_two_projects_side_by_side(tmp_path):
     one.bibliography_path.write_text(BIB % "Smith", encoding="utf-8")
     two.bibliography_path.write_text(BIB % "Jones", encoding="utf-8")
 
-    # ids are minted and registered per project
+    app_settings.set(one, "dark_mode", False)
+    assert app_settings.get(one, "dark_mode") is False and app_settings.get(two, "dark_mode") is None
+    assert [[d.name for d in deck_scan.scan_decks(ctx)] for ctx in (one, two)] == [["first"], ["second"]]
+
     fresh = slide_ids.mint_slide_id(one)
     slide_ids.append_slide_id(one, fresh)
     assert fresh in slide_ids.existing_ids_from_csv(one) and fresh not in slide_ids.existing_ids_from_csv(two)

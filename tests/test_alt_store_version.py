@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""A store a newer SlideMage wrote (a higher "version") is read but never written: an older SlideMage would
-drop the fields it does not know."""
+"""Store format compatibility and preservation of saved descriptions."""
 from __future__ import annotations
 
 import json
@@ -23,12 +22,9 @@ def newer_store(ctx):
     return path
 
 
-def test_a_newer_store_can_be_read(ctx, newer_store):
+def test_a_newer_store_is_never_overwritten(ctx, newer_store):
     assert alt_images.load_store(ctx)[IMG].role == "informative"
     assert alt_images.load_slide_notes(ctx) == {}
-
-
-def test_a_newer_store_is_never_overwritten(ctx, newer_store):
     with pytest.raises(NewerStoreError):
         alt_images.save_store(ctx, {IMG: ImageEntry(image=IMG)})
     with pytest.raises(NewerStoreError):
@@ -39,20 +35,10 @@ def test_a_newer_store_is_never_overwritten(ctx, newer_store):
         alt_images._save_slide_notes(ctx, {"s1": alt_images.SlideNotes("x")})
     with pytest.raises(NewerStoreError):
         alt_images.check_writable(ctx)
-    assert newer_store.read_text(encoding="utf-8") == NEWER
-
-
-def test_sync_store_leaves_a_newer_store_alone(ctx, newer_store):
     (ctx.media_dir / "other.png").write_bytes(b"x")
     with pytest.raises(NewerStoreError):
         alt_images.sync_store(ctx)
     assert newer_store.read_text(encoding="utf-8") == NEWER
-
-
-def test_the_current_version_is_written(ctx):
-    alt_images.save_store(ctx, {IMG: ImageEntry(image=IMG)})
-    alt_images.check_writable(ctx)
-    assert IMG in alt_images.load_store(ctx)
 
 
 def test_first_summary_save_and_image_description_survive_reloads(ctx):
@@ -67,6 +53,7 @@ def test_first_summary_save_and_image_description_survive_reloads(ctx):
 
     assert alt_images.update_store(
         ctx, lambda entries: entries.update({IMG: ImageEntry(image=IMG, short="Photo description")}) or True)
+    alt_images.check_writable(ctx)
     assert alt_images.load_store(ctx)[IMG].short == "Photo description"
     assert alt_images.load_slide_notes(ctx)["s1"].summary == "Summary"
 

@@ -44,9 +44,13 @@ class Command:
     enabled: Callable[[Context], bool] = _always   # shown greyed out when False
     visible: Callable[[Context], bool] = _always   # left out when False
     keywords: str = ""        # more words the palette finds it by
+    tip: Text = ""            # the hover text in the menus: what the command does (workspace/command_tips.py)
 
     def title(self, ctx: Context) -> str:
         return self.label(ctx) if callable(self.label) else self.label
+
+    def tip_text(self, ctx: Context) -> str:
+        return self.tip(ctx) if callable(self.tip) else self.tip
 
     def key_text(self) -> str:
         """The shortcut, else the hint, as the platform writes it."""

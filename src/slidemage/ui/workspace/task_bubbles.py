@@ -59,6 +59,7 @@ left offers Run again, which sends the findings that remain.
 """
 from __future__ import annotations
 
+import logging
 import re
 import threading
 import time
@@ -69,7 +70,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
-from ... import (ai_review, alt_blocks, alt_draft, alt_images, deck_editor, deck_language, deck_outline, languages, latex_lint, readability,
+from ... import (ai_review, alt_blocks, alt_draft, alt_images, deck_editor, deck_language, deck_outline, deck_scan, fileio, languages, latex_lint, readability,
                   readability_check, slide_add, slide_ids, slide_language, slide_source, slide_versioning)
 from ...project import ProjectContext
 from ...selection import Selection, SelectionError
@@ -144,6 +145,7 @@ def prompt_for(ctx: ProjectContext, task: ai_tasks.Task, route: ai_profile.Route
 WORKERS = 2                            # processes at a time in a batch
 DECK_LABEL = "the deck"
 BATCH_TASKS = (ai_tasks.TRANSLATE, ai_tasks.UPDATE_TRANSLATION, ai_tasks.FIX_LATEX)
+_log = logging.getLogger(__name__)
 SLOWED = "Slowed to one worker: rate limit"
 PROSE_WORDS = 10                       # words of running text that make a slide "have text" for the bubbles
 _WORD_RE = re.compile(r"[^\W\d_]{3,}")
@@ -162,6 +164,14 @@ class _Focus:
     path: Path
     id_slug: str
     text: str                  # as the Source view has it, unsaved edits included
+    raw: str                   # exact last save
+
+    def saved_raw(self) -> str:
+        text, eol = slide_source.editor_text(self.raw)
+        if self.text == text:
+            return self.raw
+        # The buffer may be saved and closed while the task runs. Only accept that exact save.
+        return slide_versioning.autosave_text(self.path, self.id_slug, self.raw, self.text).replace("\n", eol)
 
 
 @dataclass(frozen=True)
@@ -184,7 +194,7 @@ class _Capture:
     sent: str                  # what the model works on: `text`, or a body
     request: str
     language: str              # a translation's: the language to translate into, else ""
-    eol: str                   # of the file: the line ends of a new slide
+    raw_text: str              # exact disk snapshot, or the captured buffer as autosave would write it
     deck_path: Path | None
     span: tuple[int, int] | None = None   # a selection's range in `text`: the task is on that part only
     instruction: str = ""      # of a rewrite: what it should do; of a translation: the language it goes into
@@ -195,7 +205,10 @@ def _id_slug(path: Path) -> str:
 
 
 def _focus_at(window, path: Path) -> _Focus:
-    return _Focus(path, _id_slug(path), window.centre.slide_text(path))
+    file = window.centre.source.file_for(path)
+    raw = file.raw_text if file is not None else slide_source.read_text_exact(path)
+    text = file.editor.text() if file is not None else slide_source.editor_text(raw)[0]
+    return _Focus(path, _id_slug(path), text, raw)
 
 
 def _focus(window) -> _Focus | None:
@@ -401,7 +414,8 @@ def _capture_selection(window, task: ai_tasks.Task, instruction: str) -> _Captur
         request = ai_tasks.proofread_selection_request(
             text, start, end, slide_language.own_language(id_slug, codes) or codes[0], translation_style.address(window.project))
     deck = window.state.deck
-    return _Capture(task, path, id_slug, text, "", text, request, "", slide_source.read_slide_source(path)[1],
+    raw = _focus_at(window, path).saved_raw()
+    return _Capture(task, path, id_slug, text, "", text, request, "", raw,
                     deck.path if deck is not None else None, (start, end), instruction)
 
 
@@ -417,6 +431,7 @@ def _capture(window, task: ai_tasks.Task, focus: _Focus | None, instruction: str
     if not (known.fixable(focus.path, focus.text) if task is ai_tasks.READABLE
             else any(bubble.task is task for bubble in _offers(window.project, focus, links))):
         return None
+    target = focus
     path, id_slug, text, header, sent, language = focus.path, focus.id_slug, focus.text, "", focus.text, ""
     codes = languages.project_languages(window.project).codes
     own = slide_language.own_language(id_slug, codes)
@@ -429,7 +444,8 @@ def _capture(window, task: ai_tasks.Task, focus: _Focus | None, instruction: str
     elif task is ai_tasks.UPDATE_TRANSLATION:
         path, source_path = (focus.path, link.path) if link.is_translation else (link.path, focus.path)
         id_slug = _id_slug(path)
-        text = focus.text if path == focus.path else window.centre.slide_text(path)
+        target = focus if path == focus.path else _focus_at(window, path)
+        text = target.text
         source = focus.text if source_path == focus.path else window.centre.slide_text(source_path)
         header, sent = slide_ids.split_header(text)
         request = ai_tasks.update_request(
@@ -448,8 +464,9 @@ def _capture(window, task: ai_tasks.Task, focus: _Focus | None, instruction: str
     else:
         request = ai_tasks.note_request(text)
     deck = window.state.deck
+    raw = target.saved_raw()
     return _Capture(task, path, id_slug, text, header, sent, request, language,
-                    slide_source.read_slide_source(path)[1], deck.path if deck is not None else None,
+                    raw, deck.path if deck is not None else None,
                     instruction=language if task is ai_tasks.TRANSLATE else "")
 
 
@@ -551,6 +568,9 @@ class _Batch:
     reason: str = ""           # why the batch ended by itself: the usage limit's message
 
 
+_PendingInsertion = tuple[slide_add.CreatedSlide, Path, str]
+
+
 class TaskRunner(QObject):
     status = Signal(str, str)          # the task row's text and tone ("muted", "ok", "warning", "error"): batches, images
     busy_changed = Signal(bool)
@@ -567,6 +587,8 @@ class TaskRunner(QObject):
         self.result: BatchResult | None = None             # what became of the images of the last image task
         self._result_capture: _ImageCapture | None = None  # that task, for Retry failed
         self._proposal: tuple[_Capture, str] | None = None  # of the card in Review or Conflict: the task, the new text
+        self._pending_translation: _PendingInsertion | None = None
+        self._batch_insertions: list[_PendingInsertion] = []
         self._applied: EditApplied | None = None           # of the card's write: what Undo puts back
         self._preview: background.Handle | None = None        # Check preview
         self._preview_cancel = threading.Event()
@@ -677,6 +699,7 @@ class TaskRunner(QObject):
             self._cancel = threading.Event()
             self._started = time.monotonic()
             self.unapplied = self.report = ""
+            self._batch_insertions.clear()
             self._set_result(None)
             self._set_card(self._new_card(capture, route, title) if on_card else None)
             if on_card:
@@ -1005,6 +1028,7 @@ class TaskRunner(QObject):
 
     def _set_card(self, card: TaskCard | None) -> None:
         self.card, self._proposal, self._applied = card, None, None
+        self._pending_translation = None
         self.card_changed.emit()
 
     def _phase(self, card: TaskCard, phase: str, **fields) -> None:
@@ -1089,18 +1113,22 @@ class TaskRunner(QObject):
         capture, text = self._proposal
         try:
             written = self._fresh(capture) and self._commit(card, capture, text)
-        except OSError as exc:
-            self._phase(card, card_model.FAILED, note=f"{exc} Nothing was changed.")
+        except (fileio.StaleFileError, OSError, ValueError) as exc:
+            self._phase(card, card_model.FAILED, note=str(exc))
             return
-        if written:
-            self._check_preview(card)
-        else:
+        if not written:
             self._phase(card, card_model.CONFLICT)
+            return
+        try:
+            self._check_preview(card)
+        except Exception as exc:
+            _log.exception("Could not start the preview after applying the task")
+            self._phase(card, card_model.PREVIEW_FAILED, preview_error=card_model.first_error(str(exc)))
 
     def _commit(self, card: TaskCard, capture: _Capture, text: str) -> bool:
         """Write the proposal; False if the slide changed after all."""
         if capture.language:
-            if (made := self._translate(capture, text)) is None:
+            if (made := self._translate(capture, text, card=card)) is None:
                 return False
             card.result_path, card.warnings = made[0].path, made[1]
         elif (applied := self._write(capture, text)) is None:
@@ -1189,7 +1217,7 @@ class TaskRunner(QObject):
             else:
                 self._refresh_preview(capture, applied.after)
                 note = f": {capture.id_slug} updated" if capture.task is ai_tasks.UPDATE_TRANSLATION else ""
-        except OSError as exc:
+        except (fileio.StaleFileError, OSError, ValueError) as exc:
             return str(exc), "error"
         if note is None:
             self.unapplied = outcome.text
@@ -1208,60 +1236,144 @@ class TaskRunner(QObject):
         """Whether the slide still has the text the task was started on (and a translation still has no partner). The
         "+" an autosave put on the version line meanwhile is no change."""
         window = self._window
-        now = window.centre.slide_text(capture.path)
-        return slide_versioning.without_plus(now) == slide_versioning.without_plus(capture.text) and not (
-            capture.language and slide_language.links_for(window.project).find(capture.id_slug, capture.language))
+        file = window.centre.source.file_for(capture.path)
+        if file is not None:
+            fresh = slide_versioning.without_plus(file.editor.text()) == slide_versioning.without_plus(capture.text)
+        else:
+            fresh = slide_source.read_text_exact(capture.path) == capture.raw_text
+        return fresh and not (capture.language and slide_language.links_for(window.project).find(
+            capture.id_slug, capture.language))
 
     def _write(self, capture: _Capture, result: str) -> EditApplied | None:
         """Put `result` in place of the captured text (after the part of it that was not sent) and show it; None if
         the file has changed. What Undo puts back."""
         new = capture.header + result
         try:
-            via_buffer = write_text(self._workspace, capture.path, capture.text, new,
-                                    kind="translation" if capture.task is ai_tasks.UPDATE_TRANSLATION else "edit",
-                                    source=capture.task.name)
+            return write_text(self._workspace, capture.path, capture.text, new, expected_raw=capture.raw_text,
+                              kind="translation" if capture.task is ai_tasks.UPDATE_TRANSLATION else "edit",
+                              source=capture.task.name)
         except ToolError:
             return None
-        # a file on disk is shown again by the refresh of its write
-        return EditApplied("", capture.path, capture.text, new, via_buffer)
 
-    def _translate(self, capture: _Capture, translated: str) -> tuple[slide_add.CreatedSlide, list[str]] | None:
-        """Create the partner slide from `translated`, link it to the source and add it to the deck that was open;
-        None, with nothing created, if the source has changed or has a partner by now (another slide of the batch or
-        the user made one). The new slide and what could not be done around it."""
+    def _translate(self, capture: _Capture, translated: str, *,
+                   card: TaskCard | None = None) -> tuple[slide_add.CreatedSlide, list[str]] | None:
         window = self._window
         if not self._fresh(capture):
             return None
+        in_buffer = self._workspace.is_open(capture.path)
+        eol = slide_source.editor_text(capture.raw_text)[1]
         created = slide_add.create_translation(
-            window.project, capture.id_slug, slide_add.slug_of(window.project, capture.id_slug), capture.language, translated.replace("\n", capture.eol))
-        ai_review.mark(window.project, created.path, "translation", capture.task.name)
-        self._workspace.review_changed()
+            window.project, capture.id_slug, slide_add.slug_of(window.project, capture.id_slug),
+            capture.language, translated.replace("\n", eol), source_raw=None if in_buffer else capture.raw_text)
+        pending = (created, capture.deck_path, capture.id_slug) if capture.deck_path is not None else None
+        if card is not None:
+            self._pending_translation = pending
+        elif pending is not None:
+            self._batch_insertions.append(pending)
+
+        warnings: list[str] = []
+        if pending is not None:
+            problem = self._insert_translation(pending, capture.task.name, warnings)
+            if card is not None:
+                card.insertion_problem = problem
+                if not problem:
+                    self._pending_translation = None
+            elif problem:
+                warnings.append(f"deck insertion is pending ({problem})")
+            else:
+                self._batch_insertions.remove(pending)
+
         linked = slide_ids.with_translation_backreference(capture.text, capture.language, created.id_slug)
-        warnings = []
+        backlink_pending = False
         try:
-            write_text(self._workspace, capture.path, capture.text, linked,
-                       kind="translation", source=capture.task.name)
-        except ToolError as exc:
-            warnings.append(f"not linked to {capture.id_slug} ({exc})")
-        if not self._add_to_deck(capture, created.id_slug):
-            warnings.append("not added to the deck")
+            if in_buffer:
+                if problem := self._workspace.apply_to_buffer(capture.path, capture.text, linked):
+                    backlink_pending = True
+                    warnings.append(f"backlink in {capture.path.name} is pending ({problem})")
+            else:
+                self._workspace.file_changed(capture.path, capture.raw_text)
+        except Exception as exc:
+            _log.exception("Could not link or refresh the source after creating a translation")
+            backlink_pending = in_buffer
+            label = "backlink is pending" if in_buffer else "source refresh failed"
+            warnings.append(f"{label} ({exc})")
+
+        try:
+            ai_review.mark(window.project, created.path, "translation", capture.task.name)
+            if not backlink_pending:
+                ai_review.mark(window.project, capture.path, "translation", capture.task.name, text=linked,
+                               before=capture.text)
+            self._workspace.review_changed()
+        except Exception as exc:
+            _log.exception("Could not mark the translation for review")
+            warnings.append(f"slide review marking or refresh failed ({exc})")
         return created, warnings
 
-    def _add_to_deck(self, capture: _Capture, id_slug: str) -> bool:
-        """Put the call of `id_slug` right after the source's first call in the deck that was open, called the way the
-        source is (slide_add.translation_call). Whether it was."""
+    def _insert_translation(self, pending: _PendingInsertion, task: str,
+                            warnings: list[str]) -> str:
+        """Resolve the original placement against the current destination and insert the library slide."""
+        created, path, anchor = pending
         window = self._window
-        deck = next((d for d in window.decks if d.path == capture.deck_path), None)
-        call = slide_add.translation_call(deck, capture.id_slug) if deck is not None else None
-        if call is None:
-            return False
-        spec = slide_add.translation_spec(call)
         try:
-            updated = deck_editor.insert_slide_call(deck.path, deck.text, call.line_end, call.indent, spec.macro, id_slug,
-                                                    spec.version, spec.conditions, spec.steps)
-            ai_review.inserted_slides(window.project, deck.path, deck.text, updated, capture.task.name)
-            self._workspace.review_changed()
-        except (deck_editor.StaleFileError, ValueError, OSError):
-            return False
-        window.after_deck_edit(deck.path, f"Added \\slide{{{id_slug}}} to {deck.name}", previous_text=deck.text)
-        return True
+            if not created.path.is_file():
+                return f"The library slide {created.path.name} is missing."
+            if window.centre.is_dirty(path):
+                return f"{path.name} has unsaved edits. Save them before retrying."
+            deck = deck_scan.deck_from_text(path, fileio.read_text_exact(path))
+            if any(call.id_slug == created.id_slug for call in deck_language.active_calls(deck)):
+                return ""
+            call = slide_add.translation_call(deck, anchor)
+            if call is None:
+                return f"The source slide {anchor} is missing from {path.name}."
+            spec = slide_add.translation_spec(call)
+            updated = deck_editor.insert_slide_call(path, deck.text, call.line_end, call.indent, spec.macro,
+                                                    created.id_slug, spec.version, spec.conditions, spec.steps)
+        except (fileio.StaleFileError, OSError, ValueError) as exc:
+            return str(exc)
+
+        try:
+            ai_review.inserted_slides(window.project, path, deck.text, updated, task)
+        except Exception as exc:
+            _log.exception("Could not review the committed deck insertion")
+            warnings.append(f"deck review marking failed ({exc})")
+        summary = f"Added {created.id_slug} to {deck.name}. Undo keeps the library slide and its ID."
+        try:
+            window.after_deck_edit(path, summary, deck_editor.DeckUndo("Undo", {path: (deck.text, updated)}))
+        except Exception as exc:
+            _log.exception("Could not refresh the committed deck insertion")
+            warnings.append(f"deck refresh failed ({exc})")
+        return ""
+
+    def retry_insertion(self) -> None:
+        card, pending = self.card, self._pending_translation
+        if card is None or pending is None or self.busy:
+            return
+        card.insertion_problem = self._insert_translation(pending, card.task.name, card.warnings)
+        if not card.insertion_problem:
+            self._pending_translation = None
+        self.card_changed.emit()
+
+    @property
+    def batch_insertions_pending(self) -> bool:
+        return bool(self._batch_insertions)
+
+    def retry_batch_insertions(self) -> None:
+        if self.busy or not self._batch_insertions:
+            return
+        pending, self._batch_insertions = self._batch_insertions, []
+        lines = []
+        for insertion in pending:
+            created, path, _ = insertion
+            warnings = []
+            problem = self._insert_translation(insertion, ai_tasks.TRANSLATE.name, warnings)
+            if problem:
+                self._batch_insertions.append(insertion)
+                status = f"Insertion into {path.name} is pending. {problem}"
+            else:
+                status = f"In {path.name}."
+            lines.append(f"{created.id_slug}: {status}" + "".join(f" Warning: {w}." for w in warnings))
+        self.report += "\n\n" + "\n".join(lines)
+        inserted = len(pending) - len(self._batch_insertions)
+        detail = f", {len(self._batch_insertions)} pending" if self._batch_insertions else ""
+        self.status.emit(f"Retried deck insertions. {inserted} in the deck{detail}.",
+                         "warning" if self._batch_insertions else "ok")

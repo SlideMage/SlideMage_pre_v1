@@ -19,6 +19,9 @@ and reports what went wrong. A new or copied slide opens in the Source view afte
 """
 from __future__ import annotations
 
+import logging
+from dataclasses import dataclass
+import threading
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -39,9 +42,10 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ... import ai_review, alt_draft, deck_editor, languages, library_data, slide_add, slide_import, slide_language, slide_versioning, topic_blocks
+from ... import (ai_review, alt_draft, deck_editor, deck_language, fileio, languages, library_data, slide_add, slide_ids,
+                 slide_import, slide_language, slide_versioning, topic_blocks)
 from ...ai import ai_profile, resolver, routes
-from ...deck_scan import Deck
+from ...deck_scan import Deck, deck_from_text
 from ...project import ProjectContext
 from ..ai_models import add_route_badge, built, fill_model_combo, picked_route
 from .. import background
@@ -73,11 +77,35 @@ def _translate(ctx: ProjectContext, translator, body: str, source: str = "en", t
             else slide_add.translate_body(ctx, translator, body, source, target))
 
 
+_log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _Placement:
+    anchor: str | None
+    before_anchor: bool
+    indent: str
+    spec: slide_add.CallSpec
+
+    def resolve(self, deck: Deck) -> tuple[int, str]:
+        if self.anchor is None:
+            return deck_editor.append_position(deck)
+        matches = []
+        offset = 0
+        for line in deck.text.splitlines(keepends=True):
+            if line.rstrip("\r\n") == self.anchor:
+                matches.append(offset if self.before_anchor else offset + len(line))
+            offset += len(line)
+        if len(matches) != 1:
+            raise ValueError("The original insertion point is missing or ambiguous. Add the library slide from the picker.")
+        return matches[0], self.indent
+
+
 class AddSlideSheet(ModalSheet):
     def __init__(self, app, deck: Deck, insert_at: int, indent: str, *, where: str = "", source: str = "new",
                  slide: Optional[str] = None, target: Optional[str] = None,
                  is_dirty: Callable[[Path], bool]) -> None:
-        """`app` is the window and `is_dirty(path)` says whether the Source view holds edits of a file that could not be saved; the slide goes into `deck` at the offset `insert_at` (indented by
+        """`app` is the window and `is_dirty(path)` checks for unsaved Source edits; the slide goes into `deck` at the offset `insert_at` (indented by
         `indent`), described by `where` ("after 1y8"). `source` is the one to start on, `slide` the
         id-slug Duplicate and Translate start from, `target` the language a translation starts on. A
         translation of another slide than `slide` goes directly after that one's call instead."""
@@ -97,6 +125,11 @@ class AddSlideSheet(ModalSheet):
         self._slides, self._groups, self._pool, self._blocks, self._icons = [], {}, set(), {}, {}
         self._picker_work = None
         self._picker_ready = False
+        self._pending: tuple[slide_add.CreatedSlide, Path, _Placement] | None = None
+        self._warnings: list[str] = []
+        self._picker_error: Optional[str] = None
+        self._icon_work = None
+        self._icon_cancel: Optional[threading.Event] = None
 
         body = Surface()
         self._layout = QVBoxLayout(body)
@@ -302,7 +335,13 @@ class AddSlideSheet(ModalSheet):
 
     def problem(self) -> Optional[str]:
         """Why Add cannot go ahead yet, or None."""
+        if self._is_dirty(self.deck.path):
+            return f"{self.deck.path.name} has unsaved edits. Save them before adding to the deck."
+        if self._pending is not None:
+            return None
         source = self.current_source()
+        if source != "new" and not self._picker_ready:
+            return self._picker_error or "Loading the project's slides…"
         if source == "block":
             return None if self.picked() in self._blocks else "Pick a block from the list."
         if source == "new":
@@ -317,7 +356,7 @@ class AddSlideSheet(ModalSheet):
                 return "This slide has no frozen version."
         else:
             if self._is_dirty(slide_add.slide_path(self.app.project, self.picked())):
-                return "This slide's edits in the Source view could not be saved (see the notice there): the copy is made from the saved file."
+                return "This slide has unsaved edits in the Source view. Save them before making a copy."
             if not slide_add.SLUG_RE.match(self.slug()):
                 return SLUG_HINT
         try:
@@ -373,32 +412,59 @@ class AddSlideSheet(ModalSheet):
         renders = self.app.centre.preview._renders
 
         def load(cancel):
-            resolver = renders.renderer(ctx).resolver
             slides = slide_add.project_slides(ctx)
             groups = library_data.group_ids(ctx)
             blocks = topic_blocks.read_blocks(ctx)
             pool = library_data.pooled_ids(library_data.read(ctx), (b.calls for b in blocks.values()), groups)
-            icons = {}
-            for slide in slides:
-                if cancel.is_set():
-                    break
-                icons[slide.id_slug] = load_picture(ctx, slide.id_slug, [deck], resolver, language)
-            return slides, groups, pool, blocks, icons
+            return slides, groups, pool, blocks
 
         def done(result, error):
             self._picker_work = None
             if error is not None:
-                self._set_status(f"Could not load the library: {error}", error=True)
+                self._picker_error = f"Could not load the library: {error}"
+                self._set_status(self._picker_error, error=True)
                 return
-            self._slides, self._groups, self._pool, self._blocks, self._icons = result
+            self._slides, self._groups, self._pool, self._blocks = result
             self._picker_ready = True
             if self.current_source() != "new":
                 self._fill_list()
                 if self.current_source() in ("duplicate", "translate") and self._context:
                     self._select(self._context)
                 self._on_picked()
+            self._load_icons(ctx, deck, language, renders)
 
         self._picker_work = background.run_in_background(load, done, parent=self)
+
+    def _load_icons(self, ctx, deck, language, renders) -> None:
+        """The previews of the slides, one by one after the list is shown: a project of a thousand slides
+        takes a minute to go through, and the list must not wait for it."""
+        cancel = threading.Event()
+        slides = [slide.id_slug for slide in self._slides]
+
+        def load(report):
+            resolver = renders.renderer(ctx).resolver
+            for slug in slides:
+                if cancel.is_set():
+                    break
+                report((slug, load_picture(ctx, slug, [deck], resolver, language)))
+
+        def progress(value) -> None:
+            slug, image = value
+            self._icons[slug] = image
+            if image is None or image.isNull():
+                return
+            for row in range(self.listbox.count()):
+                item = self.listbox.item(row)
+                if item.data(Qt.ItemDataRole.UserRole) == slug:
+                    item.setIcon(QIcon(QPixmap.fromImage(image)))
+                    item.setToolTip(f"{slug}\nInstructor reference")
+                    break
+
+        def done(result, error) -> None:
+            self._icon_work = None
+
+        self._icon_cancel = cancel
+        self._icon_work = background.run_in_background_with_progress(load, progress, done, parent=self, cancel=cancel)
 
     def _fill_list(self) -> None:
         query = self.search.text().strip().lower()
@@ -507,6 +573,9 @@ class AddSlideSheet(ModalSheet):
                              fallback_local=alt_draft.DEFAULT_TRANSLATION_MODEL)
 
     def _sync(self) -> None:
+        if self._pending is not None:
+            self.ok.setEnabled(self._worker is None)
+            return
         """Show what the choices allow, and what Add will do."""
         source = self.current_source()
         load = self.load.current()
@@ -563,41 +632,103 @@ class AddSlideSheet(ModalSheet):
     # -- adding -----------------------------------------------------------------------------------
 
     def _on_add(self) -> None:
-        if self.problem() is not None or self._worker is not None:
+        if self._worker is not None:
+            return
+        if problem := self.problem():
+            if self._pending is not None:
+                created, _, _ = self._pending
+                problem = f"Slide {created.id_slug} is in the library. {problem}" + self._warning_text()
+            self._set_status(problem, error=True)
             return
         source = self.current_source()
         try:
-            if source == "block":
+            if self._pending is not None:
+                self._retry_insert()
+            elif source == "block":
                 self._insert_block()
             elif source == "existing":
-                self._finish(self.picked(), None)
-            elif source == "new":
-                created = slide_add.create_new(self.app.project, self.slug(), self.language.current() or languages.project_languages(self.app.project).codes[0],
-                                               self.frames.current() or slide_add.STANDARD_FRAME,
-                                               self.title_edit.text())
-                self._finish(created.id_slug, created.path)
-            elif source == "duplicate":
-                created = slide_add.create_copy(self.app.project, self.picked(), self.slug())
-                self._finish(created.id_slug, created.path)
+                self._finish(self.picked(), None, self.deck, self._place()[:2], self.call_spec())
             elif self.wants_translation():
                 self._start_translation()
             else:
-                created = slide_add.create_copy(self.app.project, self.picked(), self.slug(), self.chosen_target())
-                self._finish(created.id_slug, created.path)
-        except (OSError, ValueError) as exc:     # FileExistsError is an OSError
+                position = self._place()
+                placement = self._placement(position)
+                slug = self.slug()
+                if source == "new":
+                    language = self.language.current() or languages.project_languages(self.app.project).codes[0]
+                    body = slide_add.frame_body(self.app.project, self.frames.current() or slide_add.STANDARD_FRAME,
+                                                self.title_edit.text())
+                    created = slide_add.create_new(self.app.project, slug, language, body=body)
+                else:
+                    ctx, picked = self.app.project, self.picked()
+                    raw = fileio.read_text_exact(slide_add.slide_path(ctx, picked))
+                    body = slide_ids.body_of(raw)
+                    if source == "translate":
+                        created = slide_add.create_translation(ctx, picked, slug, self.chosen_target(), body, source_raw=raw)
+                    else:
+                        created = slide_add.create_copy(ctx, picked, slug, body=body)
+                self._new_slide(created, position[:2], placement)
+        except (fileio.StaleFileError, OSError, ValueError) as exc:
             self._set_status(str(exc), error=True)
 
-    def _insert_block(self):
+    def _placement(self, position: tuple[int, str, str]) -> _Placement:
+        offset, indent, where = position
+        anchor = None
+        before = offset == 0 or where.startswith("before ")
+        if where != "at the end of the deck":
+            text = self.deck.text
+            line_end = offset - 1 if offset and text[offset - 1] == "\n" else offset
+            line_start = text.rfind("\n", 0, line_end) + 1
+            previous = text[line_start:offset].rstrip("\r\n")
+            if offset < len(text) and (before or not previous.strip()):
+                anchor, before = text[offset:].splitlines()[0], True
+            elif offset:
+                anchor = previous
+        return _Placement(anchor, before, indent, self.call_spec())
+
+    def _new_slide(self, created: slide_add.CreatedSlide, position: tuple[int, str], placement: _Placement,
+                   review_source: Path | None = None) -> None:
+        self._pending = created, self.deck.path, placement
+        if review_source is not None:
+            try:
+                ai_review.mark(self.app.project, created.path, "translation", "Add slide translation")
+                ai_review.mark(self.app.project, review_source, "translation", "Add slide translation")
+            except Exception as exc:
+                _log.exception("Could not mark the translation for review")
+                self._warnings.append(f"Review marking failed: {exc}")
+        self._finish(created.id_slug, created.path, self.deck, position, placement.spec)
+
+    def _retry_insert(self) -> None:
+        created, path, placement = self._pending
+        try:
+            if not created.path.is_file():
+                raise ValueError(f"The library slide {created.path.name} is missing.")
+            deck = deck_from_text(path, fileio.read_text_exact(path), self.deck.archived)
+            if any(call.id_slug == created.id_slug for call in deck_language.active_calls(deck)):
+                self._pending = None
+                self.accept()
+                if self._warnings:
+                    QMessageBox.warning(self.app, "Slide added", f"Slide {created.id_slug} is in {deck.name}."
+                                        + self._warning_text())
+                return
+            position = placement.resolve(deck)
+        except (OSError, ValueError) as exc:
+            self._set_status(f"Retry insertion for {created.id_slug}. {exc}" + self._warning_text(), error=True)
+            return
+        self._finish(created.id_slug, created.path, deck, position, placement.spec)
+
+    def _insert_block(self) -> None:
         ctx, key, before = self.app.project, self.picked(), self.deck.text
         title = self._blocks[key].title
+        offset, indent = self.insert_at, self.indent
 
         def work():
             block = topic_blocks.read_blocks(ctx).get(key)
             if block is None or block.title != title:
                 raise ValueError("The selected block changed or disappeared -- reopen the sheet.")
-            deck_editor.insert_block(self.deck.path, before, self.insert_at, self.indent, key, title)
+            return deck_editor.block_insertion(before, offset, indent, key, title)
 
-        def done(_result, error):
+        def done(after, error):
             self._worker = None
             self.source.setEnabled(True)
             self.picker.setEnabled(True)
@@ -605,37 +736,68 @@ class AddSlideSheet(ModalSheet):
                 self._sync()
                 self._set_status(str(error), error=True)
                 return
-            self._after_insert(key, None, before, None)
+            try:
+                self._check_deck(self.deck.path)
+                fileio.write_texts({self.deck.path: (before, after)})
+            except (fileio.StaleFileError, OSError, ValueError) as exc:
+                self._sync()
+                self._set_status(str(exc), error=True)
+                return
+            self._after_insert(self.deck, key, None, after, "slideblock")
 
         self._worker = background.run_in_background(work, done, parent=self)
         self.source.setEnabled(False)
         self.picker.setEnabled(False)
         self._sync()
 
-    def _finish(self, id_slug: str, new_path) -> None:
-        """Put the slide's call into the deck; a new file opens in the Source view."""
-        spec = self.call_spec()
-        previous_text = self.deck.text
-        insert_at, indent, _where = self._place()
-        try:
-            deck_editor.insert_slide_call(
-                self.deck.path, self.deck.text, insert_at, indent,
-                spec.macro, id_slug, spec.version, spec.conditions, spec.steps)
-        except (deck_editor.StaleFileError, ValueError) as exc:
-            note = "" if new_path is None else f" The new slide file {new_path.name} was created; it is not in the deck."
-            QMessageBox.critical(self, "Add slide failed", f"{exc}{note}")
-            return
-        self._after_insert(id_slug, new_path, previous_text, spec)
+    def _check_deck(self, path: Path) -> None:
+        if self._is_dirty(path):
+            raise ValueError(f"{path.name} has unsaved edits. Save them before adding to the deck.")
 
-    def _after_insert(self, id_slug, new_path, previous_text, spec):
-        if new_path is not None and ai_review.is_unreviewed(self.app.project, new_path):
-            ai_review.mark(self.app.project, new_path, "translation", "Add slide translation", deck=self.deck.path)
-        self.accept()
-        macro = spec.macro if spec is not None else "slideblock"
-        self.app.after_deck_edit(
-            self.deck.path, f"Added \\{macro}{{{id_slug}}} to {self.deck.name}", previous_text=previous_text)
+    def _finish(self, id_slug: str, new_path: Path | None, deck: Deck, position: tuple[int, str],
+                spec: slide_add.CallSpec) -> None:
+        try:
+            self._check_deck(deck.path)
+            updated = deck_editor.insert_slide_call(
+                deck.path, deck.text, *position, spec.macro, id_slug, spec.version, spec.conditions, spec.steps)
+        except (fileio.StaleFileError, OSError, ValueError) as exc:
+            if new_path is None:
+                QMessageBox.critical(self, "Add slide failed", str(exc))
+            else:
+                self.ok.setText("Retry insertion")
+                self.cancel_button.setText("Close")
+                for field in (self.source, self.picker, self.new, self.copy, self.views_field):
+                    field.setEnabled(False)
+                self._set_status(f"Slide {id_slug} is in the library. Insertion failed: {exc}"
+                                 + self._warning_text(), error=True)
+            return
+        self._pending = None
+        self._after_insert(deck, id_slug, new_path, updated, spec.macro)
+
+    def _warning_text(self) -> str:
+        return "".join(f"\nWarning: {warning}" for warning in self._warnings)
+
+    def _after_insert(self, deck: Deck, id_slug: str, new_path: Path | None, after: str, macro: str) -> None:
+        entry = deck_editor.DeckUndo("Undo", {deck.path: (deck.text, after)})
+        summary = f"Added \\{macro}{{{id_slug}}} to {deck.name}"
         if new_path is not None:
-            self.app.open_slide_editor(new_path)
+            summary += ". Undo keeps the library slide and its ID."
+            try:
+                if ai_review.is_unreviewed(self.app.project, new_path):
+                    ai_review.mark(self.app.project, new_path, "translation", "Add slide translation", deck=deck.path)
+            except Exception as exc:
+                _log.exception("Could not update review status")
+                self._warnings.append(f"Deck review marking failed: {exc}")
+        self.accept()
+        try:
+            self.app.after_deck_edit(deck.path, summary, previous_text=entry)
+            if new_path is not None:
+                self.app.open_slide_editor(new_path)
+        except Exception as exc:
+            _log.exception("Could not refresh after insertion")
+            self._warnings.append(f"Refresh failed: {exc}")
+        if self._warnings:
+            QMessageBox.warning(self.app, "Slide added", summary + self._warning_text())
 
     # -- translating ------------------------------------------------------------------------------
 
@@ -651,12 +813,17 @@ class AddSlideSheet(ModalSheet):
             return
         self._route, self._translator, self._lease = route, translator, lease
         try:
-            ctx, body = self.app.project, slide_add.source_body(self.app.project, self.picked())
-            source = slide_language.own_language(self.picked(), languages.project_languages(ctx).codes).lower()
-            target = self.chosen_target().lower()
+            ctx, picked, slug, target = self.app.project, self.picked(), self.slug(), self.chosen_target()
+            source_path = slide_add.slide_path(ctx, picked)
+            raw = fileio.read_text_exact(source_path)
+            body = slide_ids.body_of(raw)
+            position = self._place()
+            placement = self._placement(position)
+            source = slide_language.own_language(picked, languages.project_languages(ctx).codes)
             self._worker = worker = background.run_in_background(
-                lambda: _translate(ctx, translator, body, source, target),
-                lambda result, error: self._on_translated(worker, *result) if error is None else None,
+                lambda: _translate(ctx, translator, body, source.lower(), target.lower()),
+                lambda result, error: self._on_translated(worker, result, error, picked, slug, target,
+                                                          source_path, raw, position[:2], placement),
                 parent=self)
             worker.finished.connect(lambda: lease.release())
             self._busy(f"Translating with {translator.label}…")
@@ -676,28 +843,28 @@ class AddSlideSheet(ModalSheet):
         if running:
             self._set_status(text, error=False)
 
-    def _on_translated(self, worker: background.Handle, text: str, error: Optional[str]) -> None:
-        if worker is not self._worker:      # the sheet was closed meanwhile: nobody waits for this
+    def _on_translated(self, worker: background.Handle, result, error, picked: str, slug: str, target: str,
+                       source: Path, raw: str, position: tuple[int, str], placement: _Placement) -> None:
+        if worker is not self._worker:
             return
         self._worker = None
         self._lease.release()
         self._busy("")
-        if error:
+        text, problem = result if error is None else ("", str(error))
+        if problem:
             self._sync()
-            self._set_status(f"Translation failed: {error} Untick the model translation to make the copy as it is.",
+            self._set_status(f"Translation failed: {problem} Untick the model translation to make the copy as it is.",
                              error=True)
             return
         try:
-            created = slide_add.create_copy(self.app.project, self.picked(), self.slug(), self.chosen_target(), body=text)
-        except (OSError, ValueError) as exc:
+            if self._is_dirty(source):
+                raise ValueError(f"{source.name} has unsaved edits. Save them before creating the translation.")
+            created = slide_add.create_translation(self.app.project, picked, slug, target, text, source_raw=raw)
+        except (fileio.StaleFileError, OSError, ValueError) as exc:
             self._sync()
             self._set_status(str(exc), error=True)
             return
-        if not self._route.is_local:
-            ai_review.mark(self.app.project, created.path, "translation", "Add slide translation")
-            ai_review.mark(self.app.project, slide_add.slide_path(self.app.project, self.picked()),
-                           "translation", "Add slide translation")
-        self._finish(created.id_slug, created.path)
+        self._new_slide(created, position, placement, None if self._route.is_local else source)
 
     def event(self, event: QEvent) -> bool:
         """The sources differ in height: once the layout has settled after a change, the sheet takes the
@@ -712,6 +879,9 @@ class AddSlideSheet(ModalSheet):
         if self._picker_work is not None:
             self._picker_work.stop(wait_ms=0)
             self._picker_work = None
+        if self._icon_work is not None:
+            self._icon_work.stop(wait_ms=0)
+            self._icon_work = None
         worker, self._worker = self._worker, None
         if worker is not None:
             translator = self._translator

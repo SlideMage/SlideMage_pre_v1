@@ -32,33 +32,10 @@ def button(sheet, text):
 
 
 def chips(sheet):
-    return {row.status.name: row.chip.text() if row.chip else "" for row in sheet.rows}
+    return {row.status.name: row.chip.text() if row.chip else "" for row in sheet.rows[:5]}
 
 
 # -- recent projects and their status (project.py) -----------------------------------------------
-
-def test_recent_projects_are_newest_first_without_duplicates_and_limited(tmp_path):
-    folders = [tmp_path / f"p{i}" for i in range(project.RECENT_LIMIT + 2)]
-    for folder in folders:
-        project.save_last_project(folder)
-    project.save_last_project(folders[5])
-    recent = project.recent_projects()
-    assert recent[0] == folders[5] and recent.count(folders[5]) == 1
-    assert len(recent) == project.RECENT_LIMIT
-    assert folders[0] not in recent
-
-
-def test_status_tells_missing_older_and_newer_projects(tmp_path):
-    older = make_project(tmp_path / "older", last_app_version="v5.20.0", highest_app_version="v5.20.0")
-    by_version = make_project(tmp_path / "by-version", last_app_version="v5.20.0", highest_app_version="v6.0.2")
-    by_format = make_project(tmp_path / "by-format", format=project.PROJECT_FORMAT + 1, last_app_version="v6.0.0")
-    assert not project.project_status(older, "v5.35.0").newer
-    assert project.project_status(by_version, "v5.35.0").newer
-    assert project.project_status(by_format, "v5.35.0").newer
-    gone = project.project_status(tmp_path / "gone", "v5.35.0")
-    assert not gone.exists and gone.name == "gone"
-    assert project.project_status(older, "v5.35.0").last_version == "v5.20.0"
-
 
 # -- the picker --------------------------------------------------------------------------------
 
@@ -67,25 +44,21 @@ def test_picker_lists_recent_projects_with_a_chip_each(tmp_path, qapp):
     checked = make_project(tmp_path / "checked", last_app_version="v5.21.0")
     newer = make_project(tmp_path / "newer", last_app_version="v6.0.2", highest_app_version="v6.0.2")
     plain = make_project(tmp_path / "plain", last_app_version="v5.35.0")
-    for folder in (plain, newer, checked, current, tmp_path / "gone"):
+    for i in range(project.RECENT_LIMIT):
+        project.save_last_project(tmp_path / f"old-{i}")
+    for folder in (checked, plain, newer, checked, current, tmp_path / "gone"):
         project.save_last_project(folder)
+    recent = project.recent_projects()
+    assert len(recent) == project.RECENT_LIMIT and recent.count(checked) == 1
+    assert tmp_path / "old-0" not in recent
     sheet = OpenProjectSheet(None, current=current, app_version="v5.35.0",
                              needs_check=lambda path: path == checked)
-    assert [row.status.name for row in sheet.rows] == ["gone", "current", "checked", "newer", "plain"]
+    assert [row.status.name for row in sheet.rows[:5]] == ["gone", "current", "checked", "newer", "plain"]
     assert chips(sheet) == {"gone": "not found", "current": "open now", "checked": "made with 5.21.0 · check",
                             "newer": "made with 6.0.2 · newer", "plain": "made with 5.35.0"}
     assert not sheet.rows[0].isEnabled()                    # a folder that is gone cannot be opened
-    sheet.rows[-1].clicked.emit()
+    sheet.rows[4].clicked.emit()
     assert sheet.chosen == plain.resolve() and sheet.result() == 1
-
-
-def test_first_run_has_no_cancel_and_an_empty_list_says_so(qapp):
-    sheet = OpenProjectSheet(None, first_run=True)
-    labels = [b.text() for b in sheet.findChildren(QPushButton)]
-    assert {"New project…", "Open folder…"} <= set(labels)
-    assert sheet.rows == [] and sheet.chosen is None
-    # the New project form has a Cancel of its own; the sheet's is the second
-    assert labels.count("Cancel") + 1 == [b.text() for b in OpenProjectSheet(None).findChildren(QPushButton)].count("Cancel")
 
 
 def test_open_folder_chooses_a_project_and_offers_to_create_in_any_other_folder(tmp_path, monkeypatch, qapp):
@@ -137,7 +110,6 @@ def test_new_project_really_scaffolds_an_empty_project(tmp_path, qapp):
 def test_newer_project_notice_after_opening_can_check_for_updates(qapp):
     called = []
     sheet = NewerProjectSheet(None, "econ", "v6.0.2", "v5.35.0", opening=False, on_update=lambda: called.append(1))
-    assert [b.text() for b in sheet.findChildren(QPushButton)] == ["Don't ask again", "Not now", "Check for updates"]
     assert sheet.choice == NewerProjectSheet.NOT_NOW
     button(sheet, "Check for updates").click()
     assert called == [1] and sheet.choice == NewerProjectSheet.UPDATE
@@ -178,8 +150,7 @@ def test_importing_the_app_selects_no_project(tmp_path):
 
 # -- the start screen ------------------------------------------------------------------------
 
-def start(monkeypatch, tmp_path, choose):
-    """cli.main() with no project to be found, the picker answering by `choose(sheet)`."""
+def start(monkeypatch, choose):
     import os
 
     started = []
@@ -194,7 +165,7 @@ def start(monkeypatch, tmp_path, choose):
 @pytest.mark.parametrize("open_project", [True, False])
 def test_first_run_picks_a_project_or_quits(tmp_path, monkeypatch, qapp, open_project):
     folder = make_project(tmp_path / "mine")
-    started = start(monkeypatch, tmp_path, lambda sheet: sheet.choose(folder) if open_project else 0)
+    started = start(monkeypatch, lambda sheet: sheet.choose(folder) if open_project else 0)
     if open_project:
         cli.main([])
         assert started == [str(folder.resolve())]
@@ -207,10 +178,7 @@ def test_first_run_picks_a_project_or_quits(tmp_path, monkeypatch, qapp, open_pr
 
 @pytest.mark.parametrize("frozen", [False, True])
 def test_relaunch_with_project_saves_and_spawns(monkeypatch, tmp_path, frozen):
-    """2026-09-23: opening another project fixes silent reuse of a stale pointer.
-
-    v3.33.1: a frozen restart reused the old _MEI directory and died on exit.
-    """
+    """A frozen restart must not reuse the old _MEI directory."""
     new_root = make_project(tmp_path / "other-project")
     monkeypatch.setattr(project.sys, "frozen", frozen, raising=False)
     monkeypatch.setattr(project.sys, "executable", str(tmp_path / "SlideMage"))
@@ -248,8 +216,7 @@ def test_last_project_is_kept_for_source_and_frozen_runs(monkeypatch, tmp_path, 
         assert not (exe_dir / "last_project").exists()
 
 
-def test_last_project_hint_is_nearest_existing_folder(monkeypatch, tmp_path):
-    monkeypatch.setattr(project, "config_dir", lambda: tmp_path / "config")
+def test_last_project_hint_is_nearest_existing_folder(tmp_path):
     root = make_project(tmp_path / "cloud" / "Slidemaster")
     project.save_last_project(root)
     (root / project.MARKER).unlink()

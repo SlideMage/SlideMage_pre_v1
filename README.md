@@ -43,6 +43,34 @@ merged with that fork's history).
 `.latexmkrc`) are relative to the project folder** — `example/` in this
 repo.
 
+## Installing
+
+The installers set up SlideMage for the current user (no administrator rights for SlideMage itself) together with
+what it needs to compile: LuaLaTeX, latexmk, biber and the TeX packages of
+[packaging/tex-requirements.toml](packaging/tex-requirements.toml). They list everything first and ask, leave a TeX
+installation that already has what is needed alone, never touch projects or settings, and end with
+`SlideMage --self-test --compile`, which compiles a deck per bundled layout with a citation. Running one again repairs
+or updates the installation.
+
+- **Windows:** `SlideMage-Setup.exe` from the [latest release](https://github.com/SlideMage/SlideMage/releases/latest)
+  ([packaging/slidemage.iss](packaging/slidemage.iss)). Installs to `%LOCALAPPDATA%\Programs\SlideMage`; without TeX,
+  MiKTeX through winget (automatic package installation on); without Perl (on PATH, in Git for Windows or a
+  Strawberry Perl), portable Strawberry Perl for latexmk. Uninstall from "Installed apps".
+- **Linux** (x86_64, glibc 2.39 or newer: Ubuntu 24.04, Debian 13, Fedora 40 and later; apt or dnf):
+
+  ```bash
+  curl -fsSL https://github.com/SlideMage/SlideMage/releases/latest/download/install-slidemage.sh | bash
+  ```
+
+  or download [install-slidemage.sh](packaging/install-slidemage.sh) from the release and run `bash
+  install-slidemage.sh` (`--help` lists the options, `--uninstall` removes SlideMage again). Installs to
+  `~/.local/share/SlideMage`, the command `~/.local/bin/slidemage` and a menu entry; the system and TeX packages
+  through sudo (only that step). It checks the release's signature before unpacking anything. An upstream TeX Live
+  (tlmgr) is not mixed with the distribution's TeX: the script prints the `tlmgr install` command for what it lacks.
+- **macOS**, or by hand: the zips of the release, as in "Releases and updates" below.
+
+`tests/installer/` tests the Linux script in clean Docker containers ([its README](tests/installer/README.md)).
+
 ## Quick start
 
 ```bash
@@ -198,7 +226,11 @@ Pushing a tag `vX.Y.Z` to `SlideMage/SlideMage` makes GitHub build the
 Windows and Linux executables (`.github/workflows/release.yml`) and attach
 them, zipped, to that tag's release page. The workflow refuses a tag that
 doesn't equal `VERSION_NUMBER` in `src/slidemage/version.py`, so a release
-always says which code it was built from:
+always says which code it was built from. With the repository variable
+`SLIDEMAGE_CODE_SIGNING` set to `on`, the Windows programs and the setup are
+also signed with SlideMage's Certum certificate, on a self-hosted runner where
+SimplySign Desktop is logged in ([docs/CODE_SIGNING.md](docs/CODE_SIGNING.md),
+including what to do before pushing the tag):
 
 1. Every PR that changes the app adds a fragment to `changes/` (format in
    `changes/README.md`): its kind (`fixed`, `new` or `breaking`), its reason,
@@ -253,9 +285,9 @@ higher major number -- is **always asked about, even in automatic mode**:
 the dialog shows the `BREAKING:` paragraphs and offers *Install anyway*,
 *Stay on vN.x* (installs the newest non-breaking release instead, if there
 is one) or *Not now*. **Check for updates…** (Settings → About) works in every mode.
-The repository (`github.com/SlideMage/SlideMage`) is public, so none of this needs a token; for a private
-copy, add a GitHub token with read access to it (Settings → General → Updates, or
-`$SLIDEMAGE_GITHUB_TOKEN`). Closing SlideMage asks about Update version too, when that setting is on (see below). A source checkout is updated with `git pull`
+The repository (`github.com/SlideMage/SlideMage`) is public, so none of this needs a token. The GitHub token of
+Settings → General (or `$SLIDEMAGE_GITHUB_TOKEN`) is for themes from private repositories; when GitHub refuses it
+(expired, revoked), SlideMage's own update check repeats the request without it and logs that. Closing SlideMage asks about Update version too, when that setting is on (see below). A source checkout is updated with `git pull`
 instead and never checks on start.
 
 **Signed releases.** Every zip a release carries has a signature file next to it, `<zip name>.sig`, made by
@@ -481,6 +513,8 @@ and may register:
   `"compact"` works for now.
 - `add_render_priority(soon)`: renders a deck earlier in the background while
   `soon(deck)` is true.
+- `add_slide_reference_check(check)`: tells SlideMage which of the plugin's data still uses a slide ID before
+  SlideMage retires it (see the plugin guide).
 
 The `add_*` calls work only inside `activate()`. The other services are
 `cache_dir()`, `legacy_cache_dir()`, `settings()`, `run_in_background(work, done)`,
@@ -1737,7 +1771,7 @@ A project has a **main language** and any number of **secondary languages**, set
 Languages** and stored in `.slidemage/project.json` (`"languages": {"main": "en", "secondary": ["de", "fr"]}`), so
 everyone who opens the project sees the same ones. Codes are two-letter ISO 639-1 codes; about 40 languages are
 offered. The main language is the default of a new slide and deck, the source a translation starts from, the first
-entry of every language choice, and the fallback of `\multilingualtext*` and of the automatic texts. Changing it
+entry of every language choice, and the fallback of `\multilingualtext` and of the automatic texts. Changing it
 renames and moves nothing. A project from before v0.13.25 gets the key the first time it is opened: English, plus
 German if it uses German anywhere. Removing a language that slides or decks still use is allowed, with a warning that
 counts them. Adding one checks for old, untagged slides whose slug happens to start with that code
@@ -1764,7 +1798,7 @@ also one made from another translation. In SlideMage:
   turns the group around (the old original becomes a translation; right afterwards none is outdated), for when the
   author starts writing in another language. The panel's language choice renames a slide's files (and frozen
   versions) and rewrites every deck reference, after a confirmation that names how many change.
-- **Translate slide…** in the slide list's right-click menu, or **+ Slide** with the source **Translate**, copies a
+- **Translate slide…** in the slide list's right-click menu, or the **Add slide…** command with the source **Translate**, copies a
   slide into a language its group lacks, right after it in the open deck, and writes both header comments. If an AI
   route is set up, a model translates the body from one project language into another (a starting point: a model
   does not know LaTeX, so review it).
@@ -1821,13 +1855,15 @@ to its usual name.
 ### Light, multilingual slides (image-only/title-only)
 
 A slide whose only per-language difference is a short title or caption (a figure-only slide, say) doesn't need a
-file per language: give it the `mult` language segment and use the keyed form,
-`\multilingualtext*{EN={Hello}, DE={Hallo}, FR={Bonjour}}`. One `key={text}` pair per language, the key being a
+file per language: give it the `mult` language segment and use
+`\multilingualtext{EN={Hello}, DE={Hallo}, FR={Bonjour}}`. One `key={text}` pair per language, the key being a
 `\decklanguage` code (`EN` and `en` are the same); the pair of the deck's language is typeset, else the main
 language's, else the first. Text with a comma or `=` in it needs its braces, as shown. Pick **Multilingual** as the
-language in the Add slide sheet to create one directly; the editor's "Both languages" insertion writes the keyed form,
-one key per project language, in any project but one of English and German. The older two-argument form `\multilingualtext{English text}{German text}` is
-unchanged: English, then German.
+language in the Add slide sheet to create one directly; the Source view's Insert, "All project languages", writes
+one key per project language, the main one first. The older forms are gone (2026-11-24): the two-argument
+`\multilingualtext{English text}{German text}` stops with an error, and Info -> Project compatibility, *Update
+project*, rewrites it and the keyed form's former star (`\multilingualtext*{...}`) in slides, their frozen
+versions, the archive, snippets and decks.
 
 ### Image descriptions and citations per language
 
@@ -2152,7 +2188,7 @@ pixel-identical; everything below is what new slides should use.
   `0.6\textheight`; the caption's look is `\SMQRCodeCaptionStyle`
   (`\scriptsize`). An inline box, so several codes go side by side, and
   `\cornerfigure{\SMQRCode{...}{...}}` puts one in a corner. The Source
-  view's **QR** button, after Insert and Cite, makes the file: a link (default), an email, a contact
+  view's **Insert** menu, **QR…** under External elements, makes the file: a link (default), an email, a contact
   (vCard), a calendar event or a map location (an address, coordinates or a
   pasted map link; a Google Maps link, a `geo:` URI or OpenStreetMap), with
   a live preview, the recommended height for a seminar room and a lecture
@@ -3653,7 +3689,7 @@ calls, one per different set of steps; calls that say the same merge; when every
 again the place is a plain `\slide` once more. Each click is one Undo step of the slide list. A version must keep
 at least one step (hide the slide in the Details' visibility matrix instead). Not editable, with the reason
 shown: pinned versions, `\slidefinal` and `\omitslide`; a `\conditionalslide` that is not in every version
-(use **Call as → Reveal steps…** first: a `\slidestep` does not step the frame counter in versions it does not
+(use **Call as → Only some reveal steps…** first: a `\slidestep` does not step the frame counter in versions it does not
 typeset, so converting it silently would renumber the others); slides whose own raw `\begin{frame}<spec>` decides
 the steps; and renders of the editor buffer (save first). Slides that use `\conditionalpause` or the `\deck...`
 macros are editable with a note that step numbers are per version. A student version of a slide with

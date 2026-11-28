@@ -26,20 +26,13 @@ def test_major_bump_needs_a_breaking_paragraph():
     assert release_notes.check("v0.11.0", "v0.10.19.0", plain) == []
 
 
-def test_notes_come_from_the_version_history(capsys):
-    assert release_notes.main(["v0.3.41.1", "--previous", "v0.3.41.0"]) == 0
-    assert "BANNED_WORDS" in capsys.readouterr().out
-    assert release_notes.main(["v0.0.1", "--previous", "v0.0.0"]) == 1
-
-
 def test_bundled_versions_are_all_listed_and_checked(capsys):
-    # v5.4.0 is the first release after v4.1.0: v5.0.0 .. v5.4.0 all go into
-    # the notes, and their BREAKING: paragraphs satisfy the major-bump check
     entries = release_notes.entries_since("v0.5.4.0", "v0.4.1.0")
     assert [v for v, _ in entries] == ["v0.5.4.0", "v0.5.3.0", "v0.5.2.0", "v0.5.1.0", "v0.5.0.0"]
     assert release_notes.main(["v0.5.4.0", "--previous", "v0.4.1.0"]) == 0
     out = capsys.readouterr().out
     assert "## v0.5.0.0" in out and "## v0.5.4.0" in out and "BREAKING:" in out
+    assert release_notes.main(["v0.0.1", "--previous", "v0.0.0"]) == 1
 
 
 def _entry(v, paragraphs, summary="", news=()):
@@ -49,8 +42,6 @@ def _entry(v, paragraphs, summary="", news=()):
 
 
 def test_new_paragraph_gives_summary_and_bullets():
-    # v5.35.4: a NEW: paragraph -- summary on its line, "- " bullets, wrapped
-    # lines continue the bullet before them
     from slidemage import version
     summary, news = version.parse_news(
         "NEW: Faster compiles.\n- Only some pages\n  can be compiled.\n- A fix.")
@@ -74,8 +65,7 @@ def test_release_lists_every_versions_bullets_then_breaking_then_changelog():
         "## Full changelog\n\nhttps://github.com/SlideMage/SlideMage/compare/v6.0.0...v6.1.0\n"
     )
     # the updater sees exactly the breaking change, not the changelog link
-    release = updater.Release(tag="v6.1.0", body=out, **{
-        k: None for k in updater.Release.__dataclass_fields__ if k not in ("tag", "body")})
+    release = updater.Release(tag="v6.1.0", body=out, page_url="", asset_url=None, asset_size=0)
     assert updater.breaking_notes(release) == ["- **v6.1.0:** decks need X."]
 
 

@@ -1,15 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""compat.py: warn about incompatible SlideMage changes when a project is opened,
-and update the project where that can be done."""
+"""Compatibility notices and project migrations."""
 from __future__ import annotations
 
 import json
 from datetime import datetime
 from pathlib import Path
-
-import pytest
-
 
 from slidemage import compat, project, version
 from slidemage.compat import APPEARANCE, BREAKS, Change, Finding
@@ -60,32 +56,6 @@ AUTO = Change("store-format", "v5.29.0", compat.LAYOUT, "The store has a new for
               detect=converted, automatic=True)
 
 
-@pytest.mark.parametrize("last_version, app_version", [
-    ("v5.30.0", "v5.30.0"),
-    ("v5.28.1", "v5.29.0"),
-])
-def test_no_changes_pending_outside_the_release_range(tmp_path, last_version, app_version):
-    root = make_project(tmp_path, last_version)
-    assert not compat.evaluate(root, app_version, [BREAKING, LOOK]).everything
-
-
-def test_loud_and_quiet_changes_are_told_apart(tmp_path):
-    root = make_project(tmp_path)
-    ev = compat.evaluate(root, "v5.30.0", [BREAKING, MANUAL_FIX, LOOK])
-    assert [p.change.id for p in ev.loud] == ["old-to-new", "manual-only"]
-    assert [p.change.id for p in ev.quiet] == ["looks"]
-    assert len(ev.loud[0].findings) == 3 and ev.can_update
-
-
-def test_not_now_changes_nothing_so_it_comes_back(tmp_path):
-    root = make_project(tmp_path)
-    assert compat.evaluate(root, "v5.30.0", [BREAKING]).loud
-    # the app records the open, as cli.check_project_format() does
-    project.record_project_open(root, "v5.30.0")
-    assert compat.evaluate(root, "v5.30.0", [BREAKING]).loud
-    assert compat.checked_version(root) == "v5.28.1"
-
-
 def test_dont_ask_again_is_per_change_and_remembered(tmp_path):
     root = make_project(tmp_path)
     compat.dismiss(root, ["old-to-new", "looks"])
@@ -95,8 +65,12 @@ def test_dont_ask_again_is_per_change_and_remembered(tmp_path):
     assert compat.dismissed_ids(root) == {"old-to-new", "looks"}
 
 
-def test_acknowledge_moves_the_baseline(tmp_path):
+def test_an_open_does_not_acknowledge_changes_or_show_future_migrations(tmp_path):
     root = make_project(tmp_path)
+    assert not compat.evaluate(root, "v5.29.0", [BREAKING]).everything
+    project.record_project_open(root, "v5.30.0")
+    assert compat.evaluate(root, "v5.30.0", [BREAKING]).loud
+    assert compat.checked_version(root) == "v5.28.1"
     compat.acknowledge(root, "v5.30.0")
     assert not compat.evaluate(root, "v5.30.0", [BREAKING, MANUAL_FIX]).everything
 
@@ -108,7 +82,10 @@ def test_update_backs_up_writes_atomically_and_includes_the_workdeck(tmp_path):
     assert sorted(dry.changed) == ["decks/#workdeck.tex", "decks/course.tex"] and dry.backup is None
     assert b"\\old" in (root / "decks" / "course.tex").read_bytes()      # nothing written
 
-    done = compat.run_update(root, ev.loud, now=NOW)
+    seen = []
+    done = compat.run_update(root, ev.loud, now=NOW, on_progress=seen.append)
+    assert [p.text for p in seen] == [f"{action} ({n} of 2)" for action in ("Backing up", "Updating") for n in (1, 2)]
+    assert [p.fraction for p in seen] == [0.5, 1.0, 0.5, 1.0]
     assert sorted(done.changed) == ["decks/#workdeck.tex", "decks/course.tex"] and not done.errors
     assert (root / "decks" / "#workdeck.tex").read_bytes() == b"\\new{x}\r\n"   # CRLF kept
     assert (root / "decks" / "course.tex").read_bytes() == b"\\new{y}\n\\new{z}\n"
@@ -117,14 +94,6 @@ def test_update_backs_up_writes_atomically_and_includes_the_workdeck(tmp_path):
     # idempotent, and the detector now finds nothing
     assert not compat.run_update(root, ev.loud, now=NOW).changed
     assert not compat.evaluate(root, "v5.30.0", [BREAKING]).everything
-
-
-def test_update_reports_a_step_per_file_backed_up_and_written(tmp_path):
-    root = make_project(tmp_path)
-    seen = []
-    compat.run_update(root, compat.evaluate(root, "v5.30.0", [BREAKING]).loud, now=NOW, on_progress=seen.append)
-    assert [p.text for p in seen] == [f"{what} ({n} of 2)" for what in ("Backing up", "Updating") for n in (1, 2)]
-    assert [p.fraction for p in seen] == [0.5, 1.0, 0.5, 1.0]
 
 
 def test_a_failing_migration_is_reported_and_does_not_stop_the_rest(tmp_path):
@@ -151,6 +120,8 @@ def test_a_project_used_by_a_newer_slidemage_is_noticed_once(tmp_path):
 def test_report_for_people_and_tools(tmp_path):
     root = make_project(tmp_path)
     ev = compat.evaluate(root, "v5.30.0", [BREAKING, LOOK])
+    assert [p.change.id for p in ev.loud] == ["old-to-new"] and ev.can_update
+    assert [p.change.id for p in ev.quiet] == ["looks"] and len(ev.loud[0].findings) == 3
     md = compat.write_report(root, ev, "v5.30.0")
     text = md.read_text(encoding="utf-8")
     assert "## For an AI tool" in text and "`decks/course.tex:1`" in text

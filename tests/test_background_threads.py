@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""One-shot background work of the workspace goes through ui.background.run_in_background: an exception of any type
-reaches `done`, so the result signal always comes (it used to end the thread silently), and a failing job is logged."""
+"""Unexpected background errors are logged and delivered to the caller."""
 from __future__ import annotations
 
 import logging
@@ -39,11 +38,8 @@ def test_the_startup_update_check_reports_an_unexpected_error(qapp, monkeypatch,
     kind, result = window.received[0]
     assert kind == "update" and isinstance(result, KeyError)
     assert "Startup update check failed" in caplog.text
-
-
-def test_the_startup_update_check_handler_logs_any_exception(qapp):
     logged = []
-    maintenance.on_startup_update_check_done(SimpleNamespace(log=logged.append), KeyError("x"))
+    maintenance.on_startup_update_check_done(SimpleNamespace(log=logged.append), result)
     assert logged and logged[0].startswith("Update check failed")
 
 

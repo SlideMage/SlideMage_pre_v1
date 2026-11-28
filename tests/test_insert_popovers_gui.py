@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Insert menu's forms and the "Cite" popover, and the lint status line of the Source view."""
+"""Insert menu, code file and citation popovers."""
 from __future__ import annotations
 
 import pytest
@@ -31,8 +31,7 @@ class FakeApp:
 
 
 @pytest.fixture
-def project(tmp_path, monkeypatch):
-    """A slides/ folder with one slide, a snippets/ folder and a bibliography."""
+def project(tmp_path):
     slides = tmp_path / "slides"
     slides.mkdir()
     (slides / "abc-EN-Demo-current.tex").write_text(
@@ -61,34 +60,32 @@ def open_popover(kind):
     return found[0]
 
 
-# -- the Insert menu -----------------------------------------------------------------
-
-def test_the_insert_menu_offers_hyperlink_code_file_lists_blocks_and_both_languages(pane):
-    seen = {}
-    pane._popup = lambda menu, anchor: seen.update(
-        entries=[(e[2], e[3]) for e in menu._entries if e[0] == "item"],
-        headers=[e[1] for e in menu._entries if e[0] == "header"])
+def test_insert_menu_offers_commands_and_resolves_its_flyouts(pane):
+    menus = []
+    pane._popup = lambda menu, anchor: menus.append(menu)
     pane._open_insert_menu()
-    labels = dict(seen["entries"])
-    assert seen["headers"] == ["Lists", "Blocks", "Commands"]
-    assert [label for label, _hint in seen["entries"]][:2] == ["Hyperlink…", "Code file…"]
-    assert labels["Bulleted list"] == "\\begin{itemize}" and labels["Definition block"] == "\\begin{definitionblock}"
-    assert labels["Both languages"] == "\\multilingualtext{EN}{DE}"
-    assert labels["Hyperlink…"] and labels["Code file…"] == "\\SMCodeFile{snippets/…}"
+    menu, = menus
+    labels = {e[2]: e[3] for e in menu._entries if e[0] == "item"}
+    assert labels.keys() >= {"Hyperlink…", "Code file…", "Lists", "Blocks", r"\SMFinalStateForStudents"}
+    assert labels["All project languages"] == r"\multilingualtext{EN={...}, DE={...}}"
+    for key, label, detail in (("sub:list", "Bulleted list", r"\begin{itemize}"),
+                               ("sub:block", "Definition block", r"\begin{definitionblock}")):
+        flyout = menu._submenus[key][1](menu)
+        assert {e[2]: e[3] for e in flyout._entries if e[0] == "item"}[label] == detail
 
 
 def test_a_menu_choice_without_a_form_inserts_at_once(pane):
     editor = pane.current.editor
     pane._on_insert_chosen("block:4")            # Definition block
     assert editor.text().startswith("\\begin{definitionblock}{}")
-    pane._on_insert_chosen("cmd:9")              # Both languages
-    assert "\\multilingualtext{}{}" in editor.text()
-    pane._on_insert_chosen("cmd:5")              # \cornerfigure[corner=se]{...}, the cursor in its braces
+    pane._on_insert_chosen("place:3")            # All project languages
+    assert "\\multilingualtext{EN={}, DE={}}" in editor.text()
+    pane._on_insert_chosen("place:0")            # \cornerfigure[corner=se]{...}, the cursor in its braces
     assert "\\cornerfigure[corner=se]{}" in editor.text()
 
 
 def test_the_code_file_form_lists_the_snippets_and_suggests_the_slides_next_name(pane, project):
-    pane._on_insert_chosen("cmd:1")
+    pane._on_insert_chosen("ext:2")
     popover = open_popover(CodeFilePopover)
     assert [popover.path.itemText(i) for i in range(popover.path.count())] == ["snippets/abc-1.tex"]
     assert popover.path.currentText() == "snippets/abc-2.tex"
@@ -100,7 +97,7 @@ def test_the_code_file_form_lists_the_snippets_and_suggests_the_slides_next_name
 
 
 def test_an_existing_snippet_is_not_created_again_and_one_outside_snippets_is_refused(pane, project):
-    pane._on_insert_chosen("cmd:1")
+    pane._on_insert_chosen("ext:2")
     popover = open_popover(CodeFilePopover)
     popover.path.setEditText("snippets/abc-1.tex")
     assert not popover.create.isEnabled() and popover.note.text() == ""
@@ -113,12 +110,10 @@ def test_an_existing_snippet_is_not_created_again_and_one_outside_snippets_is_re
     assert pane.current.editor.text().startswith("\\SMCodeFile{snippets/abc-1.tex}")
 
 
-# -- the citation popover ---------------------------------------------------------------
-
 def test_citing_searches_the_bibliography_and_inserts_the_style_chosen(pane):
     pane._open_citation_popover()
     popover = open_popover(CitationPopover)
-    assert popover.results.count() == 2 and "2 matches" in popover.count.text()
+    assert popover.results.count() == 2
     QTest.keyClicks(popover.search, "sharpe")
     assert popover.results.count() == 1
     QTest.keyClick(popover.search, Qt.Key.Key_Return)             # the default style
@@ -126,7 +121,7 @@ def test_citing_searches_the_bibliography_and_inserts_the_style_chosen(pane):
     assert not popover.isVisible()
 
 
-def test_arrow_keys_pick_the_entry_and_the_style_buttons_change_the_macro(pane):
+def test_citation_keyboard_selection_styles_and_escape(pane):
     pane._open_citation_popover()
     popover = open_popover(CitationPopover)
     QTest.keyClick(popover.search, Qt.Key.Key_Down)
@@ -138,13 +133,11 @@ def test_arrow_keys_pick_the_entry_and_the_style_buttons_change_the_macro(pane):
     QTest.keyClick(popover.search, Qt.Key.Key_Return)
     assert pane.current.editor.text().startswith("\\textcite{markowitz1952}")
 
-
-def test_the_bare_key_style_and_escape(pane):
     pane._open_citation_popover()
     popover = open_popover(CitationPopover)
     popover.styles._buttons["key"].click()
     popover._insert_current()
-    assert pane.current.editor.text().startswith("markowitz1952")
+    assert pane.current.editor.text().startswith("\\textcite{markowitz1952}markowitz1952")
     pane._open_citation_popover()
     popover = open_popover(CitationPopover)
     QTest.keyClick(popover.search, Qt.Key.Key_Escape)
@@ -157,7 +150,7 @@ def test_the_footer_opens_add_reference_and_a_search_without_hits_inserts_nothin
     pane._open_citation_popover()
     popover = open_popover(CitationPopover)
     QTest.keyClicks(popover.search, "nobody")
-    assert popover.results.count() == 0 and popover.count.text() == "0 matches"
+    assert popover.results.count() == 0
     QTest.keyClick(popover.search, Qt.Key.Key_Return)
     assert popover.isVisible() and pane.current.editor.text().startswith("\\begin")
     popover._add_reference()

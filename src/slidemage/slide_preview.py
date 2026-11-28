@@ -195,7 +195,7 @@ GENERIC_PREAMBLE = r"""\documentclass[aspectratio=169]{beamer}
 \graphicspath{{../}}
 \input{SlideMage_template_slidemage}
 
-\usepackage[style=authoryear, backend=biber, giveninits=true, uniquename=init, maxcitenames=3, mincitenames=1, maxbibnames=3, minbibnames=1]{biblatex}
+\usepackage[style=authoryear, backend=biber, giveninits=true, uniquename=init, uniquelist=false, maxcitenames=3, mincitenames=1, maxbibnames=3, minbibnames=1]{biblatex}
 \addbibresource{../SlideMage.bib}
 
 \DeclareNameAlias{author}{family-given}
@@ -207,8 +207,8 @@ GENERIC_PREAMBLE = r"""\documentclass[aspectratio=169]{beamer}
 
 \DeclareBibliographyDriver{book}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\iffieldundef{edition}{}{\printfield{edition}\addcomma\space}%
 	\printlist{publisher}%
 	\addperiod
@@ -217,8 +217,8 @@ GENERIC_PREAMBLE = r"""\documentclass[aspectratio=169]{beamer}
 
 \DeclareBibliographyDriver{article}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\printfield{journaltitle}\space
 	\printfield{volume}%
 	\iffieldundef{number}{}{(\printfield{number})}%
@@ -232,8 +232,8 @@ GENERIC_PREAMBLE = r"""\documentclass[aspectratio=169]{beamer}
 
 \DeclareBibliographyDriver{online}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\iffieldundef{organization}{}{\printfield{organization}\addcomma\space}%
 	\iffieldundef{url}{}{\href{\thefield{url}}{\thefield{url}}}%
 	\iffieldundef{note}{}{\addcomma\space\printfield{note}}%
@@ -243,8 +243,8 @@ GENERIC_PREAMBLE = r"""\documentclass[aspectratio=169]{beamer}
 
 \DeclareBibliographyDriver{report}{%
 	\printnames{author}\addcomma\space
-	\printfield{year}\addperiod\space
-	\textquotedbl\printfield{title}\textquotedbl\addcomma\space
+	\printfield{year}\printfield{extradate}\addperiod\space
+	\textquotedblleft\printfield{title}\textquotedblright\addcomma\space
 	\iflistundef{institution}{}{\printlist{institution}\space}%
 	\iffieldundef{type}{}{\printfield{type}}%
 	\addperiod
@@ -558,7 +558,7 @@ def render_slide_text_to_pdf(
     tag at all, an inconsistency with what a real \\slide{} compile of the
     same file shows. `deck_language` overrides \\decklanguage the same way
     `deck_version` already overrides \\deckversion, letting a
-    \\multilingualtext{}{} slide be spot-checked in either language.
+    \\multilingualtext{EN={...}, DE={...}} slide be spot-checked in each language.
 
     `presenter` (2026-09-25, direct instruction: "include 'Presenter' as
     a version for the render version") turns on beamer's dual-screen

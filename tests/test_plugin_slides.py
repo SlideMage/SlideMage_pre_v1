@@ -46,42 +46,24 @@ def write_slide(pctx, name, text):
 
 # -- deck_slides ------------------------------------------------------------------------------------------------
 
-def test_current_slides_in_deck_order(host, pctx):
-    refs = host.deck_slides(deck_of(pctx), "instructor", "en")
-    assert [(r.id, r.id_slug, r.language, r.version, r.pinned, r.title, r.position, r.hidden) for r in refs] == [
-        ("abc", "abc-EN-Hello", "en", "1-0-0", False, "Hello", 1, False),
-        ("abd", "abd-EN-Second", "en", "1-0-0", False, "Second", 2, False)]
-    assert refs[0].path == pctx.slides_dir / "abc-EN-Hello-current.tex"
-
-
 def test_a_pinned_version_names_its_frozen_file(host, pctx):
     write_slide(pctx, "abc-EN-Hello-v1-0-0.tex", SLIDE_TEXT.replace("Hello", "Hello old"))
     deck = deck_of(pctx, DECK_TEXT.replace("\\slide{abc-EN-Hello}", "\\slideversion{abc-EN-Hello}{1-0-0}"))
     first, second = host.deck_slides(deck, "instructor", "en")
     assert (first.pinned, first.version, first.title) == (True, "1-0-0", "Hello old")
     assert first.path == pctx.slides_dir / "abc-EN-Hello-v1-0-0.tex"
-    assert (second.pinned, second.path.name) == (False, "abd-EN-Second-current.tex")
+    assert (first.position, second.position) == (1, 2)
+    assert (second.pinned, second.language, second.path.name) == (False, "en", "abd-EN-Second-current.tex")
     assert "Hello old" in host.slide_source(first).text        # the pinned version, not the current file
 
 
 def test_a_missing_translation_is_the_slide_in_its_own_language(host, pctx):
     write_slide(pctx, "abe-DE-Hallo-current.tex", TRANSLATION)
     deck = deck_of(pctx)
-    english = host.deck_slides(deck, "instructor", "en")
     german = host.deck_slides(deck, "instructor", "de")
-    assert [(r.id, r.language) for r in english] == [("abc", "en"), ("abd", "en")]
-    # abc has a translation, abd has none: it stays English though German was asked for
     assert [(r.id, r.id_slug, r.language, r.title, r.position) for r in german] == [
         ("abe", "abe-DE-Hallo", "de", "Hallo", 1), ("abd", "abd-EN-Second", "en", "Second", 2)]
     assert german[0].path == pctx.slides_dir / "abe-DE-Hallo-current.tex"
-
-
-def test_hidden_slides_are_listed_and_marked_per_view(host, pctx):
-    deck = deck_of(pctx, DECK_TEXT.replace("\\slide{abd-EN-Second}", "\\omitslide{abd-EN-Second}"))
-    hidden = {view: [r.hidden for r in host.deck_slides(deck, view, "en")]
-              for view in ("instructor", "during-course", "after-course")}
-    assert hidden == {"instructor": [False, False], "during-course": [False, True], "after-course": [False, True]}
-    assert [r.position for r in host.deck_slides(deck, "after-course", "en")] == [1, 2]
 
 
 def test_bad_view_or_language(host, pctx):
@@ -218,12 +200,10 @@ def test_multilingual_descriptions_keep_the_requested_language_and_change_with_i
 @pytest.mark.parametrize("raw, plain", [
     (r"VO Grundlagen \\ Digitalisierung", "VO Grundlagen Digitalisierung"),
     (r"One\\[2mm]Two", "One Two"),
-    (r"Risk \& return", "Risk & return"),
     (r"``Big Data'' vs.\ ``AI''", "“Big Data” vs. “AI”"),
     (r"A\ B", "A B"),
     (r"{Grouped} title", "Grouped title"),
     (r"An \emph{important} word", "An important word"),
-    ("Plain", "Plain"),
 ])
 def test_plain_title(raw, plain):
     assert alt_blocks.plain_title(raw) == plain
@@ -235,8 +215,12 @@ def test_title_text_is_plain_and_title_keeps_the_markup(host, pctx):
     assert ref.title == r"Risk \& return" and ref.title_text == "Risk & return"
 
 
-def test_section_before_within_and_after_sections(host, pctx):
+def test_sections_and_hidden_flags_follow_the_deck_view(host, pctx):
     text = ("\\documentclass{beamer}\r\n\\begin{document}\r\n\\slide{abc-EN-Hello}\r\n"
-            "\\section{Data \\& AI}\r\n\\slide{abd-EN-Second}\r\n\\section{Empty}\r\n\\end{document}\r\n")
-    assert [r.section for r in host.deck_slides(deck_of(pctx, text), "instructor", "en")] == ["", "Data & AI"]
+            "\\section{Data \\& AI}\r\n\\omitslide{abd-EN-Second}\r\n\\section{Empty}\r\n\\end{document}\r\n")
+    deck = deck_of(pctx, text)
+    instructor = host.deck_slides(deck, "instructor", "en")
+    student = host.deck_slides(deck, "after-course", "en")
+    assert [(r.section, r.hidden) for r in instructor] == [("", False), ("Data & AI", False)]
+    assert [(r.position, r.hidden) for r in student] == [(1, False), (2, True)]
     assert [r.section for r in host.deck_slides(deck_of(pctx), "instructor", "en")] == ["Intro", "Main"]

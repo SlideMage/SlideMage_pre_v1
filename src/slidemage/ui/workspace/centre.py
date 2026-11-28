@@ -34,19 +34,18 @@ from typing import Callable, NamedTuple, Optional
 
 from PySide6.QtCore import QEvent, QObject, Qt, QTimer, Signal
 from PySide6.QtWidgets import (
-    QApplication, QCheckBox, QFrame, QHBoxLayout, QMessageBox, QSplitter, QSplitterHandle, QStackedWidget, QVBoxLayout)
+    QApplication, QCheckBox, QFrame, QHBoxLayout, QMessageBox, QSplitter, QSplitterHandle, QVBoxLayout)
 
-from ... import app_settings, deck_editor, deck_language, deck_outline, languages, open_path, preview_build, slide_branch, slide_language, slide_source, slide_usage, slide_versioning
+from ... import app_settings, fileio, deck_editor, deck_language, deck_outline, languages, open_path, preview_build, slide_branch, slide_language, slide_source, slide_usage, slide_versioning
 from ...ai.tools.slidemage import slide_target
 from ...preview_target import PreviewTarget, for_call, for_path
 from ...slide_language import MULT, bare_id, current_path_for_bare_id, own_language
 from ..dialogs.new_slide_version import NewSlideVersionSheet
-from ..dialogs.slide_usage_dialog import DeckVersions, apply_deck_versions, ask_deck_versions
+from ..dialogs.slide_usage_dialog import ask_deck_versions, ask_overwrite, revision_summary
 from .. import layout_settings
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
-from ..kit.widgets import ResetSplitterHandle, Surface
-from .version_bar import VersionState
+from ..kit.widgets import CurrentPageStack, ResetSplitterHandle, Surface
 from .centre_tabs import DECK, FILE, FOLLOW, CentreTab, CentreTabs, TabStrip
 from .details_view import DetailsPane
 from .preview_view import PreviewPane
@@ -169,6 +168,8 @@ class CentreColumn(QFrame):
         self._slide_file: Optional[Path] = None   # the slide tab's file: the focused slide's, or one opened on purpose
         self._opening = False               # open_file() is changing the focus itself
         self._edited: set[Path] = set()     # files written from the Source view since they were last left
+        self._leaving = False               # _before_focus_changes is asking: nothing nested asks again
+        self.state.leave_check = self._before_focus_changes
         self._switching = False             # a tab is being shown: its mode is set, then the views refresh once
         self.rescanning = False             # a deck rescan is under way: a focus it moves is not the user's, so no tab switch
         self._holding = 0                   # > 0: showing another tab does not refresh, the caller does
@@ -205,7 +206,7 @@ class CentreColumn(QFrame):
         self._split.setObjectName(q.SURFACE)
         self._split.addWidget(self.source)
         self._split.addWidget(self.preview)
-        self._pages = QStackedWidget()
+        self._pages = CurrentPageStack()
         self._pages.setObjectName(q.SURFACE)
         self._pages.addWidget(self._split)
         self._pages.addWidget(self.details)
@@ -232,15 +233,16 @@ class CentreColumn(QFrame):
         self.source.written.connect(lambda _path: state.drop_outline())   # before anything below reads a row
         self.source.saved.connect(self._on_saved)
         self.source.render_requested.connect(self.render_buffer)
-        self.source.restore_requested.connect(self.restore_version)
-        self.source.version_requested.connect(self.update_version)
-        self.source.version_level_requested.connect(self.update_version_as)
+        self.source.restore_requested.connect(lambda path: self.revise("restore", [path]))
+        self.source.revert_requested.connect(lambda path: self.revise("revert", [path]))
+        self.source.version_requested.connect(lambda path: self.revise("update", [path]))
+        self.source.version_level_requested.connect(lambda path, level: self.revise(level, [path]))
         # The Preview's version buttons (Split and Preview views) do what the Source view's button and caret menu do.
-        self.source.version_state.connect(self.preview.set_version_state)
-        self.preview.version_new_slide_requested.connect(self.save_as_new_slide)
-        self.preview.version_level_requested.connect(self.update_version_as)
-        self.preview.version_overwrite_requested.connect(self.overwrite_version)
-        self.preview.version_revert_requested.connect(lambda _slug: self.source.revert_version())
+        self.source.version_state.connect(self._source_version_state)
+        self.preview.version_new_slide_requested.connect(lambda slug: self.revise(NEW_SLIDE, [self._current_path(slug)]))
+        self.preview.version_level_requested.connect(lambda slug, level: self.revise(level, [self._current_path(slug)]))
+        self.preview.version_overwrite_requested.connect(lambda slug: self.revise(OVERWRITE, [self._current_path(slug)]))
+        self.preview.version_revert_requested.connect(lambda slug: self.revise("revert", [self._current_path(slug)]))
         self.source.file_requested.connect(self._show_file)
         self.preview.partner_requested.connect(self._open_partner)
         self.tab_strip.activate_requested.connect(self.tabs.activate)
@@ -262,7 +264,7 @@ class CentreColumn(QFrame):
 
     # -- what the window asks ----------------------------------------------------------
 
-    def open_file(self, path: Path, on_saved: Optional[Callable[[str], None]] = None,
+    def open_file(self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None,
                   line: Optional[int] = None, *, keep_mode: bool = False, tab: bool = False,
                   occurrence: Optional[tuple] = None) -> None:
         """Show `path` in the Source view. A file that is no slide (a deck's source, SlideMage.bib, test-slides.tex)
@@ -272,7 +274,7 @@ class CentreColumn(QFrame):
         gets a tab of its own instead (selected when it has one), which does not change the focused slide; it opens in
         the Source view when `line` says where to go or the file is a frozen version, else in the mode of the tab it
         was asked from. `occurrence` is the deck row (SlideRow.key) it was opened from.
-        `on_saved(previous_text)` runs after each save of it; `line`
+        `on_saved((before, after))` runs after each save of it; `line`
         puts the cursor there. With the Preview alone on show (`keep_mode`) the file only becomes the centre's path:
         its editor is built when the Source view is shown (refresh()), unless `on_saved` or `line` need it now, as
         they live on the editor. The views are refreshed unless the focus click had already put them there."""
@@ -302,7 +304,7 @@ class CentreColumn(QFrame):
         if line is not None and self.source.current is not None:
             self.source.current.editor.go_to_line(line)
 
-    def _open_file_tab(self, path: Path, on_saved: Optional[Callable[[str], None]], line: Optional[int], *,
+    def _open_file_tab(self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]], line: Optional[int], *,
                        slide: bool = False, occurrence: Optional[tuple] = None) -> None:
         """Show the file tab of `path`, opening it (at the end of the strip) unless it has one. A slide's tab starts in
         the Source view when there is a line to go to or the file is a frozen version, else in the mode shown now."""
@@ -680,265 +682,256 @@ class CentreColumn(QFrame):
         file.editor.replace_all_text(change(file.editor.text()))
         return True
 
-    def restore_version(self, frozen: Path) -> None:
-        """"Make this the current version": slide_versioning.restore_version()."""
-        match = slide_language.FROZEN_RE.search(frozen.name)
-        id_slug = frozen.name[:match.start()] if match else ""
-        current = frozen.parent / slide_language.current_name(id_slug)
-        if not match or not current.is_file():
-            QMessageBox.warning(self.app, "Cannot restore", "The slide's current file was not found.")
-            return
-        open_current = self.source.file_for(current)
-        if not self._written(open_current):
-            return
-        reply = QMessageBox.question(
-            self.app, "Make this the current version",
-            f"Replace the content of {current.name} with this version?\n\n"
-            "What is current now is archived first as a version of its own, "
-            "and the restored content gets a new, higher version number.")
-        if reply != QMessageBox.StandardButton.Yes:
-            return
-        try:
-            archived, version = slide_versioning.restore_version(self.state.project, current, id_slug, frozen)
-        except slide_versioning.RestoreError as exc:
-            QMessageBox.warning(self.app, "Cannot restore", str(exc))
-            return
-        self.state.drop_outline()   # the slide's title may differ now
-        self.app.log(
-            f"Restored {frozen.name} as the current version of {id_slug}: now "
-            f"v{slide_versioning.format_dot(version)}"
-            + (f"; the previous content is archived as {archived.name}" if archived else ""))
-        if open_current is not None:
-            open_current.reload()
-        if self.tabs.active.slide and self.tabs.tab_for(current) is not None:
-            self._show_file(current)   # from a slide file tab (the Versions panel follows it): that file's own tab
-        else:
-            self.open_file(current)
-        self.versions_changed.emit()
-
-    def _written(self, file) -> bool:
-        """Write an open file's edits first; False (and say why) when they cannot be."""
-        if file is None or file.write_now(force=True):
-            return True
-        QMessageBox.warning(self.app, "Edits not saved",
-                            f"{file.path.name} has edits that could not be saved"
-                            + (" (it changed on disk)." if file.conflicted else ".") + " Resolve that first.")
-        return False
+    def _source_version_state(self, state):
+        if self.state.mode != "preview" or (self.source.current and self.source.current.path == self.preview.target_path):
+            self.preview.set_version_state(state)
 
     def _disk_version_state(self, target):
-        """The Preview's version buttons for a slide whose file is not open in the Source view: from the file on disk."""
+        """Version buttons for the selected preview, including a buffer held off screen."""
         if target is None or target.version or target.hidden:
             return None
-        path = self.state.project.slides_dir / slide_language.current_name(target.id_slug)
+        path = target.source_path
         if not path.is_file():
             return None
-        open_file = self.source.file_for(path)
-        if open_file is not None:
-            return None                  # the Source view's own state arrives with its toolbar
-        text = slide_source.read_slide_source(path)[0]
-        marker = slide_versioning.parse_marker(text)
-        base = marker[0] if marker is not None else slide_versioning.DEFAULT_BASELINE
+        file = self.source.file_for(path)
         try:
-            new, _base = slide_versioning.plan_update(path, target.id_slug, text, "patch")
-            changes, why = new != base, ""
-        except ValueError as exc:
-            changes, why = False, str(exc)
-        if not changes and not why:
-            why = f"No changes since v{slide_versioning.format_dot(base)}."
-        return VersionState(target.id_slug, slide_versioning.format_dot(base), changes, why)
+            text = file.editor.text() if file else slide_source.read_slide_source(path)[0]
+            return SourcePane.version_hint(path, target.id_slug, text, dirty=bool(file and file.dirty))
+        except (OSError, ValueError):
+            return None
 
-    def update_version(self, id_slug: str) -> None:
-        """The Source view's Update Version: ask how significant the change is, unless the slide is
-        made the version it already names (not frozen yet), then freeze_version()."""
-        current = self.state.project.slides_dir / slide_language.current_name(id_slug)
-        if not current.is_file() or not self._written(self.source.file_for(current)):
-            return
-        text = slide_source.read_slide_source(current)[0]
-        try:
-            new, base = slide_versioning.plan_update(current, id_slug, text, "patch")
-        except ValueError as exc:
-            QMessageBox.information(self.app, "Update version", str(exc))
-            return
-        level = prompt_version_level(self.app, base) if new != base else "patch"
-        if level == NEW_SLIDE:
-            self.save_as_new_slide(id_slug)
-        elif level == OVERWRITE:
-            self.overwrite_version(id_slug)
-        elif level is not None:
-            self.freeze_version(id_slug, level)
+    def _current_path(self, slug: str) -> Path:
+        return self.state.project.slides_dir / slide_language.current_name(slug)
 
-    def update_version_as(self, id_slug: str, level: str) -> None:
-        """Update version ▾ patch / minor / major: the same as Update version with that answer, without asking."""
-        current = self.state.project.slides_dir / slide_language.current_name(id_slug)
-        if not current.is_file() or not self._written(self.source.file_for(current)):
-            return
-        text = slide_source.read_slide_source(current)[0]
-        try:
-            slide_versioning.plan_update(current, id_slug, text, level)
-        except ValueError as exc:
-            QMessageBox.information(self.app, "Update version", str(exc))
-            return
-        self.freeze_version(id_slug, level)
+    def require_clean(self, paths) -> bool:
+        dirty = [str(p) for p in paths if self.is_dirty(p)]
+        if dirty:
+            QMessageBox.warning(self.app, "Edits not saved", "Save your edits before revising:\n" + "\n".join(dirty))
+        return not dirty
 
-    def overwrite_version(self, id_slug: str) -> None:
-        """Update version -> Overwrite: the changes go into the version they were made to, which keeps its number
-        (slide_versioning.overwrite_version); decks pinned to it get them too."""
-        current = self.state.project.slides_dir / slide_language.current_name(id_slug)
-        open_current = self.source.file_for(current)
-        if not self._written(open_current):
-            return
-        try:
-            version = slide_versioning.overwrite_version(self.state.project, current, id_slug)
-        except (ValueError, OSError, slide_source.StaleFileError) as exc:
-            QMessageBox.warning(self.app, "Cannot overwrite the version", str(exc))
-            return
-        self.app.log(f"Overwrote v{slide_versioning.format_dot(version)} of {id_slug} with its current content")
-        if open_current is not None:
-            open_current.adopt_disk()
-        self.refresh()
-        self.versions_changed.emit()
-
-    def save_as_new_slide(self, id_slug: str) -> None:
-        """Update version → New slide…: the changes become a slide of their own (slide_branch.py), which the decks
-        ticked load instead; the slide itself goes back to its version. The new slide opens in the editor."""
+    def revise(self, action: str, paths, *, jobs=(), title="Update version", label="") -> bool:
         project = self.state.project
-        reason = slide_branch.can_branch(project, id_slug)
-        if reason:
-            QMessageBox.information(self.app, "Save as a new slide", reason)
-            return
-        current = project.slides_dir / slide_language.current_name(id_slug)
-        version = slide_versioning.parse_marker(slide_source.read_slide_source(current)[0])
-        usages = [(u.deck.name, len(slide_branch.following_calls(u))) for u in slide_usage.find_usage(project, id_slug)]
-        usages = [(name, count) for name, count in usages if count]
-        edited = self.state.deck.name if self.state.deck is not None else None
-        usages.sort(key=lambda item: item[0] != edited)          # the deck it is edited in first
-        sheet = NewSlideVersionSheet(self.app, id_slug, version[0] if version else slide_versioning.DEFAULT_BASELINE,
-                                     id_slug.split("-", 2)[2], usages, edited)
+        paths = tuple(dict.fromkeys(paths))
+        if action == "restore":
+            selected, = paths
+            match = slide_language.FROZEN_RE.search(selected.name)
+            if not match:
+                return False
+            paths = (selected.with_name(slide_language.current_name(selected.name[:match.start()])), selected)
+        while self.require_clean(dict.fromkeys((*paths, *(job.deck.path for job in jobs)))):
+            try:
+                cap = slide_versioning.capture(project, action, paths, jobs=jobs)
+                if not self.require_clean(cap.inputs):
+                    return False
+                targets = paths or cap.changed
+                if not targets:
+                    QMessageBox.information(self.app, title, f"No slide {label} has changes since its last version.")
+                    return False
+                if action == "compile" and set(targets) != {p for p in cap.changed if cap.base_file(p) in cap.frozen}:
+                    raise ValueError("The slides to update have changed. Start Compile again.")
+                confirmed = self._confirm_revision(action, cap, targets, title, label)
+                if confirmed is None:
+                    return False
+                kind, proposal, open_after = confirmed
+                stamp = fileio.writer_stamp()
+                try:
+                    fresh = slide_versioning.capture(project, action, paths, jobs=jobs, approved=proposal)
+                except (OSError, ValueError) as exc:
+                    raise fileio.StaleFileError(f"Could not recheck the approved inputs: {exc}") from exc
+                if not proposal.same_inputs(fresh):
+                    raise fileio.StaleFileError("The inputs to this revision have changed.")
+                if not self.require_clean(proposal.inputs.keys() | proposal.edits.keys()):
+                    return False
+                if kind == "revert":
+                    path, = targets
+                    before, after = proposal.edits[path]
+                    file = self.source.buffer_for_edit(path)
+                    if file.editor.is_read_only():
+                        raise ValueError(f"{path.name} is read-only.")
+                    if (fileio.writer_stamp() != stamp or file.raw_text != before
+                            or file.editor.text() != slide_source.editor_text(before)[0]):
+                        raise fileio.StaleFileError(f"The editor for {path.name} has changed.")
+                    file.editor.replace_all_text(slide_source.editor_text(after)[0])
+                    return True
+                fileio.write_texts(proposal.edits, expected_stamp=stamp)
+            except fileio.StaleFileError as exc:
+                if QMessageBox.question(self.app, title, f"{exc}\n\nReopen the revision?",
+                                        QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+                                        QMessageBox.StandardButton.Cancel) == QMessageBox.StandardButton.Yes:
+                    continue
+                return False
+            except (OSError, ValueError) as exc:
+                # PartialWriteError includes the kept paths, in publication order.
+                QMessageBox.warning(self.app, title, str(exc))
+                return False
+            for path, (_, after) in proposal.edits.items():
+                if file := self.source.file_for(path):
+                    file.adopt_text(after)
+            self._revision_done(kind, proposal, targets, open_after)
+            return True
+        return False
+
+    def _confirm_revision(self, action, cap, paths, title, label):
+        current = paths[0]
+        root = self.state.project.root
+        slug = current.name.removesuffix(slide_language.CURRENT_SUFFIX)
+        raw = cap.inputs[current]
+        base = slide_versioning.parse_version(raw) or slide_versioning.DEFAULT_BASELINE
+        open_after = None
+        if action == "update":
+            new, _ = cap.update(current, "patch")
+            action = prompt_version_level(self.app, base) if new != base else "patch"
+            if action is None:
+                return None
+        if action == "restore":
+            selected = paths[1]
+            proposal = cap.with_edits(slide_versioning.restore(cap, current, selected))
+            summary = revision_summary(proposal, current, root)
+            reply = QMessageBox.question(
+                self.app, "Make this the current version",
+                f"Replace the content of {current.name} with this version?\n\n"
+                "What is current now is archived first as a version of its own, "
+                "and the restored content gets a new, higher version number."
+                + (f"\n\n{summary}" if summary else ""))
+            if reply != QMessageBox.StandardButton.Yes:
+                return None
+            open_after = current
+        elif action == "revert":
+            proposal = cap.with_edits(slide_versioning.revert_edits(cap, current))
+            if not self._confirm_revert(current, raw, slug, base, revision_summary(proposal, current, root)):
+                return None
+        elif action == OVERWRITE:
+            proposal = cap.with_edits(slide_versioning.overwrite_edits(cap, current))
+            # Asked only when another deck (or a pinned call, or a translation) is affected: with the slide in no
+            # other deck there is nothing to confirm (user, 2026-11-25). The version buttons follow the same rule in
+            # ask_deck_versions, which returns the default answer without a dialog in that case.
+            if slide_usage.needs_dialog(cap.usages, cap.translations) and not ask_overwrite(self.app, root, proposal, current):
+                return None
+        elif action == NEW_SLIDE:
+            proposal = self._confirm_branch(cap, current, slug, base)
+            return (action, proposal, proposal.created.path) if proposal else None
+        elif action in ("batch", "compile"):
+            level = self._batch_level(paths, title, label)
+            if level is None:
+                return None
+            proposal = cap.with_edits(slide_versioning.batch_edits(cap, paths, level))
+        else:
+            answer = ask_deck_versions(self.app, root, cap, current, action)
+            if answer is None:
+                return None
+            proposal = cap.with_edits(slide_versioning.patch_edits(cap, current, action, answer.choices))
+            open_after = answer.open_translation
+        return action, proposal, open_after
+
+    def _confirm_revert(self, current, raw, slug, base, summary):
+        if file := self.source.file_for(current):
+            if file.raw_text != raw or file.editor.text() != slide_source.editor_text(raw)[0]:
+                raise fileio.StaleFileError(f"The editor for {current.name} differs from disk.")
+        name = f"v{slide_versioning.format_dot(base)}"
+        box = QMessageBox(QMessageBox.Icon.Question, "Revert",
+                          f"Revert {slug} to {name}? Your changes since then are discarded. "
+                          "Undo (Ctrl+Z) brings them back.", parent=self)
+        if summary:
+            box.setInformativeText(summary)
+        revert = box.addButton(f"Revert to {name}", QMessageBox.ButtonRole.AcceptRole)
+        box.addButton(QMessageBox.StandardButton.Cancel)
+        box.exec()
+        return box.clickedButton() is revert
+
+    def _confirm_branch(self, cap, current, slug, base):
+        if cap.created is None:
+            cap = slide_branch.capture_identity(self.state.project, cap, current)
+            if not self.require_clean(cap.inputs):
+                return None
+        default = cap.created.id_slug.split("-", 2)[2]
+        registry = self.state.project.slide_ids_csv
+        root = self.state.project.root
+
+        def propose(name, selected):
+            return slide_branch.branch(cap, current, registry, name, selected)
+
+        propose(default, ())  # validate before opening the sheet
+        deck = self._shown_deck()
+        sources = slide_branch.switch_sources(cap, slug)
+        sheet = NewSlideVersionSheet(self.app, slug, base, default, sources, deck.path if deck else None, root,
+                                     lambda name, selected: revision_summary(propose(name, selected), current, root))
         if not sheet.exec():
-            return
-        open_current = self.source.file_for(current)
-        try:
-            result = slide_branch.save_as_new_slide(project, id_slug, sheet.slug, sheet.decks)
-        except (ValueError, OSError, slide_source.StaleFileError, deck_editor.StaleFileError) as exc:
-            QMessageBox.warning(self.app, "Save as a new slide", str(exc))
-            return
-        new = result.created.id_slug
-        self.app.log(f"{id_slug}'s changes are now the new slide {new}; {id_slug} is back at "
-                     f"v{slide_versioning.format_dot(result.reverted_to)}")
-        for name, count in result.decks.items():
-            self.app.log(f"    {name}: {count} call(s) now load {new}")
-        if open_current is not None:
-            open_current.adopt_disk()
-        self.app.after_version_updates([current, result.created.path])
-        if edited in result.decks:
-            self.app.after_deck_edit(self.state.deck.path, f"{id_slug} → {new} in {edited}", result.previous_texts[edited])
-        if set(result.decks) - {edited}:
-            self.app.refresh_open_deck_editors()
-        self.open_file(result.created.path)
+            return None
+        return propose(sheet.slug, sheet.sources)
+
+    def _revision_done(self, action, proposal, paths, open_after):
+        current = paths[0]
+        slug = current.name.removesuffix(slide_language.CURRENT_SUFFIX)
+        number = slide_versioning.version_text(proposal.edits[current][1])
+        switched = {u.deck.path: proposal.edits[u.deck.path] for u in proposal.usages if u.deck.path in proposal.edits}
+        if action == NEW_SLIDE:
+            sources = slide_branch.switch_sources(proposal, slug)
+            count = len({deck for path in switched for deck in sources[path][1]})
+            summary = f"Created library slide {proposal.created.id_slug}. {count} deck{'s' if count != 1 else ''} switched."
+            if switched:
+                summary += " Undo keeps the library slide."
+        elif action == "restore":
+            summary = f"Restored {paths[1].name} as the current version of {slug}: now v{number}"
+            archive = next(iter(proposal.edits))
+            if proposal.edits[archive][0] is None:
+                summary += f"; the previous content is archived as {archive.name}"
+        elif action == OVERWRITE:
+            summary = f"Overwrote v{number} of {slug} with its current content"
+        else:
+            lines = []
+            for path in paths:
+                slug = path.name.removesuffix(slide_language.CURRENT_SUFFIX)
+                version = slide_versioning.parse_version(proposal.edits[path][1])
+                frozen = slide_versioning.frozen_path(path, slug, version)
+                lines.append(f"{slug} is now v{slide_versioning.format_dot(version)}, frozen as {frozen.name}")
+            summary = "\n".join(lines)
+        self.app.log(summary)
+        if switched:
+            self.app.adopt_deck_revisions(switched)
+        self.state.drop_outline()
+        if open_after is not None:
+            if self.tabs.active.slide and self.tabs.tab_for(open_after) is not None:
+                self._show_file(open_after)
+            else:
+                self.open_file(open_after)
+        self.app.after_version_updates([p for p in proposal.edits if p.parent == current.parent
+                                        and slide_language.is_current_file(p)])
+        self.versions_changed.emit()
+        if action == NEW_SLIDE:
+            if switched:
+                anchor = self.state.deck.path if self.state.deck else next(iter(switched))
+                self.app.slide_list.deck_edited(anchor, summary, deck_editor.DeckUndo("Undo switched calls", switched))
+            else:
+                self.app.toast.show_message(summary)
+
+    def _deck_jobs(self):
+        from ...compiler import CompileJob
+        deck = self.state.deck
+        return [CompileJob(deck, self.state.view, None, language=self.state.language)] if deck else []
 
     def update_deck_versions(self) -> None:
-        """⋮ → This deck → Update Version of all changed slides: every slide the open deck calls from its
-        current file that carries a "+" becomes a version, all at the one level asked here. Decks are not
-        rewritten (one that follows current.tex moves on, one that pins a version stays pinned); the
-        slide's own Update Version asks per deck."""
-        deck = self.state.deck
-        if deck is None:
-            return
-        self.source.flush_all()
-        changed = slide_versioning.changed_slides(self.state.project, deck, self.state.language)
-        if not changed:
-            QMessageBox.information(self.app, "Update version", f"No slide of {deck.name} has changes since its last version.")
-            return
-        self.update_versions(changed, "Update version of all changed slides", f"in {deck.name}")
+        if jobs := self._deck_jobs():
+            self.revise("batch", (), jobs=jobs, title="Update version of all changed slides",
+                        label=f"in {jobs[0].deck.name}")
 
     def update_selected_versions(self) -> None:
-        """Make a version of each selected slide, using one shared bump level."""
-        slugs = list(dict.fromkeys(row.call.id_slug for row in self.app.slide_list.targets()))
-        if not slugs:
-            return
-        self.source.flush_all()
-        self.update_versions(slugs, "Update versions", "selected")
+        paths = [self._current_path(row.call.id_slug) for row in self.app.slide_list.targets()]
+        if paths:
+            self.revise("batch", paths, jobs=self._deck_jobs(), title="Update versions", label="selected")
 
-    def update_versions(self, changed: list[str], title: str, label: str) -> bool:
-        """Make a version of each slide of `changed` at one bump level asked here. Batch versioning keeps deck calls
-        as they are, including pinned versions. False when nothing was done: a slide's edits cannot be saved, or
-        the user cancelled."""
-        blocked = [slug for slug in changed
-                   if self.is_blocked(self.state.project.slides_dir / slide_language.current_name(slug))]
-        if blocked:
-            QMessageBox.warning(self.app, "Edits not saved",
-                                "These slides have edits that could not be saved (see the notice in the Source view); "
-                                "resolve that first: " + ", ".join(slide_language.bare_id(slug) for slug in blocked))
-            return False
-        shown = ", ".join(slide_language.bare_id(slug) for slug in changed[:12]) + (", …" if len(changed) > 12 else "")
-        box = QMessageBox(self.app)
+    def _batch_level(self, paths, title, label):
+        shown = ", ".join(bare_id(p.name) for p in paths[:12]) + (", …" if len(paths) > 12 else "")
+        box = QMessageBox(self)
         box.setWindowTitle(title)
-        box.setText(f"Update versions of {len(changed)} slide(s) {label}:\n{shown}\n\n"
-                    "How significant are the changes? Each slide is frozen as the next version of that size.")
-        levels: dict[str, object] = {}
-        for level in ("major", "minor", "patch"):
-            levels[level] = box.addButton(level.capitalize(), QMessageBox.ButtonRole.AcceptRole)
+        box.setText(f"Update versions of {len(paths)} slide(s) {label}:\n{shown}\n\n"
+                    "How significant are the changes? Each slide is frozen as the next version of that size, "
+                    "or Overwrite replaces the version each slide is based on.")
+        levels = {level: box.addButton(level.capitalize(), QMessageBox.ButtonRole.AcceptRole)
+                  for level in ("major", "minor", "patch", "overwrite")}
         box.addButton(QMessageBox.StandardButton.Cancel)
         box.setDefaultButton(levels["patch"])
         box.exec()
-        level = next((name for name, button in levels.items() if box.clickedButton() is button), None)
-        if level is None:
-            return False
-        done, failed, updated = 0, [], []
-        for slug in changed:
-            current = self.state.project.slides_dir / slide_language.current_name(slug)
-            open_current = self.source.file_for(current)
-            try:
-                _frozen, version, _base = slide_versioning.update_version(self.state.project, current, slug, level)
-            except (OSError, ValueError, slide_source.StaleFileError) as exc:
-                failed.append(f"{slide_language.bare_id(slug)}: {exc}")
-                continue
-            updated.append(current)
-            done += 1
-            self.app.log(f"{slug} is now v{slide_versioning.format_dot(version)}")
-            if open_current is not None:
-                open_current.adopt_disk()
-        self.app.after_version_updates(updated)
-        if failed:
-            QMessageBox.warning(self.app, "Update version",
-                                f"{done} slide(s) updated; not these:\n" + "\n".join(failed))
-        return True
-
-    def freeze_version(self, id_slug: str, level: slide_versioning.BumpLevel) -> None:
-        """Update Version (also the Versions panel's): the slide's current content becomes a frozen
-        version (slide_versioning.update_version()), after asking what each deck does; decks that
-        keep the old content are pinned to the version it moves on from."""
-        current = self.state.project.slides_dir / slide_language.current_name(id_slug)
-        if not current.is_file():
-            QMessageBox.warning(self.app, "Cannot update the version", "The slide's current file was not found.")
-            return
-        open_current = self.source.file_for(current)
-        if not self._written(open_current):
-            return
-        text, _eol = slide_source.read_slide_source(current)
-        try:
-            new, base = slide_versioning.plan_update(current, id_slug, text, level)
-        except ValueError as exc:
-            QMessageBox.warning(self.app, "Cannot update the version", str(exc))
-            return
-        asked = ask_deck_versions(self.app, self.state.project, id_slug, text, new, base) if new != base \
-            else DeckVersions({}, None)
-        if asked is None:
-            return
-        try:
-            frozen, version, base = slide_versioning.update_version(self.state.project, current, id_slug, level)
-        except (ValueError, slide_source.StaleFileError) as exc:
-            QMessageBox.warning(self.app, "Cannot update the version", str(exc))
-            return
-        self.app.log(f"{id_slug} is now v{slide_versioning.format_dot(version)}, frozen as {frozen.name}")
-        if version != base:
-            apply_deck_versions(self.app, id_slug, asked.choices, base)
-        if open_current is not None:
-            open_current.adopt_disk()
-        self.refresh()
-        self.versions_changed.emit()
-        if asked.open_translation is not None:
-            self.open_file(asked.open_translation)
+        return next((name for name, button in levels.items() if box.clickedButton() is button), None)
 
     # -- leaving a changed slide -------------------------------------------------------
 
@@ -956,27 +949,45 @@ class CentreColumn(QFrame):
             # after the switch
             QTimer.singleShot(0, lambda: self._offer_version(left))
 
+    def _before_focus_changes(self, new_slide: Optional[str]) -> None:
+        """Another slide is about to take the focus: the slide tab's slide, if it was edited, is written and asked about
+        now, so the choice comes before the new slide is shown. The Update Version it may lead to follows the switch (the
+        slide list is still handling the selection). Switches that are not the user's own (opening a file, a deck switch,
+        a rescan) are left to `_set_path`, which asks after them."""
+        left = self._slide_path
+        if (left is None or self._leaving or self._opening or self._adopting or self.rescanning
+                or left.parent != self.state.project.slides_dir or bare_id(left.name) == new_slide):
+            return
+        self._leaving = True
+        try:
+            file = self.source.file_for(left)
+            if file is not None:
+                file.write_now()
+            self._offer_version(left, leaving=True)
+        finally:
+            self._leaving = False
+
     def offer_versions_on_close(self) -> None:
         """Closing the window (or switching projects, or restarting for an update) leaves every slide edited on
         this visit, the one on show included: each is offered Update Version as if it were left."""
         for path in sorted(self._edited):
             self._offer_version(path, closing=True)
 
-    def _offer_version(self, path: Path, *, closing: bool = False) -> None:
+    def _offer_version(self, path: Path, *, closing: bool = False, leaving: bool = False) -> None:
         """Settings -> General, "Ask about Update Version when leaving a changed slide": the slide's current
         file `path` was edited in the Source view and now carries a "+" -- ask whether to make it a version
         (Update Version, as its button does). Asked once per visit with edits; "Not now" leaves the "+".
         Edits that were discarded instead of saved (AutoSave off) are not asked about: they cannot be written."""
-        if path not in self._edited or (not closing and (path == self._slide_path or self.tabs.tab_for(path) is not None)):
-            return                         # not edited on this visit, or a tab shows it still (offered when that closes)
+        if path not in self._edited or (
+                not closing and ((path == self._slide_path and not leaving) or self.tabs.tab_for(path) is not None)):
+            return                        # not edited on this visit, or a tab shows it still (offered when that closes)
         self._edited.discard(path)
         if not app_settings.get(self.state.project, slide_versioning.ASK_ON_LEAVE_SETTING_KEY, False):
             return
-        if not path.is_file() or not path.name.endswith(slide_language.CURRENT_SUFFIX)                 or not slide_versioning.is_current_slide(path):
+        if not path.is_file() or not slide_versioning.is_current_slide(path):
             return
-        file = self.source.file_for(path)
-        if file is not None and not file.write_now():
-            return                         # edits that cannot be saved: the notice in the Source view says so
+        if self.is_dirty(path):
+            return
         marker = slide_versioning.parse_marker(slide_source.read_slide_source(path)[0])
         if marker is None or not marker[1]:
             return                         # no "+": nothing changed since the last version
@@ -984,8 +995,10 @@ class CentreColumn(QFrame):
         update, stop = ask_update_on_leave(self.app, bare_id(id_slug), marker[0])
         if stop:
             app_settings.set(self.state.project, slide_versioning.ASK_ON_LEAVE_SETTING_KEY, False)
-        if update:
-            self.update_version(id_slug)
+        if update and leaving:
+            QTimer.singleShot(0, lambda: self.revise("update", [path]))     # after the switch
+        elif update:
+            self.revise("update", [path])
 
     # -- keeping the views in step -----------------------------------------------------
 
@@ -1518,7 +1531,7 @@ class CentreColumn(QFrame):
         if mode in ("preview", "split"):
             self.preview.show_slide(target, row, title, message, language)
         if mode == "preview":
-            self.preview.set_version_state(self._disk_version_state(target))   # no editor is open for it here
+            self.preview.set_version_state(self._disk_version_state(target))
         if mode == "details":
             tab_slide = self.tabs.active.slide
             row = self._shown_row()

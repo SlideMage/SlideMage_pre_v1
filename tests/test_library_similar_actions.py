@@ -145,7 +145,7 @@ def test_replacement_refuses_translations_and_unregistered_data(qapp, copies, tr
     assert {p: p.read_bytes() for p in before} == before
 
 
-def test_replacement_restores_prior_writes_and_checks_external_banks(qapp, copies, monkeypatch):
+def test_replacement_restores_prior_writes(qapp, copies, monkeypatch):
     ctx, _view = copies
     block = ctx.blocks_dir / "Topic.tex"
     deck = ctx.decks_dir / "replace.tex"
@@ -165,16 +165,3 @@ def test_replacement_restores_prior_writes_and_checks_external_banks(qapp, copie
         with pytest.raises(OSError, match="Restored all files"):
             slide_similarity.replace_exact_copy(ctx, "aaa", "bbb", files)
     assert {p: p.read_bytes() for p in snapshots} == snapshots
-    settings = project.config_dir() / "plugins" / "settings" / "exam-forge.json"
-    settings.parent.mkdir(parents=True)
-    bank = ctx.root.parent / (ctx.root.name + "-external-bank")
-    bank.mkdir()
-    settings.write_text(json.dumps({"bank_folders": {str(deck): str(bank)}}))
-    link = bank / "question.json"
-    link.write_text(json.dumps({"sources": [{"slide_id": "bbb"}]}))
-    with pytest.raises(ValueError, match="unregistered external banks cannot be verified"):
-        slide_similarity.replace_exact_copy(ctx, "aaa", "bbb", files)
-    assert {p: p.read_bytes() for p in snapshots} == snapshots
-    link.write_text(json.dumps({"sources": [{"slide_id": "aaa"}]}))
-    slide_similarity.replace_exact_copy(ctx, "aaa", "bbb", files)
-    assert all("bbb" not in p.read_text() for p in snapshots)

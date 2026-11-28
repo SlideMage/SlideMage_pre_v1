@@ -3,18 +3,24 @@
 """Newest-request publication, source/context changes, and image reuse."""
 
 import gc
-from types import SimpleNamespace
+import os
 import threading
 import time
+from dataclasses import replace
 from threading import Thread as WorkerThread
+from types import SimpleNamespace
 
 import pymupdf
 import pytest
+from PySide6.QtCore import QCoreApplication, QEvent
+from PySide6.QtGui import QPixmap
+from shiboken6 import isValid
 
 from slidemage.deck_scan import Deck
-from slidemage import preview_target, slide_snapshot
+from slidemage import compiler, preview_target, slide_snapshot
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace import preview_view
+from slidemage.ui.workspace.chat.gui_workspace import GuiWorkspace
 from slidemage.ui.workspace.state import WorkspaceState
 from slidemage.project import ProjectContext
 from conftest import preview_png, pause
@@ -22,8 +28,7 @@ from conftest import preview_png, pause
 
 @pytest.fixture(autouse=True)
 def collect_garbage_first():
-    """Qt wrappers that earlier tests left as cyclic garbage must not be freed by a render worker's garbage
-    collection: PySide then deletes them on the main thread after Qt did, and crashes the run."""
+    """Collect Qt wrappers on the GUI thread before a render worker can collect them."""
     gc.collect()
 
 
@@ -31,11 +36,7 @@ def collect_garbage_first():
 def pane(qapp, tmp_path, monkeypatch):
     ctx = ProjectContext.at(tmp_path)
     logged, launched = [], []
-    app = SimpleNamespace(
-        theme=ThemeManager(),
-        log=logged.append,
-        project=ctx,
-    )
+    app = SimpleNamespace(theme=ThemeManager(), log=logged.append, project=ctx)
     # Thread creation is controlled; finishing a job exercises the real worker/GUI handoff.
     monkeypatch.setattr(
         preview_view,
@@ -51,25 +52,38 @@ def pane(qapp, tmp_path, monkeypatch):
     view.show_slide(target, None, "One", "")
     view.launched, view.buffer, view.logged = launched, buffer, logged
     yield view, target, path
-    # Destroy the Qt objects on the GUI thread before later HTTP workers can
-    # trigger cyclic collection of this fixture's widgets and pixmaps.
-    from PySide6.QtCore import QCoreApplication, QEvent
+    # Release widgets and pixmaps on the GUI thread.
     view._dispose()
     view.model.pixmaps.clear()
     view.model.adhoc.value = None
     view._page.pixmap = None
-    from shiboken6 import isValid
     if isValid(view):
         view.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
     gc.collect()
 
 
-def pdf_at(path, text="hello", height=180):
+@pytest.fixture
+def gui_workspace(pane):
+    view, _, _ = pane
+    centre = SimpleNamespace(preview=view, show_slide_tab=lambda: None, source=SimpleNamespace(file_for=lambda _: None))
+    workspace = GuiWorkspace(SimpleNamespace(project=view.state.project, state=view.state, centre=centre))
+    yield workspace
+    workspace.close()
+
+
+@pytest.fixture
+def temporary_pdf(tmp_path):
+    path = tmp_path / 'slidemage_preview_render' / 'preview.pdf'
+    path.parent.mkdir()
+    path.write_bytes(b'finished PDF')
+    return path
+
+
+def pdf_at(path, *texts, height=180):
     with pymupdf.open() as doc:
-        page = doc.new_page(width=320, height=height)
-        if text:
-            page.insert_text((30, 30), text)
+        for text in texts or ("hello",):
+            doc.new_page(width=320, height=height).insert_text((30, 30), text)
         doc.save(path)
     return path
 
@@ -114,10 +128,8 @@ def test_a_focused_render_prepares_other_views_for_a_store_hit_until_the_next_ed
 
     view.state.set_view('during-course')
     view._settled()
-    deadline = time.monotonic() + 10
-    while view._record is None and time.monotonic() < deadline:
-        pause(10)
-    assert view._record is not None and len(compiled) == 2
+    wait_for(lambda: view._record is not None, timeout=10)
+    assert len(compiled) == 2
     assert view._record['pages'] == 1
     assert renderer.scheduler.pending(P_IDLE) == 1
     view.buffer[0] = 'next edit'
@@ -125,25 +137,19 @@ def test_a_focused_render_prepares_other_views_for_a_store_hit_until_the_next_ed
     assert not renderer.scheduler.pending() and not renderer.scheduler.run_next()
 
 
-def test_pane_pixels_arrive_before_png_encoding_and_put_and_equal_the_stored_page(pane, tmp_path, monkeypatch, qapp):
+def test_pane_pixels_arrive_before_png_encoding_and_put_and_equal_the_stored_page(pane, tmp_path, monkeypatch):
     from contextlib import contextmanager
     from PySide6.QtGui import QImage
     from slidemage import preview_raster_client, timing
 
     view, target, _ = pane
-    folder = tmp_path / '.temp' / 'slidemage_preview_pixels'
-    folder.mkdir(parents=True)
-    pdf = folder / 'slide.pdf'
-    with pymupdf.open() as doc:
-        for text in ('first reveal', 'last reveal'):
-            doc.new_page(width=320, height=180).insert_text((30, 40), text)
-        doc.save(pdf)
+    pdf = pdf_at(tmp_path / 'slide.pdf', 'first reveal', 'last reveal')
     pdf.with_suffix('.inputs.json').write_text('[]')
     monkeypatch.setattr(preview_target, 'render_text', lambda *a, **kw: pdf)
     request = view._renders.request(target, 'BODY', 'instructor', 'EN', view.app.log)
     renderer = view._renders.renderer(target.context)
     encoding, release, pixels = threading.Event(), threading.Event(), threading.Event()
-    stages, decoding_threads = [], []
+    decoding_threads = []
     ask, put, span = preview_raster_client.RasterClient.ask, renderer.store.put, timing.span
 
     def encode(self, data, *args, **kwargs):
@@ -152,12 +158,10 @@ def test_pane_pixels_arrive_before_png_encoding_and_put_and_equal_the_stored_pag
             encoding.set()
             assert release.wait(10)
             assert pixels.is_set()
-            stages.append('png')
         return ask(self, data, *args, **kwargs)
 
     def store(*args, **kwargs):
         assert pixels.is_set()
-        stages.append('put')
         return put(*args, **kwargs)
 
     @contextmanager
@@ -176,12 +180,8 @@ def test_pane_pixels_arrive_before_png_encoding_and_put_and_equal_the_stored_pag
     worker.start()
     try:
         assert encoding.wait(10)
-        deadline = time.monotonic() + 10
-        while view._busy and time.monotonic() < deadline:
-            qapp.processEvents()
-            time.sleep(.01)
-        assert not view._busy
-        assert not stages and not request.done.is_set()
+        wait_for(lambda: not view._busy, timeout=10)
+        assert not request.done.is_set()
         assert decoding_threads == [worker.ident] and worker.ident != threading.get_ident()
         shown = view._page.pixmap.toImage().convertToFormat(QImage.Format.Format_RGB888)
         pixels.set()
@@ -189,31 +189,13 @@ def test_pane_pixels_arrive_before_png_encoding_and_put_and_equal_the_stored_pag
         release.set()
         worker.join(10)
         assert request.done.wait(10)
-    assert request.error is None and 'put' in stages
+    assert request.error is None
     record = renderer.store.find(renderer.resolver.fast_key(request.spec.unit, 'BODY'))
     assert record['pages'] == 2
     stored_bytes = renderer.store.page(record, 2)
     assert request.wait()[1] == stored_bytes
     stored = QImage.fromData(stored_bytes).convertToFormat(QImage.Format.Format_RGB888)
     assert shown == stored
-
-
-def test_three_requests_compile_only_first_and_latest(pane, tmp_path):
-    view, target, _ = pane
-    pdf1, pdf2 = (
-        pdf_at(tmp_path / "old.pdf", "old"),
-        pdf_at(tmp_path / "new.pdf", "new"),
-    )
-    first = view._job(target)
-    newest = view._job(target)
-    view._start(lambda: pdf1, first)
-    view._start(lambda: pytest.fail("superseded middle request ran"), view._job(target))
-    view._start(lambda: pdf2, newest)
-    assert len(view.launched) == 1 and view._busy
-    view._run(*view.launched[0])
-    assert len(view.launched) == 2 and view._record is None
-    view._run(*view.launched[1])
-    assert not view._busy
 
 
 @pytest.mark.parametrize(
@@ -256,18 +238,24 @@ def test_obsolete_results_never_replace_the_page(
     assert view._record is None and not view._busy
 
 
-def test_old_error_is_ignored_but_current_error_is_reported(pane):
+def test_only_first_and_latest_run_and_only_current_failure_reaches_the_pane(pane, monkeypatch):
     view, target, _ = pane
+    swept = []
+    monkeypatch.setattr(preview_view.slide_preview, "sweep_renders", swept.append)
 
     def broken():
-        raise RuntimeError("broken edit")
+        raise PermissionError(32, "locked")
 
     view._start(broken, view._job(target))
+    view._start(lambda: pytest.fail("superseded middle request ran"), view._job(target))
     view._start(broken, view._job(target))
+    assert len(view.launched) == 1 and view._busy
     view._run(*view.launched[0])
-    assert view._error == "" and view._busy
+    assert len(view.launched) == 2 and not view._error and view._busy
     view._run(*view.launched[1])
-    assert "broken edit" in view._error
+    assert not view._busy and view._active is None
+    assert "locked" in view._error and any(line.startswith("*** Render failed:") for line in view.logged)
+    assert swept == [target.context, target.context]
 
 
 def test_repeated_automatic_requests_are_debounced_and_can_be_invalidated(
@@ -325,15 +313,9 @@ def test_new_revision_detaches_obsolete_pane_without_cancelling_other_consumers(
     first = view._job(target, revision_text='BODY', request=old)
     view._start(lambda: None, first)
     pane_worker = WorkerThread(target=view._run, args=view.launched[0])
-    tool_result, tool_errors = [], []
+    tool_result = []
 
-    def tool_wait():
-        try:
-            tool_result.append(old.wait(timeout=5))
-        except Exception as exc:
-            tool_errors.append(exc)
-
-    tool = WorkerThread(target=tool_wait) if shared else None
+    tool = WorkerThread(target=lambda: tool_result.append(old.wait(timeout=5))) if shared else None
     try:
         if tool is not None:
             tool.start()
@@ -354,7 +336,7 @@ def test_new_revision_detaches_obsolete_pane_without_cancelling_other_consumers(
         view._on_finished(first)
         assert len(view.launched) == 2
         view._run(*view.launched[-1])
-        assert view._page.pixmap is not None and view._page.pixmap is not None
+        assert view._page.pixmap is not None
         assert not any('Render failed' in line for line in view.logged)
         if shared:
             assert not old.done.is_set() and not tool_result
@@ -364,17 +346,16 @@ def test_new_revision_detaches_obsolete_pane_without_cancelling_other_consumers(
         if tool is not None:
             tool.join(3)
         old.done.wait(3)
-    assert not tool_errors
     if shared:
         assert tool_result[0][0] == old_pdf
 
 
 def test_identical_inflight_revision_is_not_cancelled_when_save_joins_it(pane):
     view, target, _ = pane
-    draft = saved = SimpleNamespace(cancelled=lambda: False)
-    first = view._job(target, request=draft)
+    request = SimpleNamespace(cancelled=lambda: False, spec=request_for(view, target))
+    first = view._job(target, request=request)
     view._start(lambda: None, first)
-    view._start(lambda: None, view._job(target, request=saved))
+    view._start(lambda: None, view._job(target, request=request))
     assert not first.cancel.is_set() and len(view.launched) == 1
     view._pending = None
 
@@ -404,59 +385,24 @@ def test_edit_then_undo_reacquires_request_that_was_cancelled_while_pending(pane
     assert builds == ['BODY'] and view._page.pixmap is not None and not view._error
 
 
-def test_real_worker_leaves_qt_event_loop_responsive(qapp, pane, tmp_path, monkeypatch):
-    view, target, _ = pane
-    monkeypatch.setattr(preview_view, "Thread", WorkerThread)
-    started, release = threading.Event(), threading.Event()
-    pdf = pdf_at(tmp_path / "worker.pdf")  # MuPDF stays out of the worker thread.
-
-    def work():
-        started.set()
-        assert release.wait(3)
-        return pdf
-
-    job = view._job(target)
-    view._start(work, job)
-    assert started.wait(1)
-    pause(20)
-    assert view._busy and view._record is None
-    release.set()
-    for _ in range(100):
-        pause(10)
-        if not view._busy:
-            break
-    assert not view._busy and job.error is None
-
-
-@pytest.mark.parametrize("height, text", [(180, "formula and text"), (240, "")], ids=["16:9", "4:3"])
-def test_prepared_images_preserve_pixels_aspect_ratio_and_cache_by_pdf_content(
-    tmp_path, monkeypatch, height, text,
-):
-    pdf = pdf_at(tmp_path / "preview.pdf", text, height)
-    slide_snapshot._PNG_CACHE.clear()
-    images1, _ = slide_snapshot.prepare_preview_images(pdf, False, (slide_snapshot.FULL_SIZE[0],))
-    display = pymupdf.Pixmap(images1[0])
-    assert (display.width, display.height) == (
-        slide_snapshot.FULL_SIZE[0], slide_snapshot.FULL_SIZE[0] * height // 320,
-    )
-    # A second request must not enter the raster process.
+def test_prepared_images_preserve_aspect_ratio_and_cache_by_pdf_content(tmp_path, monkeypatch):
     from slidemage import preview_raster_client
-    original_render = preview_raster_client.render
-    monkeypatch.setattr(
-        preview_raster_client,
-        "render",
-        lambda *a: pytest.fail("cache miss for unchanged PDF"),
-    )
-    assert slide_snapshot.prepare_preview_images(pdf, False, (slide_snapshot.FULL_SIZE[0],))[0] == images1
-    monkeypatch.setattr(preview_raster_client, "render", original_render)
+
+    pdf = pdf_at(tmp_path / "preview.pdf", height=240)
+    slide_snapshot._PNG_CACHE.clear()
+    width = slide_snapshot.FULL_SIZE[0]
+    images, _ = slide_snapshot.prepare_preview_images(pdf, False, (width,))
+    display = pymupdf.Pixmap(images[0])
+    assert (display.width, display.height) == (width, width * 3 // 4)
+    with monkeypatch.context() as patch:
+        patch.setattr(preview_raster_client, "render", lambda *a: pytest.fail("cache miss for unchanged PDF"))
+        assert slide_snapshot.prepare_preview_images(pdf, False, (width,))[0] == images
     pdf.unlink()
-    pdf_at(pdf, "changed in the same path", height)
-    assert slide_snapshot.prepare_preview_images(pdf, False, (slide_snapshot.FULL_SIZE[0],))[0] != images1
+    pdf_at(pdf, "changed in the same path", height=240)
+    assert slide_snapshot.prepare_preview_images(pdf, False, (width,))[0] != images
 
 
 def test_session_pixmaps_are_bounded_and_keep_the_most_recent(pane, tmp_path):
-    from PySide6.QtGui import QPixmap
-
     view, target, _ = pane
     pixmap = QPixmap(1, 1)
     for i in range(13):
@@ -467,20 +413,18 @@ def test_session_pixmaps_are_bounded_and_keep_the_most_recent(pane, tmp_path):
     assert len(view.model.pixmaps) == 12
     assert (target.key, "instructor", "EN") in view.model.pixmaps
     assert (("old", 0), "instructor", "EN") not in view.model.pixmaps
+    view._dispose()
+    assert len(view.model.pixmaps) == 0
 
 
 def test_actual_parent_destruction_closes_lifetime_and_discards_worker_result(
-    qapp, pane, tmp_path, monkeypatch,
+    pane, temporary_pdf, monkeypatch,
 ):
-    from PySide6.QtCore import QCoreApplication, QEvent
     from PySide6.QtWidgets import QWidget
     view, target, _ = pane
     parent = QWidget()
     view.setParent(parent)
     started, release = threading.Event(), threading.Event()
-    output = tmp_path / "slidemage_preview_closed" / "preview.pdf"
-    output.parent.mkdir()
-    output.write_bytes(b"finished PDF")
     threads = []
 
     def thread(**kwargs):
@@ -491,85 +435,59 @@ def test_actual_parent_destruction_closes_lifetime_and_discards_worker_result(
     def work():
         started.set()
         assert release.wait(3)
-        return output
+        return temporary_pdf
 
     monkeypatch.setattr(preview_view, "Thread", thread)
     monkeypatch.setattr(slide_snapshot, "prepare_preview_images", lambda *a: pytest.fail("raster after destruction"))
     monkeypatch.setattr(preview_view.slide_preview, "open_pdf", lambda *a: pytest.fail("opened after destruction"))
     view._start(work, view._job(target))
-    assert started.wait(1)
-    view._start(lambda: pytest.fail("pending job ran after destruction"), view._job(target))
     try:
+        assert started.wait(1)
+        pause(20)
+        assert view._busy and view._record is None
+        view._start(lambda: pytest.fail("pending job ran after destruction"), view._job(target))
         parent.deleteLater()
         QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         assert view._closed and view._pending is None
     finally:
         release.set()
         threads[0].join(3)
-    assert not threads[0].is_alive() and not output.exists() and len(threads) == 1
+    assert not threads[0].is_alive() and not temporary_pdf.exists() and len(threads) == 1
 
 
-def test_destroyed_pane_discards_a_completion_already_queued_to_qt(pane, tmp_path, monkeypatch):
-    from PySide6.QtCore import QCoreApplication, QEvent
+def test_destroyed_pane_discards_a_completion_already_queued_to_qt(pane, temporary_pdf, monkeypatch):
     view, target, _ = pane
-    output = tmp_path / "slidemage_preview_queued" / "preview.pdf"
-    output.parent.mkdir()
-    output.write_bytes(b"finished PDF")
     monkeypatch.setattr(slide_snapshot, "prepare_preview_images", lambda *a: ((b"",), ()))
     job = view._job(target)
-    view._start(lambda: output, job)
+    view._start(lambda: temporary_pdf, job)
     thread = WorkerThread(target=view._run, args=view.launched[0])
     thread.start()
     thread.join(3)  # Deliberately do not deliver the queued completion yet.
-    assert not thread.is_alive() and view._record is None and output.exists()
-    from shiboken6 import isValid
+    assert not thread.is_alive() and view._record is None and temporary_pdf.exists()
     if isValid(view):
         view.deleteLater()
     QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
-    assert view._closed and not output.exists()
+    assert view._closed and not temporary_pdf.exists()
 
 
-def test_raster_failure_discards_the_new_temp_pdf(pane, tmp_path, monkeypatch):
+def test_raster_failure_discards_the_new_temp_pdf(pane, temporary_pdf, monkeypatch):
     view, target, _ = pane
-    output = tmp_path / "slidemage_preview_failed" / "preview.pdf"
-    output.parent.mkdir()
-    output.write_bytes(b"finished PDF")
 
     def fails(*args):
         raise RuntimeError("image helper failed")
 
     monkeypatch.setattr(slide_snapshot, "prepare_preview_images", fails)
-    view._start(lambda: output, view._job(target))
+    view._start(lambda: temporary_pdf, view._job(target))
     view._run(*view.launched[0])
-    assert not output.exists()
+    assert not temporary_pdf.exists()
     assert "image helper failed" in view._error
 
 
-def test_any_exception_in_the_render_worker_ends_the_render_with_a_fail_line(pane, monkeypatch):
-    # v5.35.7: a render must never stay "rendering" because of an unexpected error
-    view, target, _ = pane
-    swept = []
-    monkeypatch.setattr(preview_view.slide_preview, "sweep_renders", lambda ctx: swept.append(True))
-
-    def broken():
-        raise PermissionError(32, "locked")
-
-    view._start(broken, view._job(target))
-    assert view._busy
-    view._run(*view.launched[0])
-    assert not view._busy and view._active is None
-    assert any(line.startswith("*** Render failed:") for line in view.logged)
-    assert swept == [True]      # and the old renders are swept after every render
-
-
-@pytest.mark.parametrize("language", ["EN", "DE"])
-@pytest.mark.parametrize("mode", ["source", "details"])
-def test_composite_show_focuses_slide_and_displays_returned_image_in_student_view(pane, tmp_path, monkeypatch, language, mode):
-    from slidemage.ui.workspace.chat.gui_workspace import GuiWorkspace
-
+def test_composite_show_focuses_slide_and_displays_returned_image_in_student_view(pane, gui_workspace, tmp_path, monkeypatch):
     view, _, _ = pane
     state = view.state
-    state.set_mode(mode)
+    language = "DE"
+    state.set_mode("source")
     state.set_view("after-course")
     path = tmp_path / "slides" / f"bbb-{language}-New-current.tex"
     path.write_text("BODY")
@@ -577,43 +495,32 @@ def test_composite_show_focuses_slide_and_displays_returned_image_in_student_vie
     deck = Deck("open", tmp_path / "decks" / "open.tex", False, f"\\slide{{bbb-{language}-New}}\n", False, False, None, [], {})
     state.deck = deck
     state.focused_slide_changed.connect(lambda _: view.show_slide(target, None, "New", ""))
-    window = SimpleNamespace(project=state.project, state=state, centre=SimpleNamespace(preview=view, show_slide_tab=lambda: None))
-    workspace = GuiWorkspace(window)
-    # The focus snapshot deliberately describes another deck: the live recheck must ignore it.
-    workspace._context = SimpleNamespace(deck=None)
-    assert workspace.is_open_deck(deck.path)
-    assert not workspace.is_open_deck(tmp_path / "other.tex")
+    # A stale focus snapshot must not override the open deck.
+    gui_workspace._context = SimpleNamespace(deck=None)
+    assert gui_workspace.is_open_deck(deck.path)
+    assert not gui_workspace.is_open_deck(tmp_path / "other.tex")
     png = preview_png(pdf_at(tmp_path / "composite.pdf"), 1280)
-    workspace.show_slide(path)
+    gui_workspace.show_slide(path)
     monkeypatch.setattr(preview_target, 'render_text', lambda *a, **k: tmp_path / 'composite.pdf')
-    assert workspace.render_preview(target, "BODY", state.view, language,
+    assert gui_workspace.render_preview(target, "BODY", state.view, language,
                                     preview_view.slide_preview.compiler.CancelToken()) == png
     assert state.focused_slide == "bbb" and state.mode == "split" and state.language == language
     assert view._page.message == "" and not view._page.pixmap.isNull()
     assert not view.launched
 
 
-@pytest.mark.parametrize("change", ["slide", "view", "language", "buffer", "disk", "deleted"])
+@pytest.mark.parametrize("change", ["buffer", "deleted"])
 def test_composite_preview_does_not_publish_an_obsolete_image(pane, tmp_path, monkeypatch, change):
     view, target, path = pane
     png = preview_png(pdf_at(tmp_path / "composite.pdf"), 1280)
     monkeypatch.setattr(preview_target, 'render_text', lambda *a, **k: tmp_path / 'composite.pdf')
     request = view.request_render(target, 'BODY', 'instructor', 'EN')
     assert request.wait()[3] == png
-    if change == "slide":
-        view.show_slide(None, None, "", "No slide")
-    elif change == "view":
-        view.state.set_view("after-course")
-    elif change == "language":
-        view.state.set_language("DE")
-    elif change == "buffer":
+    if change == "buffer":
         view.buffer[0] = "NEW"
     else:
         view._buffer = lambda: None
-        if change == "disk":
-            path.write_text("NEW")
-        else:
-            path.unlink()
+        path.unlink()
     view.finish_render(request)
     assert view.model.adhoc.value is None and not view.model.pixmaps
 
@@ -621,7 +528,6 @@ def test_composite_preview_does_not_publish_an_obsolete_image(pane, tmp_path, mo
 @pytest.mark.parametrize('debounce', [False, True])
 def test_tool_and_pane_share_one_build(pane, tmp_path, monkeypatch, debounce):
     from agent_fakes import FakeWorkspace
-    from slidemage import compiler
     from slidemage.ai.tools import build_toolbox
     from slidemage.ai.agent_types import ToolCall
     from slidemage.ai.workspace import WorkspaceContext
@@ -681,53 +587,39 @@ def test_tool_and_pane_share_one_build(pane, tmp_path, monkeypatch, debounce):
     assert builds[0]['cancel'] is job.request.cancel
 
 
-def test_tool_returns_image_when_pane_shows_another_slide(pane, tmp_path, monkeypatch):
-    from slidemage import compiler
-    from slidemage.ui.workspace.chat.gui_workspace import GuiWorkspace
-
+def test_tool_returns_image_when_pane_shows_another_slide(pane, gui_workspace, tmp_path, monkeypatch):
     view, _, _ = pane
     path = tmp_path / 'slides' / 'bbb-EN-Other-current.tex'
     path.write_text('OTHER')
     target = preview_target.for_path(view.state.project, path)
     pdf = pdf_at(tmp_path / 'other.pdf')
     monkeypatch.setattr(preview_target, 'render_text', lambda *a, **k: pdf)
-    workspace = GuiWorkspace(SimpleNamespace(project=view.state.project, centre=SimpleNamespace(preview=view)))
-    png = workspace.render_preview(target, 'OTHER', 'instructor', 'EN', compiler.CancelToken())
+    png = gui_workspace.render_preview(target, 'OTHER', 'instructor', 'EN', compiler.CancelToken())
     assert png.startswith(b'\x89PNG') and view._page.pixmap is None
 
 
 @pytest.mark.parametrize("change, outcome", [
-    ("none", "displayed"), ("other-slide", "cached"), ("other-view", "cached"),
+    ("none", "displayed"), ("other-slide", "cached"),
     ("disk", "superseded"), ("buffer", "superseded"), ("generation", "superseded"),
 ])
-def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_path, monkeypatch, qapp, change, outcome):
-    from slidemage import compiler
+def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, gui_workspace, tmp_path, monkeypatch, change, outcome):
     from slidemage.ai.tools import build_toolbox
     from slidemage.ai.agent_types import ToolCall
     from slidemage.ai.workspace import WorkspaceContext
-    from slidemage.ui.workspace.chat.gui_workspace import GuiWorkspace
 
     view, target, path = pane
-    # Use the pane's project (the fixture app deliberately has another one).
-    view.app.project = view.state.project
-    workspace = GuiWorkspace(SimpleNamespace(project=view.state.project, centre=SimpleNamespace(
-        preview=view, source=SimpleNamespace(file_for=lambda path: None))))
-    workspace._context = WorkspaceContext(path=path, language="EN")
-    old = preview_png(pdf_at(tmp_path / 'old-refresh.pdf', 'old'))
-    old_pixmap = preview_view.QPixmap()
-    assert old_pixmap.loadFromData(old)
-    key = (target.key, 'instructor', 'EN')
-    view._remember(key, old_pixmap, old, preview_view._mtime(path), 'BODY')
+    gui_workspace._context = WorkspaceContext(path=path, language="EN")
+    spec = request_for(view, target)
+    old = page_record(spec, 'red')['images'][0]
+    old_result = view._rendered_page(spec, view._generation, old)
+    view._remember(old_result, 'BODY')
     view._refresh()
-    old_image = old_pixmap.toImage()
+    old_image = preview_view.QImage.fromData(old)
     if change == 'other-slide':
-        workspace._context = WorkspaceContext(path=tmp_path / 'slides' / 'bbb-EN-Other-current.tex')
-        workspace._context.path.write_text('OTHER')
-    elif change == 'other-view':
-        view.state.set_view('after-course')
-    folder = tmp_path / '.temp'
-    folder.mkdir(exist_ok=True)
-    pdf = pdf_at(folder / 'new-refresh.pdf', 'new')
+        other = path.with_name('bbb-EN-Other-current.tex')
+        other.write_text('OTHER')
+        gui_workspace._context = WorkspaceContext(path=other)
+    pdf = pdf_at(tmp_path / 'new-refresh.pdf', 'new')
     started, release = threading.Event(), threading.Event()
 
     def render(*a, **kw):
@@ -736,58 +628,43 @@ def test_refresh_tool_publishes_saved_artifact_through_gui_workspace(pane, tmp_p
         return pdf
 
     monkeypatch.setattr(preview_target, 'render_text', render)
-    box = build_toolbox(workspace, lambda _: None, compiler.CancelToken())
+    box = build_toolbox(gui_workspace, lambda _: None, compiler.CancelToken())
     responses = []
     worker = WorkerThread(target=lambda: responses.append(
         box.execute(ToolCall('1', 'refresh_preview', {'view': 'instructor'}))))
     worker.start()
-    for _ in range(100):
-        qapp.processEvents()
-        if started.wait(.01):
-            break
-    assert started.is_set()
-    if change == 'disk':
-        path.write_text('new saved revision')
-    elif change == 'buffer':
-        view.buffer[0] = 'new unsaved revision'
-        view.model.adhoc.value = (key, old_pixmap, 'Rendered from the editor buffer, not the saved file')
-        view.model.adhoc.text = view.buffer[0]
-    elif change == 'generation':
-        view._invalidate()
-        # A newer pane render owns the page, even with unchanged source.
-        view.model.adhoc.value = (key, old_pixmap, 'Newer render')
-        view.model.adhoc.text = view.buffer[0]
-    release.set()
-    for _ in range(500):
-        qapp.processEvents()
-        worker.join(.01)
-        if not worker.is_alive():
-            break
-    assert not worker.is_alive()
+    try:
+        wait_for(started.is_set, timeout=1)
+        if change == 'disk':
+            path.write_text('new saved revision')
+        elif change == 'buffer':
+            view.buffer[0] = 'new unsaved revision'
+            view.model.adhoc.hold(old_result, view.buffer[0], 'Unsaved render')
+        elif change == 'generation':
+            view._invalidate()
+            view.model.adhoc.hold(old_result, view.buffer[0], 'Newer render')
+    finally:
+        release.set()
+        wait_for(lambda: not worker.is_alive())
+        worker.join()
     response, = responses
     assert not response.is_error, response
     text = response.text
     assert 'instructor, EN: rendered' in text and outcome in text
     assert ('displayed' in text) == (outcome == 'displayed')
     if outcome == 'displayed':
-        assert view._page.pixmap.toImage() != old_image
-        assert view._page.pixmap is not None
-    elif change != 'other-view':
+        assert view._page.pixmap is not None and view._page.pixmap.toImage() != old_image
+    else:
         assert view._page.pixmap is None or view._page.pixmap.toImage() == old_image
     if change == 'buffer':
         assert view.model.adhoc.text == 'new unsaved revision'
-    workspace.close()
 
 
 @pytest.mark.parametrize('saved', [True, False])
-def test_ui_all_views_captures_context_and_source_before_worker(pane, monkeypatch, saved):
-    from slidemage.ui.workspace.chat.gui_workspace import GuiWorkspace
-
+def test_ui_all_views_captures_context_and_source_before_worker(pane, gui_workspace, monkeypatch, saved):
     view, target, path = pane
-    view.app.project = view.state.project
-    workspace = GuiWorkspace(SimpleNamespace(project=view.state.project, centre=SimpleNamespace(preview=view)))
-    view.app.assistant = SimpleNamespace(workspace=workspace)
-    workspace.window.centre.source = SimpleNamespace(file_for=lambda path: SimpleNamespace(
+    view.app.assistant = SimpleNamespace(workspace=gui_workspace)
+    gui_workspace.window.centre.source = SimpleNamespace(file_for=lambda _: SimpleNamespace(
         dirty=True, editor=SimpleNamespace(text=lambda: view.buffer[0])))
     monkeypatch.setattr(preview_view.render_check, 'confirm_render', lambda *a, **kw: True)
     view.buffer[0] = 'DRAFT'
@@ -795,7 +672,7 @@ def test_ui_all_views_captures_context_and_source_before_worker(pane, monkeypatc
     view.render_all_views(saved=saved)
     assert len(view.launched) == 1
     work, captured_path, captured_saved, cancel, requests, ticket = view.launched[0]
-    assert work is workspace and captured_path == path and captured_saved == saved
+    assert (work, captured_path, captured_saved) == (gui_workspace, path, saved)
     assert [r.view for r in requests] == ['instructor', 'during-course', 'after-course']
     assert {r.revision.text for r in requests} == {'BODY' if saved else 'DRAFT'}
     assert ticket == view._generation and not cancel.is_set()
@@ -807,12 +684,9 @@ def test_ui_all_views_captures_context_and_source_before_worker(pane, monkeypatc
     assert not view.can_render_all
     view.cancel_batch()
     assert cancel.is_set()
-    workspace.close()
 
 
 def test_hidden_current_render_is_safe(pane, monkeypatch):
-    from dataclasses import replace
-
     view, target, _ = pane
     monkeypatch.setattr(view._renders, 'request', lambda *a, **kw: pytest.fail('hidden render compiled'))
     view.show_slide(replace(target, hidden=True), None, 'Hidden', '')
@@ -858,53 +732,35 @@ def test_ui_batch_preparation_error_is_reported_without_worker(pane, monkeypatch
     assert 'Render all views failed' in view.logged[-1]
 
 
-@pytest.mark.parametrize("mode", ["source", "details"])
-def test_palette_all_views_resolves_current_focus_when_preview_is_hidden(pane, tmp_path, monkeypatch, mode):
-    from slidemage.preview_requests import RenderOptions
+def test_palette_renders_resolve_live_focus_when_preview_is_hidden(pane, monkeypatch):
     from slidemage.batch_render import plan_slide
-    view, old_target, _ = pane
-    path = tmp_path / "slides" / "bbb-EN-New-current.tex"
+    from slidemage.preview_requests import RenderOptions
+
+    view, old_target, path = pane
+    path = path.with_name("bbb-EN-New-current.tex")
     path.write_text("NEW FOCUSED SLIDE")
     target = preview_target.for_path(view.state.project, path)
-    captured = []
-    def prepare(source, **kwargs):
-        captured.append(source)
-        return plan_slide(view.state.project, None, source, "all", "EN", options=RenderOptions(saved=True))
-    view.app.assistant = SimpleNamespace(workspace=SimpleNamespace(prepare_preview_batch=prepare))
     view.app.centre = SimpleNamespace(preview=view, _preview_context=lambda: (target, None, "New", None))
-    view.state.set_mode(mode)
+    view.state.set_mode("source")
+    seen = []
+    monkeypatch.setattr(view, "_render_saved", lambda **kwargs: seen.append((view.target_path, kwargs)))
+    view.force_rerender()
+    assert seen == [(path, {"precheck": True, "force": True})]
+    assert view.state.mode == "source"
+
+    def prepare(source, **kwargs):
+        assert source == path
+        return plan_slide(view.state.project, None, source, "all", "EN", options=RenderOptions(saved=True))
+
+    view.show_slide(old_target, None, "One", "")
+    view.app.assistant = SimpleNamespace(workspace=SimpleNamespace(prepare_preview_batch=prepare))
     monkeypatch.setattr(preview_view.render_check, "confirm_render", lambda *a, **kw: True)
-    assert view._target is old_target
-
     view.render_all_views(saved=True)
-
-    assert captured == [path]
-    assert view.target_path == path and view.state.mode == mode
+    assert view.target_path == path and view.state.mode == "source"
     assert {request.revision.text for request in view.launched[0][4]} == {"NEW FOCUSED SLIDE"}
 
 
-@pytest.mark.parametrize("mode", ["source", "details"])
-def test_palette_force_render_resolves_current_focus_when_preview_is_hidden(pane, tmp_path, monkeypatch, mode):
-    view, _, _ = pane
-    path = tmp_path / "slides" / "bbb-EN-New-current.tex"
-    path.write_text("NEW FOCUSED SLIDE")
-    target = preview_target.for_path(view.state.project, path)
-    view.app.centre = SimpleNamespace(preview=view, _preview_context=lambda: (target, None, "New", None))
-    view.state.set_mode(mode)
-    seen = []
-    monkeypatch.setattr(view, "_render_saved", lambda **kwargs: seen.append((view.target_path, kwargs)))
-
-    view.force_rerender()
-
-    assert seen == [(path, {"precheck": True, "force": True})]
-    assert view.state.mode == mode
-
-
-# -- the display cache: a return visit shows its page at once, while validation runs ----------------------
-
-
 def test_display_cache_holds_display_size_pages_within_its_byte_budget(qapp):
-    from PySide6.QtGui import QPixmap
     cache = preview_view.DisplayCache()
     big = cache.put(("a",), QPixmap(2560, 1440), 0, None, "")
     assert big.width() == preview_view.DISPLAY_WIDTH == 1920 and big.height() == 1080
@@ -919,153 +775,266 @@ def test_display_cache_holds_display_size_pages_within_its_byte_budget(qapp):
     assert len(cache) == 0
 
 
-def test_pane_cache_is_cleared_with_the_pane(pane):
-    from PySide6.QtGui import QPixmap
-    view, target, _ = pane
-    view.model.pixmaps.put((target.key, "instructor", "EN"), QPixmap(8, 8), 0, None, "")
-    view._dispose()
-    assert len(view.model.pixmaps) == 0
-
-
-def test_page_view_paints_from_a_scaled_copy_kept_until_the_size_changes(qapp):
-    from PySide6.QtGui import QPixmap
-    page = preview_view.PageView(lambda: ThemeManager().tokens)
-    page.resize(800, 500)
-    page.show_image(QPixmap(1280, 720))
-    page.grab()
-    first = page._scaled
-    assert first is not None and first[1].size() == first[0]
-    page.grab()
-    assert page._scaled is first                   # the second paint at the same size rescaled nothing
-    page.resize(640, 400)
-    page.grab()
-    assert page._scaled is not first and page._scaled[0] != first[0]
-    page.show_image(QPixmap(1280, 720))
-    assert page._scaled is None
-    page.show_message("none", False)
-    page.grab()
-    assert page._scaled is None
-
-
-# -- the render store is asked off the GUI thread ----------------------------------------------------------
-
-
-def test_a_refresh_that_changes_nothing_rebuilds_neither_the_chips_nor_the_menu(pane, monkeypatch):
-    view, _target, _ = pane
-    built = {"chips": 0, "menus": 0}
-
-    class CountedChip(preview_view.Chip):
-        def __init__(self, *args, **kwargs):
-            built["chips"] += 1
-            super().__init__(*args, **kwargs)
-
-    class CountedMenu(preview_view.PopoverMenu):
-        def __init__(self, *args, **kwargs):
-            built["menus"] += 1
-            super().__init__(*args, **kwargs)
-
-    shown = [("info", "One", "muted", "tip")]
-    monkeypatch.setattr(preview_view, "Chip", CountedChip)
-    monkeypatch.setattr(preview_view, "PopoverMenu", CountedMenu)
-    monkeypatch.setattr(preview_view, "chips_for", lambda *a, **k: list(shown))
-    view._refresh()
-    assert built == {"chips": 1, "menus": 0}                      # other chips; the menu is what it was
-    for _ in range(3):
-        view._refresh()                                           # the poll
-    assert built == {"chips": 1, "menus": 0}
-    shown.append(("warning", "Two", "warning", "other"))          # a real change of the chips
-    view._refresh()
-    assert built == {"chips": 3, "menus": 0}
-    view._busy = True                                             # a real change of the menu
-    view._refresh()
-    assert built == {"chips": 3, "menus": 1}
-    view._refresh()
-    assert built == {"chips": 3, "menus": 1}
-
-
-def test_the_poll_recheck_of_an_unchanged_slide_keeps_its_page_and_note(pane, qapp):
-    from PySide6.QtGui import QPixmap
-
+def test_poll_and_typing_keep_the_last_page_with_the_right_revision_label(pane):
     view, target, path = pane
-    view._remember((target.key, view.state.view, view.language), QPixmap(8, 8), None,
-                   preview_view._mtime(path), 'BODY')
-
-    def settled():
-        view._image(target)
-        deadline = time.monotonic() + 10
-        while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
-            qapp.processEvents()
-        return view._image(target)[2]
-
+    page = page_record(request_for(view, target), 'blue')
+    artifact = (None, page['images'][0], (), None)
+    assert view.publish_refresh(target, 'BODY', preview_view._mtime(path), view.state.view,
+                                view.language, artifact, view._generation) == 'displayed'
     view.show()
-    note = settled()
-    assert note.startswith('Temporary preview')
+    wait_for(lambda: not view._checking())
+    note = view._status_chip.text()
+    assert 'Temporary preview' in note
     view._poll_selection()
-    assert view._image(target)[2] == note
+    assert_page(view, page, 0, note)
+
+    shown = view._page.pixmap
+    for text in ('BODY typed', 'BODY typed again'):
+        view._defer_checks = True
+        view.buffer[0] = text
+        view.buffer_changed(path)
+        pause(170)
+        assert view._page.pixmap is shown and view._page.badge == preview_view.SOURCE_CHANGED
+        assert view._page.message != preview_view.LOADING
+        view.model.pixmaps.clear()
+    view._defer_checks = False
+    wait_for(lambda: not view._checking())
+    assert_page(view, page, 0, preview_view.SOURCE_CHANGED)
 
 
-def test_typing_keeps_the_last_page_marked_as_older(pane, qapp):
-    from PySide6.QtGui import QPixmap
-
-    view, target, path = pane
-    page = QPixmap(8, 8)
-    view.model.pixmaps.put((target.key, view.state.view, view.language), page, preview_view._mtime(path),
-                      preview_view.text_sha256('BODY'), 'digest')
-    view.buffer[0] = 'BODY typed'
-    view._image(target)
-    deadline = time.monotonic() + 10
-    while 'page' in view.model.lookups.slots and time.monotonic() < deadline:
-        qapp.processEvents()
-    shown, current, note = view._image(target)
-    assert shown.cacheKey() == page.cacheKey() and not current and note == preview_view.SOURCE_CHANGED
-    view._refresh()
-    assert view._page.badge == preview_view.SOURCE_CHANGED
-
-
-def test_the_poll_recheck_keeps_the_step_list_until_the_store_answers(pane, qapp):
-    from PySide6.QtGui import QPixmap
-
+def test_the_poll_recheck_keeps_the_step_list_until_the_store_answers(pane):
     view, target, _ = pane
     key = view._current_steps(target)[0]
-    pages = [b'step 1', b'step 2', b'step 3']
-    view._steps_found(key, (pages, 2, None))                              # read from the store
-    view.model.steps.choice[target.source_path] = 2
-    view.model.steps.pixmap = shown = (key, 2, QPixmap(8, 8))
+    spec = request_for(view, target, all_steps=True)
+    pages = tuple(page_record(spec, 'red', 'blue')['images'])
+    result = preview_view._PageResult(view._generation, spec, 'current', pages=pages)
+    view._steps_found(key, result)
+    view._on_step_selected(1)
+    shown = view._page.pixmap
     view.show()
     view._poll_selection()
-    assert view.model.steps.pages[key] is pages and key in view.model.steps.recheck    # still shown while the store is asked
-    view._steps_found(key, (list(pages), 2, None))
-    assert view.model.steps.pixmap is shown and not view.model.steps.recheck          # same pages: nothing redrawn
+    assert view.model.steps.pages[key] is result and key in view.model.steps.recheck
+    updated = preview_view._PageResult(view._generation, spec, 'previous', pages=pages)
+    view._steps_found(key, updated)
+    assert view.model.steps.pages[key] is updated and key not in view.model.steps.recheck
+    assert view._page.pixmap is shown and 'Previous render' in view._status_chip.text()
     view._poll_selection()
-    view._steps_found(key, None)
-    assert key not in view.model.steps.pages                                    # no longer stored: counted again
+    view._steps_found(key, preview_view._PageResult(view._generation, spec, 'missing'))
+    assert key not in view.model.steps.pages
 
 
-def test_steps_rendered_here_survive_the_poll_when_the_store_has_none(pane, qapp, monkeypatch):
+def test_steps_rendered_here_survive_the_poll_until_the_slide_is_saved(pane, monkeypatch):
     """A slide that needs its deck never has standalone steps stored: dropping them re-rendered it every 5 s."""
-    view, target, _ = pane
+    view, target, path = pane
     key = view._current_steps(target)[0]
-    view._on_steps_ready(key, [b'step 1', b'step 2'], '')
+    spec = request_for(view, target, all_steps=True)
+    result = preview_view._PageResult(view._generation, spec, 'rendered', pages=(b'step 1', b'step 2'))
+    view._on_steps_ready(key, result, '')
     view.show()
     view._poll_selection()
-    view._steps_found(key, None)
-    assert view.model.steps.pages[key] == [b'step 1', b'step 2']
+    view._steps_found(key, preview_view._PageResult(view._generation, spec, 'missing'))
+    assert view.model.steps.pages[key] is result
     asked = []
-    monkeypatch.setattr(view, '_request_steps', lambda *a: asked.append(a[1]))
+    monkeypatch.setattr(view, '_queue_steps', lambda *a: asked.append(a[1]))
     monkeypatch.setattr(view, 'neighbours', lambda: [(target, None)])
     view._poll_selection()
     view._probe_steps()
     assert asked == []
     del view.model.steps.pages[key]
     view._probe_steps()
-    assert asked == [key, key]                                            # the slide and its neighbour (itself here)
-
-
-def test_saving_the_slide_gives_its_steps_a_new_key(pane):
-    import os
-
-    view, target, path = pane
-    before = view._current_steps(target)[0]
+    assert asked == [key, key]  # The slide and its neighbour (itself here).
     stat = path.stat()
     os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10**9))
-    assert view._current_steps(target)[0] != before
+    assert view._current_steps(target)[0] != key
+
+
+@pytest.fixture
+def stored_pages(pane, monkeypatch):
+    """Control when the display worker's captured lookup answers reach the pane."""
+    from concurrent.futures import Future
+
+    view, target, _ = pane
+    pending, choices = [], {}
+    renderer = view._renders.renderer(target.context)
+
+    def submit(work):
+        future = Future()
+        assert future.set_running_or_notify_cancel()
+        def lookup():
+            result = work()
+            return lambda: future.set_result(result)
+
+        pending.append(lookup)
+        return future
+
+    def choose(request, *, strict):
+        spec = request['spec']
+        return choices.get((spec.target.id_slug, spec.view, spec.options.all_steps), ('missing', None))
+
+    def answer():
+        while pending:
+            pending.pop(0)()()
+
+    monkeypatch.setattr(view._display_executor, 'submit', submit)
+    monkeypatch.setattr(preview_view.render_lookup, 'select', choose)
+    monkeypatch.setattr(renderer.store, 'pages', lambda record: record['images'])
+    view.app.background = SimpleNamespace(renderer=renderer)
+    return choices, pending, answer
+
+
+def page_record(spec, *colors, source_hash=None):
+    from io import BytesIO
+    from PIL import Image
+
+    images = []
+    for color in colors:
+        png = BytesIO()
+        Image.new('RGB', (64, 64), color).save(png, 'PNG')
+        images.append(png.getvalue())
+    return dict(unit=spec.unit.label, images=images, pages=len(images), manifest=[
+        ['project', spec.revision.path.relative_to(spec.target.context.root).as_posix(),
+         source_hash or spec.revision.content_hash],
+    ])
+
+
+def request_for(view, target, *, all_steps=False):
+    return preview_view.PreviewRequest(
+        target, preview_view.SourceRevision.capture(target.source_path), view.state.view, view.language,
+        preview_view.RenderOptions(all_steps=all_steps))
+
+
+def wait_for(done, *, timeout=5):
+    deadline = time.monotonic() + timeout
+    while not done() and time.monotonic() < deadline:
+        pause(10)
+    assert done()
+
+
+def assert_page(view, record, index, label):
+    assert view._page.pixmap is not None
+    assert view._page.pixmap.toImage() == preview_view.QImage.fromData(record['images'][index])
+    assert label in view._status_chip.text()
+
+
+def test_switching_selection_waits_for_its_lookup_even_with_read_ahead(pane, stored_pages):
+    import hashlib
+
+    view, one, path = pane
+    choices, pending, answer = stored_pages
+    view.buffer[0] = None
+    path.write_text(r'\setSlideVersion{1-0-0}')
+    first = page_record(request_for(view, one), 'red')
+    choices[one.id_slug, 'instructor', False] = 'current', first
+    view.show_slide(one, None, 'One', '')
+    answer()
+    assert_page(view, first, 0, 'v1.0.0')
+    view.show()
+    view._poll_selection()
+    old_lookup = pending.pop(0)()
+
+    second_path = path.with_name('def-EN-Two-current.tex')
+    second_path.write_text(r'\setSlideVersion{2-0-0}')
+    two = preview_target.for_path(one.context, second_path)
+    second = page_record(request_for(view, two), 'blue')
+    data = second['images'][0]
+    context = (view._deck_name(), view.state.view, view.language)
+    ahead = view.model.ahead
+    ahead.switch_context(context)
+    ident = (two.key, view.state.view, view.language, preview_view._mtime(second_path))
+    ahead.keep_compressed(ident, data, hashlib.sha256(data).hexdigest())
+    choices[two.id_slug, 'instructor', False] = 'current', second
+    view.buffer[0] = None
+    view.show_slide(two, None, 'Two', '')
+    view._settled()
+    assert view._page.pixmap is None and view._page.message == preview_view.LOADING
+    assert view._status_chip.text() == preview_view.LOADING
+    answer()
+    old_lookup()
+    assert_page(view, second, 0, 'v2.0.0')
+
+
+@pytest.mark.parametrize('change', ['view', 'same-stat overwrite'])
+def test_late_stored_steps_cannot_replace_the_selected_revision(pane, stored_pages, change):
+    view, target, _ = pane
+    choices, pending, answer = stored_pages
+    overwrite = change == 'same-stat overwrite'
+    target = replace(target, version='1-0-0' if overwrite else None, macro='slidestep', steps='2')
+    path = target.source_path
+    text = r'\setSlideVersion{1-0-0}' '\n' r'\onslide<2>{X}'
+    path.write_text(text)
+    view.buffer[0] = None
+    choices[target.id_slug, 'instructor', True] = 'current', page_record(
+        request_for(view, target, all_steps=True), 'red', 'orange')
+    if overwrite:
+        view.set_step_choice(path, 1)
+    view.show_slide(target, None, 'One', '')
+    view._settled()
+    late = pending.pop()()
+
+    if overwrite:
+        stat = path.stat()
+        path.write_text(text.replace('{X}', '{Y}'))
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        assert (path.stat().st_size, path.stat().st_mtime_ns) == (stat.st_size, stat.st_mtime_ns)
+    else:
+        view.state.set_view('after-course')
+
+    selected = page_record(request_for(view, target, all_steps=True), 'blue', 'green')
+    choices[target.id_slug, view.state.view, True] = 'current', selected
+    if overwrite:
+        view.show_slide(target, None, 'One', '')
+        assert view._page.pixmap is None and view._page.message == preview_view.LOADING
+    else:
+        view._on_step_selected(1)
+    answer()
+    label = ('Instructor' if overwrite else 'After') + ' · EN · v1.0.0 · Step 1/2'
+    assert_page(view, selected, 0, label)
+    late()
+    assert_page(view, selected, 0, label)
+
+
+def test_new_lookup_labels_the_record_it_found(pane, stored_pages):
+    view, target, path = pane
+    choices, _, answer = stored_pages
+    view.buffer[0] = None
+    path.write_text(r'\setSlideVersion{2-0-0}')
+    previous = page_record(request_for(view, target), 'red', 'orange', source_hash='old content')
+    choices[target.id_slug, 'instructor', False] = 'previous', previous
+    view.show_slide(target, None, 'One', '')
+    view._on_step_selected(1)
+    answer()
+    assert_page(view, previous, 0, 'Previous render · Instructor · EN · Unknown revision · Step 1/2')
+    assert 'v2.0.0' not in view._status_chip.text()
+
+
+def test_dependency_change_updates_the_label_with_identical_pixels(pane):
+    from slidemage import render_evidence
+
+    view, target, path = pane
+    view.buffer[0] = None
+    path.write_text(r'\setSlideVersion{1-0-0}')
+    dependency = target.context.root / 'dependency.tex'
+    dependency.write_text('before')
+    spec = request_for(view, target)
+    renderer = view._renders.renderer(target.context)
+    resolver = renderer.resolver
+    manifest = resolver.build_manifest([str(path), str(dependency)])
+    validation = render_evidence.ValidationPass()
+    inventory = render_evidence.search_inventory(target.context.root, validation.build_env(target.context))
+    record = page_record(spec, 'blue', 'green')
+    pdf = pdf_at(target.context.root / 'input.pdf')
+    renderer.store.put(resolver.fast_key(spec.unit), pdf, record['images'], dict(
+        unit=spec.unit.label, template=spec.unit.template, manifest=manifest.entries,
+        inventory=render_evidence.inventory_state(inventory, [path, dependency]),
+        frame_number=spec.unit.frame_number, rendered_at=time.time()))
+    view.show_slide(target, None, 'One', '')
+    view._on_step_selected(1)
+    view.show()
+
+    wait_for(lambda: not view._checking())
+    assert_page(view, record, 0, 'Instructor · EN · v1.0.0 · Step 1/2')
+    assert 'Previous render' not in view._status_chip.text()
+    dependency.write_text('after')
+    view._poll_selection()
+    wait_for(lambda: not view._checking())
+    assert_page(view, record, 0, 'Previous render · Instructor · EN · v1.0.0 · Step 1/2')

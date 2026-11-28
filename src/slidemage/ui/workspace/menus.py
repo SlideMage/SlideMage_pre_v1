@@ -125,7 +125,7 @@ def add_commands(menu: PopoverMenu, ctx: Context, ids: Iterable[str | Submenu | 
             command = ctx.commands[_command_id(entry)]
             title = entry.title if isinstance(entry, Item) else command.title(ctx)
             menu.add_item(command.id, title, meta=command.info(ctx) if hints else command.key_text(),
-                          tone=command.tone, enabled=command.enabled(ctx))
+                          tone=command.tone, enabled=command.enabled(ctx), tip=command.tip_text(ctx))
 
 
 def _visible(ctx: Context, ids: Iterable[str]) -> list:
@@ -187,7 +187,7 @@ MENU_BAR = (
                 ("Review", ("slide:reviewed", "slide:review_mark", "slides:unreviewed", "slide:compare")),
                 ("", ("slide:readability",)),
                 ("", (Submenu("Section", ("section:*",)),)),
-                ("", ("slide:remove",)))),
+                ("", ("slide:rename", "slide:remove", "slide:delete")))),
     ("Prese&nt", (("", ("present", "present_here")),)),
     ("&Build", (("Compile PDF", COMPILE_PDF),
                 ("Accessible transcript", TRANSCRIPTS),
@@ -253,6 +253,7 @@ def build_menu_bar(window: QWidget, ctx: Context) -> QMenuBar:
 def fill_menu(menu: QMenu, ctx: Context, sections) -> None:
     """Fill `menu` again with `sections`' visible commands as they are now."""
     menu.clear()
+    menu.setToolTipsVisible(True)       # each command's hover text (Command.tip)
     first = True
     # Items under a heading are set in, as View's are by its radio marks (which reserve that space themselves).
     radios = any(isinstance(e, str) and e.startswith(RADIO_PREFIXES) for _header, entries in sections for e in entries)
@@ -273,6 +274,7 @@ def fill_menu(menu: QMenu, ctx: Context, sections) -> None:
             elif isinstance(entry, Submenu):
                 sub = menu.addMenu((INDENT_PAD if indent else "") + entry.title)
                 sub.setObjectName("submenu:" + entry.title.lower())
+                sub.setToolTipsVisible(True)
                 commands = _visible(ctx, expand(ctx, entry.ids))
                 for command in commands:
                     _add_command(sub, ctx, command)
@@ -339,6 +341,7 @@ class _DangerItem(QLabel):
 
 def _add_danger_command(menu: QMenu, ctx: Context, command, title: str, indent: bool = False) -> QAction:
     item = _DangerItem(title, indent)
+    item.setToolTip(command.tip_text(ctx))
     action = QWidgetAction(menu)
     action.setDefaultWidget(item)
     action.setText(title)
@@ -371,6 +374,7 @@ def _add_command(menu: QMenu, ctx: Context, command, title: Optional[str] = None
     title = (INDENT_PAD + title) if indent else title
     action = menu.addAction(f"{title}\t{key}" if key else title)
     action.setObjectName(command.id)
+    action.setToolTip(command.tip_text(ctx))
     action.setMenuRole(MENU_ROLES.get(command.id, QAction.MenuRole.NoRole))
     action.setEnabled(command.enabled(ctx))
     if command.id.startswith(RADIO_PREFIXES):

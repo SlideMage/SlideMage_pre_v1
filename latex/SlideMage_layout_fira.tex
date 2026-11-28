@@ -54,9 +54,43 @@
 
 \cs_new_protected:Nn \__SM_if_fonts_available:nnn
   {
-    \int_zero:N \g__SM_fonts_not_found_int
-    \clist_map_function:nN { #1 } \__SM_check_font:n
-    \int_compare:nTF { \g__SM_fonts_not_found_int = 0 } { #2 } { #3 }
+    \tl_if_empty:NTF \g__SM_fira_path_tl
+      {
+        \int_zero:N \g__SM_fonts_not_found_int
+        \clist_map_function:nN { #1 } \__SM_check_font:n
+        \int_compare:nTF { \g__SM_fonts_not_found_int = 0 } { #2 } { #3 }
+      }
+      { #2 }
+  }
+
+% The framework's own copy of the Fira files (fonts/fira/ next to this file, latex/fonts/fira/README.md), used when
+% the TeX distribution has no Fira Sans (or \SMBundledFiraOverride is defined, for tests): its folder, with forward
+% slashes and a trailing one, becomes the Path of exactly these seven fonts (fontspec's per-font default features),
+% so every \setsansfont and \newfontfamily below stays as it is. Empty while the distribution's Fira is used. A TeX
+% installation without the large font collections (Debian's texlive-fonts-extra) then still typesets in Fira.
+\tl_new:N \g__SM_fira_path_tl
+\cs_new_protected:Nn \__SM_use_bundled_fira:
+  {
+    \tl_gset:Ne \g__SM_fira_path_tl
+      {
+        \lua_now:e
+          {
+            local~p = kpse.find_file("fonts/fira/FiraSans-Light.otf", "tex")
+            if~p~then~tex.sprint(-2, (p:gsub(string.char(92), "/"):gsub("[^/]*$", "")))~end
+          }
+      }
+    \tl_if_empty:NF \g__SM_fira_path_tl
+      {
+        \use:e
+          {
+            \exp_not:N \defaultfontfeatures
+              [
+                FiraSans-Light.otf, FiraSans-LightItalic.otf, FiraSans-Regular.otf, FiraSans-Italic.otf,
+                FiraMono-Regular.otf, FiraMono-Medium.otf, FiraMono-Bold.otf
+              ]
+              { Path = \g__SM_fira_path_tl }
+          }
+      }
   }
 
 % Text and code fonts. fontspec loads with no-math, so that the sans font is in
@@ -66,6 +100,9 @@
     \@ifpackageloaded { fontspec }
       { \PassOptionsToPackage { no-math } { fontspec } }
       { \RequirePackage [ no-math ] { fontspec } }
+    \cs_if_exist:NTF \SMBundledFiraOverride
+      { \__SM_use_bundled_fira: }
+      { \fontspec_font_if_exist:nF { FiraSans-Light.otf } { \__SM_use_bundled_fira: } }
     \__SM_if_fonts_available:nnn
       {
         FiraSans-Light.otf, FiraSans-LightItalic.otf,

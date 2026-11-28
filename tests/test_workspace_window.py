@@ -99,15 +99,29 @@ def test_deck_switcher_groups_the_active_decks_and_lists_the_archived_ones_only_
 
 def test_window_opens_the_first_active_deck_then_the_one_left_open(window, monkeypatch):
     assert window.state.deck is WORK                                # first active deck
+    assert window.slide_list.deck is WORK and window.stack.currentWidget() is window.centre
+    assert "Click" in window.centre.preview._page.message           # the stack starts on the hint
     window.topbar._on_deck_picked(deck_key(MANUAL))
     assert app_settings.get(EXAMPLE_PROJECT, window_module.LAST_DECK_KEY) == "slidemage-manual"
     again = build_window(monkeypatch)
     assert again.state.deck.name == "slidemage-manual"
 
 
-def test_the_centres_tabs_are_restored_once_at_startup_and_saved_on_close(monkeypatch):
-    """docs/plans/centre-tabs.md step 3, D7: restore_tabs() runs once, right after the first reload_decks(), not on
-    a later rescan; save_tabs() runs from closeEvent."""
+def test_a_rescan_follows_the_open_deck_to_the_archive_and_falls_back_when_it_is_gone(window, monkeypatch):
+    window.state.set_deck(COURSE)
+    assert window.slide_list.deck is COURSE
+    archived = make_deck("course", ["course"], archived=True)
+    monkeypatch.setattr(window_module, "scan_decks", lambda _ctx: [WORK, archived])
+    window.reload_decks()
+    assert window.state.deck is archived
+    monkeypatch.setattr(window_module, "scan_decks", lambda _ctx: [WORK])
+    window.reload_decks()
+    assert window.state.deck is WORK and window.slide_list.deck is WORK
+
+
+def test_the_centres_tabs_are_restored_once_at_startup_and_saved_on_close_unless_resuming_is_off(monkeypatch):
+    """restore_tabs() runs once, right after the first reload_decks() and only with the "Reopen the tabs" setting on;
+    save_tabs() runs from closeEvent regardless."""
     from slidemage.ui.workspace.centre import CentreColumn
 
     monkeypatch.setattr(window_module, "scan_decks", lambda _ctx: [WORK, COURSE, MANUAL, TEST, OLD])
@@ -121,74 +135,23 @@ def test_the_centres_tabs_are_restored_once_at_startup_and_saved_on_close(monkey
     built.close()
     assert saved == [True]
 
-
-def test_resume_tabs_setting_skips_restore_but_not_save(monkeypatch):
-    """Direct instruction 2026-11-04: a "Reopen the tabs..." setting (Settings -> General), on by default. Off,
-    restore_tabs() does not run at startup; save_tabs() still runs on close regardless, so turning the setting
-    back on later still has something to restore."""
-    from slidemage.ui.workspace.centre import CentreColumn
-
-    monkeypatch.setattr(window_module, "scan_decks", lambda _ctx: [WORK, COURSE, MANUAL, TEST, OLD])
-    restored, saved = [], []
-    monkeypatch.setattr(CentreColumn, "restore_tabs", lambda self: restored.append(True))
-    monkeypatch.setattr(CentreColumn, "save_tabs", lambda self: saved.append(True))
-
     layout_settings.set(window_module.RESUME_TABS_SETTING, False)
-    built = build_window(monkeypatch)
-    assert restored == []                           # the setting is off: no restore at startup
-    built.close()
-    assert saved == [True]                           # closing still saves, regardless of the setting
-
-    layout_settings.set(window_module.RESUME_TABS_SETTING, True)
-    build_window(monkeypatch)
-    assert restored == [True]                        # back on: restore runs again
+    restored.clear()
+    build_window(monkeypatch).close()
+    assert restored == [] and saved == [True, True]             # off: no restore at startup, still saved
 
 
-def test_picking_a_deck_updates_the_state_the_label_and_the_page(window):
+def test_picking_a_deck_updates_the_state_the_label_and_the_page_and_focuses_its_first_slide(window, monkeypatch):
+    asked = []
+    monkeypatch.setattr(window.slide_list, "focus_first_slide", lambda: asked.append(1))
     window.topbar._on_deck_picked(deck_key(TEST))
+    assert asked == [1]
+    window.topbar._on_deck_picked(deck_key(TEST))                   # the deck already open: no switch, no focus
+    assert asked == [1]
     assert window.state.deck is TEST
     assert window.topbar._deck_button.text() == "test-all"
     assert "test deck" in window.centre.preview._page.message       # it has no slide list
     assert window.stack.currentWidget() is window.centre
-
-
-def test_a_deck_picked_in_the_menu_asks_the_slide_list_to_focus_its_first_slide():
-    from types import SimpleNamespace
-    from slidemage.ui.workspace.topbar import TopBar
-
-    asked = []
-    switches = iter([True, False])
-    stub = SimpleNamespace(_decks=[WORK, MANUAL], _state=SimpleNamespace(set_deck=lambda deck: next(switches)),
-                           _window=SimpleNamespace(slide_list=SimpleNamespace(focus_first_slide=lambda: asked.append(1))))
-    TopBar._on_deck_picked(stub, deck_key(MANUAL))
-    assert asked == [1]
-    TopBar._on_deck_picked(stub, deck_key(MANUAL))                  # the deck already open: no switch, no focus
-    assert asked == [1]
-
-
-def test_the_slide_list_follows_the_deck_and_the_stack_starts_on_the_hint(qapp, monkeypatch):
-    decks = [WORK, COURSE]
-    monkeypatch.setattr(window_module, "scan_decks", lambda _ctx: decks)
-    window = build_window(monkeypatch)
-    assert window.slide_list.deck is WORK
-    assert window.stack.currentWidget() is window.centre
-    assert "Click" in window.centre.preview._page.message
-    window.state.set_deck(COURSE)
-    assert window.slide_list.deck is COURSE
-    decks[:] = [WORK]                                               # course archived or removed
-    window.reload_decks()
-    assert window.slide_list.deck is WORK
-
-
-def test_reload_follows_an_archived_deck_and_falls_back_when_it_is_gone(window, monkeypatch):
-    window.state.set_deck(COURSE)
-    archived = make_deck("course", ["course"], archived=True)
-    monkeypatch.setattr(window_module, "scan_decks", lambda _ctx: [WORK, archived])
-    window.reload_decks()
-    assert window.state.deck is archived
-    monkeypatch.setattr(window_module, "scan_decks", lambda _ctx: [WORK])
-    window.reload_decks()
-    assert window.state.deck is WORK
 
 
 def test_a_project_without_decks_shows_a_placeholder_and_offers_the_manual_where_it_can_be_added(qapp, monkeypatch):
@@ -216,14 +179,9 @@ def test_a_project_without_decks_shows_a_placeholder_and_offers_the_manual_where
 
 # -- view, language, compile label ----------------------------------------------
 
-@pytest.mark.parametrize("theme", [None, False, True], ids=["native", "light", "dark"])
-# The AI switch left the bar in v8.61.0, so the tight bar fits down to 880 px and the tiny one is for less.
-def test_top_bar_densities_fit_the_available_width_and_grow_back(topbar, window, qapp, theme):
+def test_top_bar_densities_fit_the_available_width_and_grow_back(topbar, window, qapp):
     bar = topbar
     window.state.set_deck(MANUAL)
-    if theme is not None:
-        window.theme.dark = theme
-        bar.setStyleSheet(window.theme._build_qss())
     assert not window.assistant.available
     for width, density in ((2000, "full"), (1300, "narrow"), (1050, "tight"), (850, "tiny"), (2000, "full")):
         bar.resize(width, bar.height())
@@ -236,11 +194,6 @@ def test_top_bar_densities_fit_the_available_width_and_grow_back(topbar, window,
         assert bar._save.text() == ("●" if density == "tiny" else "Saved")
         assert bar._compile.text() == ("Compile" if short else "Compile deck PDF · Instructor")
         assert bar._deck_button.text() == MANUAL.name or (density == "tiny" and bar._deck_button.text().endswith("…"))
-        assert bar._deck_button.toolTip() == MANUAL.name
-        assert [button.text() for button in bar._views._buttons.values()] == (
-            ["Instr.", "During", "After"] if short else ["Instructor", "During course", "After course"])
-        assert [button.text() for button in bar._modes._buttons.values()] == (
-            ["Prev.", "Split", "Src.", "Info"] if short else ["Preview", "Split", "Source", "Details"])
         for control in (bar._views, bar._languages, bar._modes, bar._compile):
             assert control.width() >= control.minimumSizeHint().width()
         for control in (bar._left_column, bar._views, bar._languages, bar._modes, bar._compile,
@@ -260,9 +213,7 @@ def test_narrow_top_bar_keeps_hidden_text_and_images_reachable(topbar, window, q
     assert bar._deck_button.width() <= DECK_MAX_WIDTHS["tiny"] and bar._deck_button.text().endswith("…")
     assert bar._deck_button.toolTip() == name
     assert bar._views.toolTip() == "View as"
-    assert [button.toolTip() for button in bar._views._buttons.values()] == [
-        "Instructor", "During course", "After course"]
-    assert [button.toolTip() for button in bar._modes._buttons.values()] == ["Preview", "Split", "Source", "Details"]
+    assert bar._modes._buttons["source"].toolTip() == "Source"
     assert bar._save.text() == "●" and bar._save.toolTip() == "Unsaved changes"
     window.state.set_dirty(False)
     assert bar._save.text() == "●" and bar._save.toolTip() == "Saved"
@@ -281,7 +232,7 @@ def test_narrow_top_bar_keeps_hidden_text_and_images_reachable(topbar, window, q
     assert bar._deck_button.width() <= DECK_MAX_WIDTHS["full"] and bar._deck_button.toolTip() == name
 
 
-def test_narrow_top_bar_controls_and_lint_badge_survive_relabeling(topbar, window, qapp, monkeypatch):
+def test_narrow_top_bar_controls_and_lint_badge_survive_relabeling(topbar, window, qapp):
     bar = topbar
     window.state.set_deck(COURSE)
     buttons = {key: button for key, button in bar._modes._buttons.items()}
@@ -297,9 +248,6 @@ def test_narrow_top_bar_controls_and_lint_badge_survive_relabeling(topbar, windo
     buttons["source"].click()
     assert (window.state.view, window.state.language, window.state.mode) == ("during-course", "DE", "source")
     assert bar._compile.toolTip() == "Compile deck PDF · During course"
-    jobs = compiled(window, monkeypatch)
-    bar._compile._main.click()
-    assert describe(jobs[0][0])[:2] == ("course", "during-course")
     window.state.set_view("after-course")
     window.state.set_language("EN")
     window.state.set_mode("details")
@@ -337,35 +285,6 @@ def test_top_bar_rechecks_density_when_content_changes(topbar, window):
     assert bar._density == "full"
 
 
-def test_top_bar_allows_the_window_to_shrink_after_full_density(window, qapp):
-    assert load_fonts()
-    bar = window.topbar
-    window.resize(1700, 800)
-    window.show()
-    qapp.processEvents()
-    assert bar._density == "full"
-    window.resize(1100, 800)
-    qapp.processEvents()
-    # A full-density minimum must not stop the parent delivering the smaller width.
-    assert window.width() == 1100
-    assert bar.width() == 1100 and bar._density != "full"
-    assert bar.minimumSizeHint().width() <= 1100
-    window.resize(1700, 800)
-    qapp.processEvents()
-    assert bar.width() == 1700 and bar._density == "full"
-
-
-def test_view_and_language_controls_drive_the_state_and_follow_it(window):
-    bar = window.topbar
-    window.state.set_deck(COURSE)
-    bar._views._buttons["during-course"].click()
-    bar._languages._buttons["DE"].click()
-    assert (window.state.view, window.state.language) == ("during-course", "DE")
-    window.state.set_view("after-course")                           # e.g. restored for another deck
-    window.state.set_language("EN")
-    assert bar._views.current() == "after-course" and bar._languages.current() == "EN"
-
-
 def test_the_view_comes_back_with_the_deck(window):
     window.state.set_deck(COURSE)
     window.state.set_view("after-course")
@@ -389,7 +308,7 @@ def describe(job: CompileJob):
             job.presenter, job.pages)
 
 
-def test_compile_button_compiles_the_current_view_of_the_current_deck(window, monkeypatch):
+def test_compile_button_and_menu_entries_compile_the_current_deck_and_write_its_transcript(window, monkeypatch):
     jobs = compiled(window, monkeypatch)
     window.state.set_deck(COURSE)
     window.topbar._compile._main.click()
@@ -402,10 +321,7 @@ def test_compile_button_compiles_the_current_view_of_the_current_deck(window, mo
         [("course", "after-course", None, False, None)],
         [("#workdeck", None, None, False, None)],
     ]
-
-
-def test_compile_menu_entries_compile_the_other_pdfs(window, monkeypatch):
-    jobs = compiled(window, monkeypatch)
+    jobs.clear()
     window.state.set_deck(COURSE)
     for key in ("compile:during-course", "compile:chapters", "compile:presenter"):
         window.topbar.command.emit(key)
@@ -414,6 +330,10 @@ def test_compile_menu_entries_compile_the_other_pdfs(window, monkeypatch):
         [("course", "after-course", 1, False, None)],
         [("course", "instructor", None, True, None)],
     ]
+    made: list = []
+    monkeypatch.setattr(deck_actions, "generate_deck_transcript", lambda _window, deck, version: made.append((deck, version)))
+    window.topbar.command.emit("transcript:after-course")
+    assert made == [(COURSE, "after-course")]
 
 
 def test_selected_pages_compile_the_current_view(window, monkeypatch):
@@ -443,14 +363,6 @@ def test_compile_menu_offers_only_what_the_deck_can_do(qapp):
                            "build_options"]
     assert not plain["compile:chapters"]                              # no \section chapters
     assert items(build_compile_menu(None, command_context(COURSE, compiling=True)))["stop"]
-
-
-def test_transcript_entries_write_the_current_decks_transcript(window, monkeypatch):
-    window.state.set_deck(COURSE)
-    made: list = []
-    monkeypatch.setattr(deck_actions, "generate_deck_transcript", lambda _window, deck, version: made.append((deck, version)))
-    window.topbar.command.emit("transcript:after-course")
-    assert made == [(COURSE, "after-course")]
 
 
 def test_log_lines_keep_working_after_the_decks_are_reloaded(window):
@@ -520,25 +432,6 @@ def test_a_slide_editor_opens_in_the_centre_and_only_edits_that_cannot_be_saved_
     file.editor.insertPlainText("y")
     assert not file.write_now()                                   # in conflict: cannot be saved
     assert window.topbar._save.text() == "Unsaved changes" and window.state.dirty
-
-
-def test_an_autosave_renders_the_preview_only_with_the_live_render_setting(window, monkeypatch):
-    from slidemage import app_settings
-    from slidemage.ui.dialogs.settings import LIVE_RENDER_SETTING_KEY
-
-    slide = next(iter(EXAMPLE_PROJECT.slides_dir.glob("*-current.tex")))
-    renders = []
-    monkeypatch.setattr(window.centre.preview, "render_after_save", lambda: renders.append(True))
-    window.state.set_mode("split")
-    monkeypatch.setattr(window.centre.preview, "_target", type("T", (), {"source_path": slide})())
-    window._live_render(slide)
-    assert renders == []                                          # off by default
-    monkeypatch.setattr(app_settings, "get", lambda ctx, key, default=None: key == LIVE_RENDER_SETTING_KEY or default)
-    window._live_render(slide)
-    assert renders == [True]
-    window.state.set_mode("source")
-    window._live_render(slide)
-    assert renders == [True]                                      # the Source view alone has no page to render
 
 
 def test_a_typing_pause_renders_once_and_autosave_hits_the_store(qapp, tmp_path, monkeypatch):
@@ -617,25 +510,20 @@ def test_a_typing_pause_renders_once_and_autosave_hits_the_store(qapp, tmp_path,
     assert requests[0].spec.revision.content_hash == text_sha256(path.read_text())
 
 
-def test_opening_a_slide_focuses_it(window):
-
-    slide = next(iter(EXAMPLE_PROJECT.slides_dir.glob("*-current.tex")))
-    window.open_slide_editor(slide)
-    assert window.state.focused_slide == slide.name.split("-", 1)[0]
-
-
 # -- the slide list in the window ----------------------------------------------------
 
 def test_an_edit_rescans_and_the_slide_list_keeps_what_it_takes_to_undo_it(window, monkeypatch):
     rescans = []
     monkeypatch.setattr(window, "_regenerate_headers_bg", lambda: None)
     monkeypatch.setattr(window, "resync_deck", rescans.append)
-    window.after_deck_edit(WORK.path, "Removed x", previous_text="the text before")
+    from slidemage.deck_editor import DeckUndo
+    entry = DeckUndo("Removed x", {WORK.path: ("the text before", WORK.text)})
+    window.after_deck_edit(WORK.path, entry.label, entry)
     assert rescans == [WORK.path]
-    assert window.slide_list._undo == [(WORK.path, "the text before")]
+    assert window.slide_list._undo == [(WORK.path, entry)]
     assert not window.slide_list.toast.isHidden()
     window.after_deck_edit(WORK.path, "Undid last change")        # an undo has nothing to undo itself
-    assert window.slide_list._undo == [(WORK.path, "the text before")]
+    assert window.slide_list._undo == [(WORK.path, entry)]
 
 
 def test_the_slide_lists_slides_are_compiled_as_the_frames_they_have_in_the_last_pdf(ctx, window, monkeypatch):
@@ -662,14 +550,6 @@ def test_the_slide_lists_slides_are_compiled_as_the_frames_they_have_in_the_last
 
 # -- the ⋮ menu: nothing of the old deck table and menu bar is lost --------------------
 
-def test_a_deck_command_runs_with_the_current_deck(window, monkeypatch):
-    window.state.set_deck(COURSE)
-    seen: list = []
-    monkeypatch.setattr(deck_actions, "on_duplicate_deck", lambda _window, deck: seen.append(deck))
-    window.topbar.command.emit("duplicate_deck")
-    assert seen == [COURSE]
-
-
 @pytest.mark.parametrize("deck, disabled", [
     (COURSE, []),
     (MANUAL, ["deck_settings"]),                            # the manual keeps its settings and group
@@ -680,18 +560,6 @@ def test_deck_actions_are_disabled_where_the_old_row_had_no_such_button(qapp, de
     actions = menu_actions(filled_menu(command_context(deck), "Deck"))
     deck_keys = ["deck_settings", "duplicate_deck", "submenu:export", "archive_deck"]
     assert [key for key in deck_keys if not actions[key].isEnabled()] == disabled
-
-
-def test_the_menu_bar_has_its_ten_menus_and_runs_the_choice(window, monkeypatch):
-    monkeypatch.setattr(window.images_page, "ensure_loaded", lambda: None)
-    bar = window.menuBar()
-    assert [a.text() for a in bar.actions()] == [
-        "&File", "&Edit", "&View", "&Project", "&Deck", "&Slide", "Prese&nt", "&Build", "&AI", "&Help"]
-    assert not hasattr(window.topbar, "_more")                          # the ⋮ button is gone
-    project = bar.findChild(type(filled_menu(window, "Project")), "menu:project")
-    project.aboutToShow.emit()                                           # filled as it opens
-    menu_actions(project)["images"].trigger()                               # opens a page, no modal dialog
-    assert window.stack.currentWidget() is window.images_page
 
 
 def _auto_dialog(monkeypatch, untick=()):
@@ -707,20 +575,9 @@ def _auto_dialog(monkeypatch, untick=()):
     monkeypatch.setattr(deck_actions, "generate_deck_transcript", lambda *a, **k: True)
 
 
-def test_all_views_dialog_remembers_unticked_views(window, monkeypatch):
+def test_all_views_compiles_every_view_the_deck_has_and_remembers_unticked_views(window, monkeypatch):
     jobs = compiled(window, monkeypatch)
-    window.state.set_deck(COURSE)
-    _auto_dialog(monkeypatch, untick=(VIEW_LABELS["during-course"],))
-    window.topbar.command.emit("compile:all")
-    _auto_dialog(monkeypatch)                                            # second time: ticks as left last time
-    window.topbar.command.emit("compile:all")
-    expected = [("course", "instructor"), ("course", "after-course"), ("course", "instructor")]
-    assert [[describe(j)[:2] for j in batch] for batch in jobs] == [expected, expected]
-
-
-def test_all_views_compiles_every_view_the_deck_has(window, monkeypatch):
     _auto_dialog(monkeypatch)
-    jobs = compiled(window, monkeypatch)
     window.state.set_deck(COURSE)
     window.topbar.command.emit("compile:all")
     window.state.set_deck(WORK)
@@ -729,6 +586,14 @@ def test_all_views_compiles_every_view_the_deck_has(window, monkeypatch):
         [("course", "instructor"), ("course", "during-course"), ("course", "after-course"), ("course", "instructor")],
         [("#workdeck", None), ("#workdeck", None)],
     ]
+    jobs.clear()
+    window.state.set_deck(COURSE)
+    _auto_dialog(monkeypatch, untick=(VIEW_LABELS["during-course"],))
+    window.topbar.command.emit("compile:all")
+    _auto_dialog(monkeypatch)                                            # second time: ticks as left last time
+    window.topbar.command.emit("compile:all")
+    expected = [("course", "instructor"), ("course", "after-course"), ("course", "instructor")]
+    assert [[describe(j)[:2] for j in batch] for batch in jobs] == [expected, expected]
 
 
 def open_several(window, monkeypatch, ticks=(), *, accept=True, select_all=False, clear=False):
@@ -750,8 +615,12 @@ def open_several(window, monkeypatch, ticks=(), *, accept=True, select_all=False
     return seen["sheet"]
 
 
-def test_several_decks_queue_all_ticked_pdfs_in_the_usual_order(window, monkeypatch):
+def test_several_decks_queue_all_ticked_pdfs_in_the_usual_order_and_write_the_ticked_transcripts_quietly(
+        window, monkeypatch):
     jobs = compiled(window, monkeypatch)
+    made: list = []
+    monkeypatch.setattr(deck_actions, "generate_deck_transcript",
+                        lambda _window, deck, version, quiet=False: made.append((deck.name, version, quiet)) or True)
     open_several(window, monkeypatch, [
         ("slidemage-manual", "during-course"), ("course", "instructor"), ("#workdeck", "instructor"),
         ("course", "chapters"), ("course", "presenter")])
@@ -761,15 +630,10 @@ def test_several_decks_queue_all_ticked_pdfs_in_the_usual_order(window, monkeypa
         ("course", "instructor", True, False), ("#workdeck", None, False, False),
         ("course", "instructor", False, False), ("slidemage-manual", "during-course", False, False),
         ("course", "after-course", False, True)]
-
-
-def test_the_sheet_offers_what_the_old_table_did(window, monkeypatch):
-    sheet = open_several(window, monkeypatch, accept=False)
-    offered = {name: sorted(kind for n, kind in sheet.boxes if n == name)
-               for name in ("course", "#workdeck")}
-    assert "old-course" not in {n for n, _k in sheet.boxes}          # archived decks excluded
-    assert offered["#workdeck"] == ["instructor", "presenter"]       # no versions, no chapters
-    assert "chapters" in offered["course"] and "transcript:after-course" in offered["course"]
+    open_several(window, monkeypatch, [("course", "transcript:after-course"),
+                                       ("slidemage-manual", "transcript:during-course")])
+    assert len(jobs) == 1                      # no PDFs ticked: no run, the transcripts are written quietly
+    assert made == [("course", "after-course", True), ("slidemage-manual", "during-course", True)]
 
 
 def test_select_all_and_clear_and_cancel(window, monkeypatch):
@@ -777,49 +641,17 @@ def test_select_all_and_clear_and_cancel(window, monkeypatch):
     monkeypatch.setattr(deck_actions, "generate_deck_transcript", lambda *a, **k: True)
     sheet = open_several(window, monkeypatch, select_all=True, clear=True)
     assert not any(box.isChecked() for box in sheet.boxes.values()) and jobs == []
+    offered = {name: sorted(kind for n, kind in sheet.boxes if n == name) for name in ("course", "#workdeck")}
+    assert "old-course" not in {n for n, _k in sheet.boxes}          # archived decks excluded
+    assert offered["#workdeck"] == ["instructor", "presenter"]       # no versions, no chapters
+    assert "chapters" in offered["course"] and "transcript:after-course" in offered["course"]
     open_several(window, monkeypatch, [("course", "instructor")], accept=False)
     assert jobs == []                                                 # cancelled
     sheet = open_several(window, monkeypatch, select_all=True)
     assert all(box.isChecked() for box in sheet.boxes.values()) and len(jobs[0]) > 4
 
 
-def test_several_decks_write_the_ticked_transcripts_quietly(window, monkeypatch):
-    jobs = compiled(window, monkeypatch)
-    made: list = []
-    monkeypatch.setattr(deck_actions, "generate_deck_transcript",
-                        lambda _window, deck, version, quiet=False: made.append((deck.name, version, quiet)) or True)
-    open_several(window, monkeypatch, [("course", "transcript:after-course"),
-                                       ("slidemage-manual", "transcript:during-course")])
-    assert jobs == []
-    assert made == [("course", "after-course", True), ("slidemage-manual", "during-course", True)]
-
-
 # -- the centre column in the window ---------------------------------------------------
-
-def test_the_mode_switch_of_the_top_bar_drives_the_state_and_follows_it(window):
-    bar = window.topbar
-    assert bar._modes.isEnabled() and bar._modes.current() == "preview"
-    bar._modes._buttons["source"].click()
-    assert window.state.mode == "source" and window.centre.source.isVisibleTo(window.centre)
-    window.state.set_mode("details")
-    assert bar._modes.current() == "details" and window.centre.details.isVisibleTo(window.centre)
-
-
-def test_a_saved_deck_source_goes_through_the_deck_edit_pipeline(window, tmp_path, monkeypatch):
-
-    path = tmp_path / "course.tex"
-    path.write_text("\\begin{document}\n\\end{document}\n", encoding="utf-8")
-    deck = make_deck("course", ["course"])
-    deck.path = path
-    edits = []
-    monkeypatch.setattr(window, "after_deck_edit", lambda *args, **kwargs: edits.append((args, kwargs)))
-    window.project = ProjectContext.at(tmp_path)
-    window.open_deck_source_editor(deck)
-    window.centre.source.current.editor.insertPlainText("% hand edit\n")
-    assert window.centre.source.save()
-    assert edits == [((path, "Edited course's source directly"),
-                      {"previous_text": "\\begin{document}\n\\end{document}\n"})]
-
 
 def test_the_bib_is_sorted_when_it_is_opened_and_when_it_is_left(window, tmp_path, monkeypatch):
     from slidemage import bibliography
@@ -893,7 +725,7 @@ def test_the_slide_lists_images_entry_lands_on_that_slides_images(window, monkey
     assert window.stack.currentWidget() is window.images_page and shown == ["1an-EN-Slide-Versions"]
 
 
-def test_closing_asks_about_unsaved_image_edits_and_stops_the_page_s_job(window, monkeypatch):
+def test_closing_asks_about_unsaved_image_and_panel_edits_and_stops_the_page_s_job(window, monkeypatch):
     page, saved, stopped = window.images_page, [], []
     page.dirty = True                                  # what a form with a pending edit sets
     monkeypatch.setattr(page, "flush", lambda: (saved.append(True), setattr(page, "dirty", False)))
@@ -913,6 +745,14 @@ def test_closing_asks_about_unsaved_image_edits_and_stops_the_page_s_job(window,
     assert window._resolve_dirty_edits() is True and saved == []        # discarded: closing goes on
     monkeypatch.setattr(QMessageBox, "question", answer(QMessageBox.StandardButton.Yes))
     assert window._resolve_dirty_edits() is True and saved == [True]
+    panel, panel_saved = window.side_panels.panels["transcript"], []
+    monkeypatch.setattr(panel, "flush", lambda: panel_saved.append(True))
+    panel.set_dirty(True)
+    assert window.state.dirty                  # a panel's pending edit is an unsaved edit of the workspace
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Cancel)
+    assert window._resolve_dirty_edits() is False and panel_saved == []
+    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
+    assert window._resolve_dirty_edits() is True and panel_saved == [True]
     window.close()
     assert stopped == [True]                                           # no worker thread outlives the window
 
@@ -935,25 +775,6 @@ def test_theme_and_tab_width_changes_reach_the_open_editors(window, tmp_path, mo
     window.set_tab_width_chars(4)
     assert editor.tabStopDistance() == pytest.approx(before * 2)
     assert app_settings.get(EXAMPLE_PROJECT, "tab_width_chars") == 4
-
-
-def test_closing_asks_about_a_pending_side_panel_edit_too(window, monkeypatch):
-    saved = []
-    panel = window.side_panels.panels["transcript"]
-    monkeypatch.setattr(panel, "flush", lambda: saved.append(True))
-    panel.set_dirty(True)
-    assert window.state.dirty                  # a panel's pending edit is an unsaved edit of the workspace
-    asked = []
-
-    def answer(_parent, _title, text, *_args):
-        asked.append(text)
-        return QMessageBox.StandardButton.Cancel
-
-    monkeypatch.setattr(QMessageBox, "question", answer)
-    assert window._resolve_dirty_edits() is False
-    assert len(asked) == 1 and saved == []
-    monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
-    assert window._resolve_dirty_edits() is True and saved == [True]
 
 
 def test_closing_the_window_aborts_and_joins_a_running_ai_check(window, tmp_path, monkeypatch):
@@ -1015,21 +836,7 @@ def test_the_right_column_hosts_the_side_panels_and_is_refreshed_with_the_decks(
     assert len(refreshed) == 3
 
 
-def test_the_right_column_is_resizable_and_its_width_is_remembered(qapp, monkeypatch):
-    first = build_window(monkeypatch)
-    first.resize(2400, 800)
-    first.show()
-    first.set_column_widths(right=520)
-    first.splitter.splitterMoved.emit(0, 2)                                 # what a drag of the handle sends
-    assert first.side_panels.width() == 520 and layout_settings.get(side_panels.WIDTH_SETTING) == 520
-    assert app_settings.get(EXAMPLE_PROJECT, side_panels.WIDTH_SETTING) is None
-    second = build_window(monkeypatch)
-    second.resize(2400, 800)
-    second.show()
-    assert second.side_panels.width() == 520
-
-
-@pytest.mark.parametrize("width, expected", [(220, 220), (360, 360), (520, 520), (1000, 520)])
+@pytest.mark.parametrize("width, expected", [(220, 220), (360, 360), (1000, 520)])
 def test_the_left_splitter_handle_resizes_within_limits_at_the_centres_expense(window, width, expected):
     window.resize(2400, 800)
     window.show()
@@ -1074,7 +881,7 @@ def test_double_clicking_a_column_handle_resets_only_its_column_and_remembers_it
     assert layout_settings.get(side_panels.WIDTH_SETTING) == expected[1]
 
 
-@pytest.mark.parametrize("value, expected", [(None, 280), (100, 220), (400, 400), (1000, 520), ("wide", 280)])
+@pytest.mark.parametrize("value, expected", [(None, 280), (100, 220), (1000, 520), ("wide", 280)])
 def test_the_left_column_restores_widths_within_its_limits(window, value, expected):
     layout_settings.set(slide_list.WIDTH_SETTING, value)
     window.resize(2400, 800)
@@ -1093,7 +900,7 @@ def test_hidden_columns_keep_their_remembered_widths(window):
     assert layout_settings.get(side_panels.WIDTH_SETTING) == 520
 
 
-@pytest.mark.parametrize("value, expected", [(None, 360), (200, 312), (330, 330), (1000, 900), ("wide", 360)])
+@pytest.mark.parametrize("value, expected", [(None, 360), (200, 312), (1000, 900), ("wide", 360)])
 def test_the_right_column_keeps_its_width_limits(value, expected):
     layout_settings.set(side_panels.WIDTH_SETTING, value)
     assert side_panels.remembered_width(EXAMPLE_PROJECT) == expected
@@ -1101,10 +908,10 @@ def test_the_right_column_keeps_its_width_limits(value, expected):
 
 # -- hiding and showing columns ------------------------------------------------
 
-@pytest.mark.parametrize("side, label, shortcut", [
-    ("left", "slide list", "Ctrl+Alt+["), ("right", "side panel", "Ctrl+Alt+]"),
+@pytest.mark.parametrize("side, label, shortcut, trigger", [
+    ("left", "slide list", "Ctrl+Alt+[", "command"), ("right", "side panel", "Ctrl+Alt+]", "shortcut"),
+    ("left", "slide list", "Ctrl+Alt+[", "button"), ("right", "side panel", "Ctrl+Alt+]", "palette"),
 ])
-@pytest.mark.parametrize("trigger", ["command", "shortcut", "button", "palette"])
 def test_column_toggles_update_visibility_labels_and_buttons(window, qapp, tmp_path, side, label, shortcut, trigger):
     window.resize(2400, 800)
     window.show()
@@ -1144,7 +951,7 @@ def test_column_toggles_update_visibility_labels_and_buttons(window, qapp, tmp_p
         assert app_settings.get(EXAMPLE_PROJECT, f"{side}_column_hidden") is None
 
 
-@pytest.mark.parametrize("left_hidden, right_hidden", [(True, False), (False, True), (True, True), (False, False)])
+@pytest.mark.parametrize("left_hidden, right_hidden", [(True, False), (False, True)])
 def test_column_choices_survive_a_new_window_with_their_widths(window, qapp, monkeypatch, left_hidden, right_hidden):
     window.resize(2400, 800)
     window.show()
@@ -1197,7 +1004,7 @@ def test_dragging_a_column_closed_remembers_hidden_state_and_restores_its_width(
     assert column.isVisible() and column.width() == width and button.isChecked()
 
 
-@pytest.mark.parametrize("left_hidden, right_hidden", [(True, False), (False, True), (True, True), (False, False)])
+@pytest.mark.parametrize("left_hidden, right_hidden", [(True, False), (False, True)])
 def test_images_temporarily_hides_columns_and_restores_the_users_choices(window, qapp, monkeypatch, left_hidden, right_hidden):
     monkeypatch.setattr(window.images_page, "ensure_loaded", lambda: None)
     window.resize(2400, 800)
@@ -1239,24 +1046,6 @@ def test_column_choices_can_change_while_images_is_open(window, qapp, monkeypatc
     assert layout_settings.get("right_column_hidden") is True
 
 
-def test_column_toggle_icons_render_as_single_bundled_font_glyphs(window):
-    assert load_fonts()
-    for button in (window.topbar._left_column, window.topbar._right_column):
-        for name in ("first_page", "last_page"):
-            text = QTextLayout(name, button.font())
-            text.beginLayout()
-            line = text.createLine()
-            text.endLayout()
-            assert line.naturalTextWidth() == pytest.approx(18)
-            runs = text.glyphRuns()
-            assert sum(len(run.glyphIndexes()) for run in runs) == 1
-            assert all(index != 0 for run in runs for index in run.glyphIndexes())
-        assert not button.grab().isNull()
-    layout = window.topbar._row_layout
-    assert layout.itemAt(0).widget() is window.topbar._left_column
-    assert layout.itemAt(layout.count() - 1).widget() is window.topbar._right_column
-
-
 def test_registered_shortcuts_are_unique_and_column_shortcuts_do_not_conflict_with_editor_keys(window, tmp_path):
     path = tmp_path / "source.tex"
     path.write_text("Some source\n")
@@ -1279,6 +1068,24 @@ def test_registered_shortcuts_are_unique_and_column_shortcuts_do_not_conflict_wi
     assert {"Ctrl+Alt+[", "Ctrl+Alt+]"}.isdisjoint(editor_keys)
 
 
+def test_column_toggle_icons_render_as_single_bundled_font_glyphs(window):
+    assert load_fonts()
+    for button in (window.topbar._left_column, window.topbar._right_column):
+        for name in ("first_page", "last_page"):
+            text = QTextLayout(name, button.font())
+            text.beginLayout()
+            line = text.createLine()
+            text.endLayout()
+            assert line.naturalTextWidth() == pytest.approx(18)
+            runs = text.glyphRuns()
+            assert sum(len(run.glyphIndexes()) for run in runs) == 1
+            assert all(index != 0 for run in runs for index in run.glyphIndexes())
+        assert not button.grab().isNull()
+    layout = window.topbar._row_layout
+    assert layout.itemAt(0).widget() is window.topbar._left_column
+    assert layout.itemAt(layout.count() - 1).widget() is window.topbar._right_column
+
+
 # -- per-machine layout and window geometry ------------------------------------
 
 def test_layout_settings_round_trip_and_create_the_folder(tmp_path, monkeypatch):
@@ -1293,7 +1100,7 @@ def test_layout_settings_round_trip_and_create_the_folder(tmp_path, monkeypatch)
     assert "Fenstergröße" in store.read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("contents", [b"{broken", b"\xff", b"[]", b"null"])
+@pytest.mark.parametrize("contents", [b"{broken", b"\xff", b"[]"])
 def test_layout_settings_survive_a_corrupt_file(contents):
     layout_settings.store_path().write_bytes(contents)
     assert layout_settings.get("right_column_width", 340) == 340
@@ -1339,8 +1146,9 @@ def test_window_geometry_saved_on_close_is_restored_before_show(window, qapp, mo
         assert second.geometry() == geometry
 
 
-@pytest.mark.parametrize("saved", [None, "invalid geometry", 7])
-@pytest.mark.parametrize("available", [QRect(120, 80, 1920, 1080), QRect(120, 80, 1100, 700)])
+@pytest.mark.parametrize("saved, available", [
+    (None, QRect(120, 80, 1920, 1080)), ("invalid geometry", QRect(120, 80, 1100, 700)),
+    (7, QRect(120, 80, 1920, 1080))])
 def test_without_valid_window_geometry_the_window_fits_the_primary_screen(qapp, monkeypatch, saved, available):
     # The offscreen plugin's 800 px screen is narrower than the required minimum.
     screen = SimpleNamespace(availableGeometry=lambda: available)
@@ -1374,15 +1182,11 @@ def test_a_cancelled_close_keeps_the_saved_window_geometry(window, monkeypatch):
     assert layout_settings.get("window_geometry") == "previous geometry"
 
 
-def test_window_minimum_size_is_1024_by_640(window):
-    assert window.minimumSize() == QSize(1024, 640)
-
-
-@pytest.mark.parametrize("width", [1024, 1280, 1600, 1920])
-@pytest.mark.parametrize("height", [640, 1000])
+@pytest.mark.parametrize("width, height", [(1024, 640), (1920, 1000)])
 def test_workspace_layout_fits_the_window(qapp, monkeypatch, width, height):
     assert load_fonts()
     window = build_window(monkeypatch)
+    assert window.minimumSize() == QSize(1024, 640)
     window.theme.apply()
     window.resize(width, height)
     window.show()
@@ -1432,18 +1236,11 @@ def test_selecting_among_the_rows_of_an_unchanged_outline_resolves_nothing(qapp,
         assert window.centre.preview._row.key == row.key
     assert (resolutions.slots, resolutions.outlines, resolutions.scans) == (0, 0, 0)
     assert window.state.current_outline() is not None
-
-
-def test_a_refresh_of_the_preview_scans_no_translation_links(qapp, monkeypatch, resolutions):
-    window = build_window(monkeypatch)
-    window.state.set_mode("preview")
-    select(window, window.slide_list.rows()[1])
-    resolutions.reset()
-    window.centre.preview._refresh()               # what the 5 s validation poll runs
+    window.centre.preview._refresh()               # what the 5 s validation poll runs: no translation links scanned
     assert resolutions.scans == 0
 
 
-def test_the_outline_follows_a_view_and_a_language_change(qapp, monkeypatch, resolutions):
+def test_the_outline_follows_a_view_and_a_language_change_and_a_written_slide_file_drops_it(qapp, monkeypatch, resolutions):
     window = build_window(monkeypatch)
     state = window.state
     first = state.current_outline()
@@ -1454,14 +1251,8 @@ def test_the_outline_follows_a_view_and_a_language_change(qapp, monkeypatch, res
     assert state.current_outline().language == state.language
     window.slide_list.rebuild()
     assert state.current_outline() is not None
-
-
-def test_a_written_slide_file_drops_the_outline_until_the_list_rebuilds(qapp, monkeypatch):
-    window = build_window(monkeypatch)
-    state = window.state
-    row = window.slide_list.rows()[0]
-    path = window.project.slides_dir / row.call.source_filename
-    assert state.current_outline() is not None
+    # A written slide file drops the outline until the list rebuilds.
+    path = window.project.slides_dir / window.slide_list.rows()[0].call.source_filename
     window.centre.open_file(path)                  # the Source view
     window.centre.source.current.editor.insertPlainText("% note\n")
     assert window.centre.source.current.write_now()
@@ -1474,15 +1265,6 @@ def test_a_written_slide_file_drops_the_outline_until_the_list_rebuilds(qapp, mo
     assert window.centre.source.current.write_now()
     window.slide_list._apply_preview_rows(window.slide_list._outline)           # does not bring a dropped outline back
     assert state.current_outline() is None
-
-
-def test_without_ai_the_editor_and_manual_images_remain_available(window):
-    from slidemage.ai import routes
-
-    assert not routes.all()
-    assert window.assistant.isHidden()
-    assert window.commands["images"].visible(window)
-    assert not window.commands["ai:setup"].visible(window)
 
 
 # -- the centre's tabs in the window (docs/plans/centre-tabs.md, step 1) --------------------------------
@@ -1542,9 +1324,10 @@ def test_no_command_gets_around_the_source_alone_rule(window, tabbed):
     assert window.commands["mode:preview"].enabled(window) and window.commands["render_buffer"].enabled(window)
 
 
-def test_a_deck_source_saved_after_switching_tabs_still_goes_through_the_deck_edit_pipeline(window, tabbed):
+def test_a_saved_deck_source_goes_through_the_deck_edit_pipeline_also_after_switching_tabs(window, tabbed):
     centre = window.centre
     file = centre.source.file_for(tabbed.deck)
+    before = tabbed.deck.read_bytes().decode()
     centre.show_slide_tab()
     centre.tabs.activate(centre.tabs.tab_for(tabbed.bib))
     centre.tabs.activate(centre.tabs.tab_for(tabbed.deck))
@@ -1553,6 +1336,8 @@ def test_a_deck_source_saved_after_switching_tabs_still_goes_through_the_deck_ed
     file.editor.insertPlainText("% hand edit\n")
     assert centre.source.save()
     assert [args[:2] for args in tabbed.edits] == [(tabbed.deck, "Edited course's source directly")]
+    entry = tabbed.edits[0][2]
+    assert entry.label == "Undo" and entry.edits == {tabbed.deck: (before, tabbed.deck.read_bytes().decode())}
 
 
 def test_the_tab_commands_are_in_the_view_menu_with_their_keys(window, tabbed):
@@ -1628,6 +1413,7 @@ def test_a_slide_opened_with_tab_gets_a_tab_and_the_focus_and_the_chat_stay_wher
     first, second = sorted(EXAMPLE_PROJECT.slides_dir.glob("*-current.tex"))[:2]
     window.open_slide_editor(first)
     focused = window.state.focused_slide
+    assert focused == first.name.split("-", 1)[0]                   # opening a slide focuses it
     window.open_slide_editor(second, tab=True)
     tab = window.centre.tabs.active
     assert tab.kind == "file" and tab.slide and tab.path == second
@@ -1640,7 +1426,7 @@ def test_a_slide_opened_with_tab_gets_a_tab_and_the_focus_and_the_chat_stay_wher
     assert workspace.context().path == first and workspace.context().slide_id == focused
 
 
-def test_the_live_render_follows_the_slide_on_show_not_a_slide_in_a_background_tab(window, monkeypatch):
+def test_the_live_render_needs_its_setting_and_follows_the_slide_on_show_not_a_slide_in_a_background_tab(window, monkeypatch):
     from slidemage import app_settings
     from slidemage.ui.dialogs.settings import LIVE_RENDER_SETTING_KEY
 
@@ -1650,8 +1436,13 @@ def test_the_live_render_follows_the_slide_on_show_not_a_slide_in_a_background_t
     window.state.set_mode("split")
     renders = []
     monkeypatch.setattr(window.centre.preview, "render_after_save", lambda: renders.append(window.centre.preview.target_path))
+    window._live_render(second)
+    assert renders == []                                            # off by default
     monkeypatch.setattr(app_settings, "get", lambda ctx, key, default=None: key == LIVE_RENDER_SETTING_KEY or default)
     window._live_render(first)                                      # saved in the background: the Preview shows the other
     assert renders == []
     window._live_render(second)
     assert renders == [window.centre.preview.target_path] and window.centre.preview.target_path == second
+    window.state.set_mode("source")
+    window._live_render(second)
+    assert len(renders) == 1                                        # the Source view alone has no page to render

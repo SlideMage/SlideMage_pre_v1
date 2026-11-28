@@ -86,6 +86,18 @@ class StepPlan:
         return list(steps)
 
 
+def snap_to_stops(step: int, stops: list[int]) -> int:
+    """The stop a slide opens at when it opens at `step` (1 going forward, its last going back) and that step is not
+    among `stops`: going forward the first stop from there on, going back the last one up to it."""
+    if step in stops:
+        return step
+    after = [s for s in stops if s >= step]
+    before = [s for s in stops if s <= step]
+    if step == 1:
+        return after[0] if after else stops[-1]
+    return before[-1] if before else stops[0]
+
+
 def plan_for(call: Optional[SlideCall], view: str, n: int, scan: SlideScan) -> StepPlan:
     """The StepPlan of `call` (None: a file shown alone, no deck call) in `view` for a render of `n` steps."""
     everything = frozenset(range(1, n + 1))
@@ -156,32 +168,20 @@ def drop_dead_final_flag(ctx, id_slug: str) -> Optional[tuple[Path, str, str]]:
     r"""Take \SMFinalStateForStudents out of the slide's current file when no deck needs it: silently, with no new
     version, no "+" and no frozen file (the slide typesets exactly as before). Returns (path, text before, text
     after) for the undo, None when nothing was changed."""
-    from . import slide_language, slide_source, slide_versioning
-    from .fileio import StaleFileError
+    from . import slide_language, slide_source
+    from .fileio import PartialWriteError, StaleFileError, read_text_exact
 
     path = ctx.slides_dir / slide_language.current_name(id_slug)
     if not path.is_file():
         return None
-    text, eol = slide_source.read_slide_source(path)
+    text = read_text_exact(path)
     new = remove_final_flag(text)
     if new is None or not final_flag_is_dead(ctx, id_slug):
         return None
     try:
-        written = slide_versioning.save_slide(ctx, path, new, eol, text, mark=False)[0]
+        slide_source.commit_slide(ctx, path, {path: (text, new)})
+    except PartialWriteError:
+        raise
     except (OSError, ValueError, StaleFileError):
         return None
-    return path, text, written
-
-
-def restore_final_flag(ctx, path: Path, before: str, after: str) -> bool:
-    """Put `before` back over `after` (the undo of drop_dead_final_flag), byte for byte. False when the slide changed
-    meanwhile (nothing is written)."""
-    from . import slide_source, slide_versioning
-    from .fileio import StaleFileError
-
-    try:
-        eol = slide_source.read_slide_source(path)[1]
-        slide_versioning.save_slide(ctx, path, before, eol, after, mark=False)
-    except (OSError, ValueError, StaleFileError):
-        return False
-    return True
+    return path, text, new

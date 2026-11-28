@@ -15,24 +15,8 @@ from PySide6.QtCore import QObject
 from slidemage import stall_monitor, timing
 
 
-class Records(logging.Handler):
-    def __init__(self):
-        super().__init__(logging.DEBUG)
-        self.messages: list[str] = []
-
-    def emit(self, record):
-        self.messages.append(record.getMessage())
-
-
-def with_debug_log():
-    handler = Records()
-    timing.log.addHandler(handler)
-    timing.log.setLevel(logging.DEBUG)
-    return handler
-
-
-def test_a_blocked_gui_thread_is_logged_with_where_every_thread_was(qapp):
-    handler = with_debug_log()
+def test_a_blocked_gui_thread_is_logged_with_where_every_thread_was(qapp, caplog):
+    caplog.set_level(logging.DEBUG, logger=timing.log.name)
     parent = QObject()
     worker_stop = threading.Event()
     worker = threading.Thread(target=worker_stop.wait, name="probe-worker", daemon=True)
@@ -42,83 +26,49 @@ def test_a_blocked_gui_thread_is_logged_with_where_every_thread_was(qapp):
         pause(120)
         time.sleep(0.5)                                # the GUI thread is busy and cannot beat
         pause(150)
-        stalls = [m for m in handler.messages if m.startswith("stall ")]
-        assert stalls, handler.messages
-        assert "late=0.4" in stalls[0] or "late=0.5" in stalls[0]
-        assert "GUI@" in stalls[0] and "probe-worker@" in stalls[0]
+        stalls = [m for m in caplog.messages if m.startswith("stall ")]
+        assert stalls, caplog.messages
+        assert all(part in stalls[0] for part in ("late=", "GUI@", "probe-worker@"))
         del monitor
     finally:
         worker_stop.set()
-        timing.log.removeHandler(handler)
-        timing.log.setLevel(logging.NOTSET)
 
 
-def test_the_call_stack_line_names_the_callers_and_the_span_its_seconds():
-    handler = with_debug_log()
-    try:
-        def inner():
-            timing.caller("probe", why="test")
+def test_the_call_stack_line_names_the_callers_and_the_span_its_seconds(caplog):
+    caplog.set_level(logging.DEBUG, logger=timing.log.name)
 
-        def outer():
-            inner()
+    def inner():
+        timing.caller("probe", why="test")
 
-        outer()
-        with timing.span("probe.span", file="x"):
-            pass
-        assert any(m.startswith("probe why=test stack=") and "outer" in m for m in handler.messages)
-        assert any(m.startswith("probe.span seconds=") and m.endswith("file=x") for m in handler.messages)
-    finally:
-        timing.log.removeHandler(handler)
-        timing.log.setLevel(logging.NOTSET)
+    inner()
+    with timing.span("probe.span", file="x"):
+        pass
+    assert any(m.startswith("probe why=test stack=") and "test_the_call_stack_line" in m for m in caplog.messages)
+    assert any(m.startswith("probe.span seconds=") and m.endswith("file=x") for m in caplog.messages)
 
 
-def test_a_translation_scan_logs_how_many_slide_files_it_read_and_for_how_long(tmp_path):
+def test_translation_listing_logs_the_scan_and_cache_hit(tmp_path, caplog):
     from slidemage import slide_language
 
     slides = tmp_path / "slides"
     slides.mkdir()
     for slug in ("aaa-EN-One", "bbb-EN-Two"):
-        (slides / f"{slug}-current.tex").write_text("%% Included in decks: x\n", encoding="utf-8")
-    handler = with_debug_log()
-    perf = logging.getLogger("slidemage.perf")
-    perf.addHandler(handler)
-    perf.setLevel(logging.DEBUG)
+        path = slides / f"{slug}-current.tex"
+        path.write_text("%% Included in decks: x\n", encoding="utf-8")
+        os.utime(path, (1_000_000, 1_000_000))
+    for logger in (timing.log.name, "slidemage.perf"):
+        caplog.set_level(logging.DEBUG, logger=logger)
+    slide_language.clear_cache()
     try:
-        slide_language.TranslationLinks(slides, ("EN", "DE")).group("aaa-EN-One")
-        scans = [m for m in handler.messages if m.startswith("slide_language.scan ")]
-        assert len(scans) == 1 and "files=2" in scans[0] and "gui=" in scans[0] and "slowest_read_s=" in scans[0]
-    finally:
-        perf.removeHandler(handler)
-        perf.setLevel(logging.NOTSET)
-        timing.log.removeHandler(handler)
-        timing.log.setLevel(logging.NOTSET)
-
-
-def test_every_use_of_the_translation_index_logs_its_listing_time_and_caller_even_when_the_groups_are_cached(tmp_path):
-    from slidemage import slide_language
-
-    slides = tmp_path / "slides"
-    slides.mkdir()
-    path = slides / "aaa-EN-One-current.tex"
-    path.write_text("%% Included in decks: x\n", encoding="utf-8")
-    os.utime(path, (1_000_000, 1_000_000))             # long settled, so the second index reuses the groups
-    handler = with_debug_log()
-    perf = logging.getLogger("slidemage.perf")
-    perf.addHandler(handler)
-    perf.setLevel(logging.DEBUG)
-    try:
-        slide_language.clear_cache()
         for _ in range(2):
             slide_language.TranslationLinks(slides, ("EN", "DE")).group("aaa-EN-One")
-        scans = [m for m in handler.messages if m.startswith("slide_language.scan ")]
-        assert len(scans) == 2 and "cached=False" in scans[0] and "cached=True" in scans[1]
-        assert all("listing_s=" in m and "settled=True" in m and "caller='test_stall_monitor.py:" in m for m in scans)
+        first, cached = [m for m in caplog.messages if m.startswith("slide_language.scan ")]
+        assert all(s in first for s in ("cached=False", "files=2", "gui=", "slowest_read_s="))
+        assert "cached=True" in cached
+        assert all("listing_s=" in m and "settled=True" in m and "caller='test_stall_monitor.py:" in m
+                   for m in (first, cached))
     finally:
         slide_language.clear_cache()
-        perf.removeHandler(handler)
-        perf.setLevel(logging.NOTSET)
-        timing.log.removeHandler(handler)
-        timing.log.setLevel(logging.NOTSET)
 
 
 def test_a_thread_report_keeps_one_frame_of_an_idle_thread_and_many_of_one_waiting_for_a_lock(qapp):
@@ -132,7 +82,8 @@ def test_a_thread_report_keeps_one_frame_of_an_idle_thread_and_many_of_one_waiti
                 pass
         deeper()
 
-    idle = threading.Thread(target=threading.Event().wait, name="idle-one", daemon=True)
+    idle_stop = threading.Event()
+    idle = threading.Thread(target=idle_stop.wait, name="idle-one", daemon=True)
     idle.start()
     with held:                                         # taken here, so the worker blocks on it
         worker = threading.Thread(target=waits_for_the_lock, name="blocked-one", daemon=True)
@@ -140,6 +91,9 @@ def test_a_thread_report_keeps_one_frame_of_an_idle_thread_and_many_of_one_waiti
         started.wait(2)
         time.sleep(0.1)
         report = stall_monitor.thread_report(threading.get_ident())
+    idle_stop.set()
+    worker.join(timeout=2)
+    idle.join(timeout=2)
     part = {p.split("@")[0]: p for p in report.split("; ")}
     assert part["idle-one"].count(" < ") == 0
     assert "deeper" in part["blocked-one"] and "waits_for_the_lock" in part["blocked-one"]

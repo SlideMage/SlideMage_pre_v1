@@ -14,7 +14,7 @@ from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional
 
-from PySide6.QtCore import QEvent, QModelIndex, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QEvent, QModelIndex, QPointF, QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QFontMetrics, QKeyEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -148,11 +148,6 @@ class SlideDelegate(QStyledItemDelegate):
                 and event.button() == Qt.MouseButton.LeftButton
                 and event.position().x() >= option.rect.right() - 28):
             self._tree.block_menu.emit(block, event.position().toPoint())
-            return True
-        if (isinstance(row, SlideRow) and row.unreviewed
-                and event.type() == QEvent.Type.MouseButtonRelease and event.button() == Qt.MouseButton.LeftButton
-                and self.review_button(option.rect).contains(event.position())):
-            self.reviewed.emit(row)
             return True
         return super().editorEvent(event, model, option, index)
 
@@ -413,6 +408,7 @@ class SlideTree(QTreeWidget):
         self._all_open = False
         self.multi = False   # more than one slide selected
         self._extends_selection = False
+        self._review_pressed = False      # a press on a row's check button is under way (mousePressEvent)
         self.delegate = SlideDelegate(self, theme, state)
         self.setItemDelegate(self.delegate)
         self.itemClicked.connect(self._on_clicked)
@@ -495,10 +491,36 @@ class SlideTree(QTreeWidget):
         self.multi = len(self.selected_rows()) > 1
         self.viewport().update()
 
+    def _review_button_at(self, pos) -> Optional[SlideRow]:
+        """The unreviewed slide row whose check button ("mark reviewed") lies at `pos`, or None."""
+        index = self.indexAt(pos)
+        row = index.data(DATA) if index.isValid() else None
+        if not isinstance(row, SlideRow) or not row.unreviewed:
+            return None
+        button = self.delegate.review_button(self.visualRect(index))
+        return row if button.contains(QPointF(pos)) else None
+
     def mousePressEvent(self, event) -> None:
+        # The check button only marks the slide reviewed: the press must not select or focus the slide (that would
+        # switch the Preview and the Source view to it), nor the release open it.
+        self._review_pressed = (event.button() == Qt.MouseButton.LeftButton
+                                and self._review_button_at(event.position().toPoint()) is not None)
+        if self._review_pressed:
+            event.accept()
+            return
         self._extends_selection = bool(
             event.modifiers() & (Qt.KeyboardModifier.ShiftModifier | Qt.KeyboardModifier.ControlModifier))
         super().mousePressEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._review_pressed:
+            self._review_pressed = False
+            row = self._review_button_at(event.position().toPoint())
+            if row is not None:
+                self.delegate.reviewed.emit(row)
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
 
     def _on_clicked(self, item: Optional[QTreeWidgetItem], _column: int) -> None:
         """A click on a section heading opens or closes it (not when it extends a selection). `item` is None when the

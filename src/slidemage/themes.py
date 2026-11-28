@@ -322,6 +322,21 @@ def new_theme(key: str, name: str, root: Path, start: str = "slidemage") -> Path
     return target
 
 
+def project_copies(key: str, root: Path) -> list[Path]:
+    """What copy_to_project put into the project folder `root` for the theme `key` and is still there: its template
+    file, its scheme folder and its own layout profile. These are what TeX finds before the installed theme."""
+    found = [root / template_file(key), root / "schemes" / scheme_dir(key)]
+    folder = next((f for f in installed_dirs() if f.name == key), None)
+    if folder is not None:
+        try:
+            manifest = read_manifest(folder)
+        except ThemeError:
+            manifest = None
+        if manifest is not None and manifest.layout not in BUNDLED_PROFILES:
+            found.append(root / f"{LAYOUT_PREFIX}{manifest.layout}.tex")
+    return [path for path in found if path.exists()]
+
+
 def copy_to_project(key: str, root: Path) -> Path:
     """Copy the installed theme `key` into the project folder `root` so that it can be edited there: its template
     file, its scheme folder (logos and the like) and its own layout profile, each only where the project has no file

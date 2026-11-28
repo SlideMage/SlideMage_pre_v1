@@ -56,6 +56,7 @@
     "READABLE",
     "REWRITE",
     "REWRITE_PRESETS",
+    "ReferenceCheckUnavailable",
     "Route",
     "RouteContext",
     "RouteCredentials",
@@ -888,6 +889,23 @@
             "required": true
           }
         ],
+        "mark_media_changes": [
+          {
+            "name": "self",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
+          },
+          {
+            "name": "before",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
+          },
+          {
+            "name": "source",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
+          }
+        ],
         "mark_review": [
           {
             "name": "self",
@@ -913,6 +931,13 @@
             "name": "before",
             "kind": "KEYWORD_ONLY",
             "required": false
+          }
+        ],
+        "media_snapshot": [
+          {
+            "name": "self",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
           }
         ],
         "read_snapshot": [
@@ -1477,6 +1502,18 @@
             "name": "when",
             "kind": "POSITIONAL_OR_KEYWORD",
             "required": false
+          }
+        ],
+        "add_slide_reference_check": [
+          {
+            "name": "self",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
+          },
+          {
+            "name": "check",
+            "kind": "POSITIONAL_OR_KEYWORD",
+            "required": true
           }
         ],
         "ai_chat": [
@@ -2055,6 +2092,10 @@
           }
         ]
       }
+    },
+    "ReferenceCheckUnavailable": {
+      "attributes": [],
+      "methods": {}
     },
     "Route": {
       "attributes": [

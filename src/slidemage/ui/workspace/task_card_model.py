@@ -118,6 +118,7 @@ class TaskCard:
     changed: int = 0                   # lines the change touches
     result_path: Path | None = None    # the file written, or the new slide
     warnings: list[str] = field(default_factory=list)   # of the new slide: what could not be done around it
+    insertion_problem: str = ""        # the library slide was created, but insertion can be retried
     undoable: bool = False             # a backup or the editor's undo can take the change back
     where: str = ""                    # what Check preview renders: "1y8 · Instructor · DE"
     preview_skipped: bool = False      # Check preview was stopped
@@ -192,7 +193,8 @@ def state_text(card: TaskCard) -> str:
     if phase == CONFLICT:
         return f"{card.target} changed while this task ran. The proposal is kept but not applied."
     if phase == PREVIEW_FAILED:
-        return f"Changes applied to {card.result_path.name}. The preview failed: {card.preview_error}. Nothing was rolled back."
+        return (f"Changes applied to {card.result_path.name}. The preview failed: {card.preview_error}."
+                + (_translation_warnings(card) or " Nothing was rolled back."))
     if phase == OVERFLOW:
         return (f"Changes applied to {card.result_path.name}. After the change text is still cut off or overlapping: the "
                 f"slide does not fit. {card.readable.outcome()} Undo it, or run again to fix what remains. {_remark(card)}").strip()
@@ -220,8 +222,8 @@ def _done_text(card: TaskCard, source: str) -> str:
         return " ".join(filter(None, [f"Nothing to change in {card.target}. Nothing was written.", _remark(card)]))
     name = card.result_path.name
     if card.is_translation:
-        links = f"It stays linked to the {source} slide." if not card.warnings else f"It is not complete: {'; '.join(card.warnings)}."
-        text = f"Created {name}. {links}"
+        warnings = _translation_warnings(card)
+        text = f"Created {name}." + (warnings or f" It stays linked to the {source} slide.")
     elif card.task is ai_tasks.UPDATE_TRANSLATION:
         text = f"Updated {name}. It stays linked to the {source} slide."
     else:
@@ -230,6 +232,13 @@ def _done_text(card: TaskCard, source: str) -> str:
     if card.readable is not None:
         text = " ".join(filter(None, [text, card.readable.numbers(), card.readable.outcome()]))
     return ("Applied automatically (Edit automatically is on). " if card.auto else "") + " ".join(filter(None, [text, _remark(card)]))
+
+
+def _translation_warnings(card: TaskCard) -> str:
+    warnings = [f" Warning: {warning}." for warning in card.warnings]
+    if card.insertion_problem:
+        warnings.append(f" Deck insertion is pending. {card.insertion_problem}")
+    return "".join(warnings)
 
 
 STEP_WORDS = {"check_circle": "done", "radio_button_checked": "in progress", "radio_button_unchecked": "not started",
@@ -293,6 +302,7 @@ class Action:
 def actions(card: TaskCard) -> list[Action]:
     """The buttons of the card's phase, the primary first."""
     phase = card.phase
+    retry = [Action("retry_insertion", "Retry insertion")] if card.insertion_problem else []
     rendered = [Action("rendered", "Compare rendered")] if card.can_compare else []
     if phase == GENERATE:
         return [Action("stop", "Stop")]
@@ -303,14 +313,14 @@ def actions(card: TaskCard) -> list[Action]:
             return [Action("close", "Close", True)]
         view = f"View {card.language} version" if card.is_translation else "View change"
         again = [Action("again", "Run again")] if card.readable is not None and card.readable.after else []
-        return [Action("view", view, True), *([Action("undo", "Undo")] if card.undoable else []), *again, *rendered,
+        return [Action("view", view, True), *([Action("undo", "Undo")] if card.undoable else []), *again, *retry, *rendered,
                 Action("close", "Close")]
     if phase == OVERFLOW:
         return [Action("undo", "Undo", True), Action("again", "Run again"), *rendered, Action("close", "Close")]
     if phase == CONFLICT:
         return [Action("compare", "Compare with current", True), *rendered, Action("again", "Run again"), Action("close", "Dismiss")]
     if phase == PREVIEW_FAILED:
-        return [Action("source", "Source", True), Action("log", "View log"), Action("close", "Close")]
+        return [Action("source", "Source", True), Action("log", "View log"), *retry, Action("close", "Close")]
     if phase in (STOPPED, FAILED):
         return [Action("again", "Run again", True), Action("close", "Close")]
     if phase == SETUP:

@@ -9,7 +9,7 @@ keystroke; write_now()). A slide's `-current.tex` gets the "+" on its version
 line as it is written (slide_versioning.prepare_autosave()); a version is made
 on purpose, with Update Version. A frozen `-vX-Y-Z.tex` snapshot is read-only
 until unlocked, then saves plainly, like any other file. The saved text is
-kept (`text`) so that a save can tell, through slide_source.StaleFileError,
+kept verbatim (`raw_text`) alongside the normalized editor text so a save can tell, through slide_source.StaleFileError,
 when something else wrote the file meanwhile (Claude Code in the terminal, an
 "Add reference" write to the .bib, the header sync that runs after every deck
 edit, a rename that rewrites references): autosave then stops, and the
@@ -26,6 +26,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMessageBox, QPushButton, QVBoxLayout
 
 from ...ai import routes
+from ...fileio import PartialWriteError, read_text_exact
 from ... import app_settings, latex_help, timing
 from ... import (
     latex_edit,
@@ -99,10 +100,10 @@ class SourceFile(Surface):
     lint_changed = Signal()
 
     def __init__(
-        self, app, path: Path, on_saved: Optional[Callable[[str], None]] = None,
+        self, app, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None,
         on_open: Optional[Callable[[Path], None]] = None,
     ) -> None:
-        """`on_saved(previous_text)` runs after each write (a deck's own source goes
+        """`on_saved((before, after))` runs after each write (a deck's own source goes
         through the window's after_deck_edit this way); `on_open(path)` opens
         another file (the translation the usage dialog offers)."""
         super().__init__()
@@ -126,7 +127,7 @@ class SourceFile(Surface):
         self.lint: Optional[latex_lint.CheckResult] = None     # of the buffer; None for a .bib
         self.spell_check = None      # a slide's SpellCheck (spell_check.py), from attach_spell_check()
 
-        self.text, self.eol = slide_source.read_slide_source(path)
+        self._load_snapshot()
         tab_width = app_settings.get(app.project, latex_edit.TAB_WIDTH_SETTING_KEY, latex_edit.DEFAULT_TAB_WIDTH_CHARS)
         hover_help = bool(app_settings.get(app.project, latex_help.HOVER_HELP_SETTING_KEY, True))
         self.editor = LatexPlainTextEdit(app.theme, tab_width, hover_help)
@@ -137,7 +138,7 @@ class SourceFile(Surface):
         # A frozen snapshot is a historical record: read-only until unlocked.
         self.editor.set_read_only(self.is_slide and not self.is_current_slide)
 
-        self.find_bar = FindBar(self.editor)
+        self.find_bar = FindBar(self.editor, permanent=self.is_bib)      # the .bib is searched and edited in place: always shown
         self.fold_button = Button("", "ghost", compact=True)
         self.fold_button.clicked.connect(self.toggle_header_fold)
         self.fix_panel = AiFixPanel(app, self.editor, path)
@@ -160,6 +161,13 @@ class SourceFile(Surface):
             self.theme_side = ThemeWorkspace(self.editor, path, app.project,
                                              theme_fields.setup_file(app.project.root))
             self.theme_form, self.theme_sample = self.theme_side.form, self.theme_side.sample
+            # A change made in the form saves the file by itself, whatever AutoSave says: the form has no save button
+            # and most users do not know Ctrl+S. (Typing in the theme's source follows AutoSave like any file.)
+            self._form_save_timer = QTimer(self)
+            self._form_save_timer.setSingleShot(True)
+            self._form_save_timer.setInterval(AUTOSAVE_DELAY_MS)
+            self._form_save_timer.timeout.connect(lambda: self.write_now(force=True))
+            self.theme_form.edited.connect(self._form_save_timer.start)
             layout.addWidget(self.theme_side, 1)
         else:
             layout.addWidget(self.editor, 1)
@@ -345,20 +353,24 @@ class SourceFile(Surface):
 
     # -- reading and writing -----------------------------------------------------------
 
+    def _load_snapshot(self) -> None:
+        self.raw_text = read_text_exact(self.path)
+        self.text, self.eol = slide_source.editor_text(self.raw_text)
+
     def reload(self) -> None:
         """Replace the buffer with what is on disk now, dropping unsaved edits (the
         caller asked the user): Revert, and a .bib that "Add reference" just changed."""
-        self.text, self.eol = slide_source.read_slide_source(self.path)
+        self._load_snapshot()
         self.editor.set_text(self.text)
         self._update_fold_button()
         self._autosave_timer.stop()
         self._backed_up = False
         self._set_conflict(None)
 
-    def adopt_disk(self) -> None:
-        """Take the file on disk into the clean buffer as one edit, keeping cursor, scroll position and
-        undo history: Update Version rewrote its version line."""
-        self.text, self.eol = slide_source.read_slide_source(self.path)
+    def adopt_text(self, raw: str) -> None:
+        """Adopt the exact committed text in a clean editor, preserving its Undo history."""
+        self.raw_text = raw
+        self.text, self.eol = slide_source.editor_text(raw)
         self.editor.patch_text(self.text)
         self.editor.mark_saved()
 
@@ -373,10 +385,14 @@ class SourceFile(Surface):
         change), RELOADED (the buffer was clean and shows the new text), or CONFLICT (someone else, e.g.
         Claude Code in the terminal, changed a file that has unsaved edits here: the edits stay, and the
         notice offers the choice)."""
-        if not self.path.is_file():
+        try:
+            on_disk = read_text_exact(self.path)
+        except FileNotFoundError:
+            if self.dirty:
+                self._set_conflict(f"{self.path.name} was deleted on disk while you had unsaved edits.")
+                return CONFLICT
             return SAME
-        on_disk = slide_source.read_slide_source(self.path)
-        if on_disk[0] == self.text:
+        if on_disk == self.raw_text:
             self._set_conflict(None)
             return SAME
         if not self.dirty:
@@ -400,13 +416,20 @@ class SourceFile(Surface):
             self.conflict_changed.emit()
 
     def _reload_conflicting(self) -> None:
+        if not self.path.is_file():
+            self._set_conflict(f"{self.path.name} is missing on disk.")
+            return
         self.reload()
         self.saved.emit()           # the shown file changed: the Preview renders it again
 
     def keep_edits(self) -> None:
         """Take the file on disk as what the buffer was loaded from, so that saving the edits replaces
         it (save_slide_source keeps a backup of that version) instead of failing as stale."""
-        self.text, self.eol = slide_source.read_slide_source(self.path)
+        try:
+            self._load_snapshot()
+        except FileNotFoundError:
+            self._set_conflict(f"Restore {self.path.name} on disk before saving your edits.")
+            return
         self._backed_up = False     # the file on disk is someone else's: back it up before it is replaced
         self._set_conflict(None)
         self._schedule_autosave()
@@ -436,24 +459,26 @@ class SourceFile(Surface):
         if self.blocked or not (explicit or force or autosave_on()):
             return False
         raw_text = self.editor.text()
-        previous_text = self.text
+        previous_text = self.raw_text
         try:
             # A slide's current file gets the "+", after its version is frozen if it is not yet.
             with timing.span("source.save_slide", file=self.path.name):
                 new_text, backup_path, frozen = slide_versioning.save_slide(
                     self.app.project, self.path, raw_text, self.eol, previous_text, backup=not self._backed_up)
-        except slide_source.StaleFileError:
-            self.disk_changed()
+        except slide_source.StaleFileError as exc:
+            if self.disk_changed() == SAME:
+                self._set_conflict(str(exc))
             return False
         except OSError as exc:
             self.app.log(f"*** Could not save {self.path.name}: {exc} ***")
-            if explicit:
+            if explicit or isinstance(exc, PartialWriteError):
                 QMessageBox.critical(self.app, "Save failed", f"Could not save {self.path.name}: {exc}")
             return False
         self._backed_up = True
         if frozen is not None:
             self.app.log(f"Froze {frozen.name}: the version {self.path.name} had before this change")
         self.text = new_text
+        self.raw_text = new_text.replace("\n", self.eol)
         if new_text != raw_text:
             # The "+" went onto the version line in what went to disk, not yet in the buffer.
             self.editor.patch_text(new_text)
@@ -463,7 +488,7 @@ class SourceFile(Surface):
             self.app.log(f"Saving {self.path.name} as you type (backup: {backup_path.relative_to(self.app.project.root)})")
         if self.on_saved is not None:
             with timing.span("source.on_saved", file=self.path.name):
-                self.on_saved(previous_text)
+                self.on_saved((previous_text, self.raw_text))
         with timing.span("source.written", file=self.path.name):
             self.written.emit()
         if explicit:

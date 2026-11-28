@@ -3,6 +3,15 @@
 Plugins use the public `slidemage.plugin_api` contract and the host passed to `activate(host)`.
 How the contract changes between releases is in [Versioning](#versioning).
 
+## Telling SlideMage which slides you use
+
+If your plugin stores slide IDs outside the project's `.slidemage/` folder (questions that cite a slide, say),
+register `host.add_slide_reference_check(check)` in `activate()`. Before SlideMage retires a slide ID (replacing an
+exact copy by its original), it calls `check(ids)` on a worker thread with a `frozenset` of bare IDs. Return one
+readable line per reference found, or `[]`. Raise `plugin_api.ReferenceCheckUnavailable` with a message for the
+user when you cannot tell (an offline folder); any other exception counts the same. SlideMage then refuses the
+action. `host.settings().get()` and `host.project_root()` may be called from the check.
+
 ## Looking like SlideMage
 
 The [design handbook deck](design-handbook/decks/design-handbook.tex) shows the

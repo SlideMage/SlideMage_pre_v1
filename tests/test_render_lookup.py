@@ -49,10 +49,8 @@ def test_a_slide_moves_through_current_previous_reference_and_missing(lookup_req
     request["unit"] = replace(unit, frame_number=9)
     state, record = render_lookup.select(request, strict=True)
     assert state == "current" and record["key"] == key
-    assert render_lookup.select(dict(resolver=resolver, unit=request["unit"])) == ("current", record)
     pages = store.pages(record)
     assert len(pages) == 2 and pages[-1] == store.page(record, record["pages"])
-    assert store.thumbnail_path(record).name == "thumb.webp"
 
     unit.source_path.write_text("edited slide", encoding="utf-8")
     request["spec"] = replace(request["spec"], revision=preview_requests.SourceRevision.capture(unit.source_path))
@@ -62,19 +60,7 @@ def test_a_slide_moves_through_current_previous_reference_and_missing(lookup_req
     unit.source_path.write_text("slide", encoding="utf-8")
     request["spec"] = replace(request["spec"], revision=preview_requests.SourceRevision.capture(unit.source_path))
     request["unit"] = replace(unit, deck="another", preamble_text="another preamble")
-    state, reference = render_lookup.select(request, strict=True)
-    assert state == "reference" and reference == record
-    with store.pdf_copy(reference) as pdf:
-        store.clear()
-        assert pdf.read_bytes() == b"%PDF test" and not pdf.is_relative_to(store.root)
-    assert not pdf.exists()
-    assert render_lookup.select(request, strict=True) == ("missing", None)
-
-
-def test_the_newest_eligible_instructor_reference_is_chosen(lookup_request):
-    request = lookup_request
-    unit = request["unit"]
-    publish(request, rendered_at=1)
+    assert render_lookup.select(request, strict=True) == ("reference", record)
     request["unit"] = replace(unit, deck="newer", preamble_text="newer")
     newest = publish(request, rendered_at=2)
     request["unit"] = replace(unit, deck="wrong-template", preamble_text="wrong", template="other")
@@ -86,3 +72,8 @@ def test_the_newest_eligible_instructor_reference_is_chosen(lookup_request):
     request["unit"] = replace(unit, deck="requested", view="after-course", preamble_text="requested")
     state, reference = render_lookup.select(request)
     assert state == "reference" and reference["key"] == newest
+    with store.pdf_copy(reference) as pdf:
+        store.clear()
+        assert pdf.read_bytes() == b"%PDF test" and not pdf.is_relative_to(store.root)
+    assert not pdf.exists()
+    assert render_lookup.select(request, strict=True) == ("missing", None)

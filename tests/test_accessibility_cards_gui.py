@@ -101,14 +101,6 @@ def test_the_headers_tab_order_is_focus_new_conversation_scope_tasks_all_actions
     wait_until(lambda: card(env).phase == model.STOPPED)
 
 
-def test_the_headers_icons_have_names(fake):  # noqa: F811
-    head = area(fake.env).header
-    assert head.ai_switch.caret.accessibleName() == "AI setup"
-    assert head.focus_button.accessibleName().startswith("Focus assistant")
-    assert head.new_button.accessibleName().startswith("New conversation")
-    assert head.scope.accessibleName() == "Scope of the assistant"
-
-
 # -- the task card --------------------------------------------------------------------------------------------------
 
 def test_a_task_card_that_opens_takes_the_focus_on_its_first_action_and_keeps_it_across_phases(asked):
@@ -120,6 +112,14 @@ def test_a_task_card_that_opens_takes_the_focus_on_its_first_action_and_keeps_it
     wait_until(lambda: card(env).phase == model.REVIEW)
     assert [b.text() for b in action_buttons(env)][:1] == ["Apply"]
     assert QApplication.focusWidget() is action_buttons(env)[0]              # the primary action of the phase
+    assert view.route_icon.accessibleName() == "Cloud"                       # the icons say in words what they show
+    assert view.steps_toggle.accessibleName() == "Steps · 1 of 4 done" and view.steps_toggle.accessibleDescription() == "Collapsed"
+    view.steps_toggle.click()
+    assert view.steps_toggle.accessibleDescription() == "Expanded"
+    rows = view._steps
+    assert [rows.itemAt(i).layout().itemAt(0).widget().accessibleName() for i in range(rows.count())] == [
+        "done", "in progress", "not started", "not started"]
+    action_buttons(env)[0].setFocus()
     QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Return)            # Apply, with the keyboard
     wait_until(lambda: card(env).phase == model.DONE)
     focused = QApplication.focusWidget()
@@ -141,11 +141,7 @@ def test_closing_the_card_gives_the_keyboard_back_to_the_conversation(fake):  # 
     focus_on(env, action_buttons(env)[-1])                                       # Close
     action_buttons(env)[-1].click()
     assert card(env) is None and area(env)._stack.currentWidget() is area(env).surface_for("fake_cloud")
-
-
-def test_closing_a_card_on_the_chat_route_focuses_the_message_box(fake):  # noqa: F811
-    env = fake.env
-    ai_profile.mark_cloud_seen(env.window.project)
+    ai_profile.mark_cloud_seen(env.window.project)                               # on the chat route it is the message box
     env.window.state.set_ai_route(ai_profile.LOCAL)
     pump(0.05)
     env.routes.local.problem_text = "Fake route unavailable"
@@ -177,22 +173,6 @@ def test_the_state_line_is_announced_when_the_phase_changes_not_on_every_tick(as
     assert card(env) is None
 
 
-def test_the_step_icons_say_in_words_what_they_show_and_the_toggle_whether_it_is_open(asked):
-    env = asked.env
-    asked.reply({"answer": {"title": "A new title"}})
-    click(env, "Better title")
-    wait_until(lambda: card(env).phase == model.REVIEW)
-    view = area(env).task_card
-    assert view.route_icon.accessibleName() == "Cloud"
-    assert view.steps_toggle.accessibleName() == "Steps · 1 of 4 done" and view.steps_toggle.accessibleDescription() == "Collapsed"
-    view.steps_toggle.click()
-    assert view.steps_toggle.accessibleDescription() == "Expanded"
-    rows = view._steps
-    names = [rows.itemAt(i).layout().itemAt(0).widget().accessibleName() for i in range(rows.count())]
-    assert names == ["done", "in progress", "not started", "not started"]
-    action_buttons(env)[1].click()
-
-
 def test_every_icon_of_a_step_has_a_word():
     for icon in {step.icon for phase in (model.GENERATE, model.REVIEW, model.CONFLICT, model.PREVIEW_FAILED, model.STOPPED,
                                           model.SETUP, model.DONE)
@@ -209,19 +189,11 @@ class SimpleCard:
 
 # -- the image results ----------------------------------------------------------------------------------------------
 
-def test_the_end_of_a_batch_announces_the_results_title_and_summary(qapp, monkeypatch, fake_routes):
-    told = []
-    monkeypatch.setattr(image_results, "announce", lambda widget, text: told.append((widget, text)))
-    panel = BatchResultView()
-    result = result_of(a=DONE, b=FAILED, c=CANCELLED)
-    panel.show_result(result)
-    assert told == [(panel.title, f"{result.title}. {result.summary}")]
-    assert panel.route_icon.accessibleName() == "Local"
-
-
-def test_closing_the_results_panel_does_not_lose_the_keyboard(qapp, monkeypatch):
+def test_the_results_panel_announces_its_end_and_closing_it_does_not_lose_the_keyboard(qapp, monkeypatch, fake_routes):
     from PySide6.QtWidgets import QVBoxLayout, QWidget
 
+    told = []
+    monkeypatch.setattr(image_results, "announce", lambda widget, text: told.append((widget, text)))
     host = QWidget()
     layout = QVBoxLayout(host)
     panel = BatchResultView()
@@ -231,7 +203,9 @@ def test_closing_the_results_panel_does_not_lose_the_keyboard(qapp, monkeypatch)
     layout.addWidget(after)
     host.show()
     panel.closed.connect(panel.clear)
-    panel.show_result(result_of(a=DONE, b=FAILED))
+    result = result_of(a=DONE, b=FAILED, c=CANCELLED)
+    panel.show_result(result)
+    assert told == [(panel.title, f"{result.title}. {result.summary}")] and panel.route_icon.accessibleName() == "Local"
     host.activateWindow()
     qapp.processEvents()
     assert [panel.retry.focusPolicy(), panel.close_button.focusPolicy()] == [Qt.FocusPolicy.TabFocus] * 2

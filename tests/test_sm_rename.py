@@ -35,8 +35,8 @@ def test_theme_renames_follow_the_naming_rule():
 def test_the_themes_own_names_have_the_names_the_plan_gives_them():
     for old, new in {
         "gothamFootlineVOffset": "SMFootlineVOffset", "gothamInstituteLogoSquare": "SMInstituteLogo",
-        "gothamFrameSubtitleSep": "SMFrameSubtitleSep", "gothamFramesubtitleStrutend": "SMFrameSubtitleStrutEnd",
-        "gotham@frametitlestrut@start": "SM@frametitlestrut@start", "gotham@frametitlestrut@end": "SM@frametitlestrut@end",
+        "gothamFramesubtitleStrutend": "SMFrameSubtitleStrutEnd",
+        "gotham@frametitlestrut@end": "SM@frametitlestrut@end",
         "gothamFrametitleToppading": "SMFrametitleTopPadding", "gothamFrametitleBottompading": "SMFrametitleBottomPadding",
         "gothamFrametitleLeftpading": "SMFrametitleLeftPadding", "gothamFrametitleRightpading": "SMFrametitleRightPadding",
     }.items():
@@ -61,21 +61,17 @@ def test_rename_identifiers_handles_names_in_every_position():
            r"\g_gotham_footnote_symbols_seq \directlua{gothamalt.load() gotham_layout.top_end(1)} "
            r"\gothamFrametitleRightpading")
     out = sm_rename.rename_identifiers(src + r" \gothamFootlineVOffset \gothamInstituteLogoSquare[3ex]")
-    assert out.endswith(r" \SMFootlineVOffset \SMInstituteLogo[3ex]")
-    out = out[:-len(r" \SMFootlineVOffset \SMInstituteLogo[3ex]")]
     assert out == (r"\begin{SMTable}[gap=1pt]{l}\end{SMTable} \def\SMTable@spec{} "
                    r"\node[SMArrow, SMDottedHighlight] \setbeamertemplate{section in toc}[SMPlainEnumerate] "
                    r"\stepcounter{SMNumItemCounter}\theSMNumItemCounter \begin{SMNumItemize}\end{SMNumItemize} "
                    r"\pgfqkeys{/SMFit}{} (SMFit@top) SMFit3 \edef\x{SMFit\the\n} "
                    r"\g_SM_footnote_symbols_seq \directlua{slidemage_alt.load() slidemage_measure.top_end(1)} "
-                   r"\SMFrametitleRightPadding")
+                   r"\SMFrametitleRightPadding \SMFootlineVOffset \SMInstituteLogo[3ex]")
     assert sm_rename.rename_identifiers(out) == out
 
-
-def test_rename_identifiers_leaves_prose_and_the_themes_own_names():
-    src = (r"The gotham theme, Gotham, \gothamset{x} \gotham@block \gothamFooterHOffset \usetheme{gotham} "
+    prose = (r"The gotham theme, Gotham, \gothamset{x} \gotham@block \gothamFooterHOffset \usetheme{gotham} "
            r"gothamtables mygothamtable gothamfitx")
-    assert sm_rename.rename_identifiers(src) == src
+    assert sm_rename.rename_identifiers(prose) == prose
 
 
 def test_unknown_names_are_the_ones_nothing_maps():

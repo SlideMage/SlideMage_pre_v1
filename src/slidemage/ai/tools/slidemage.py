@@ -7,6 +7,7 @@ slide_add + deck_editor, bibliography, qr_code, compiler); nothing here parses o
 """
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Callable
 from dataclasses import replace
@@ -23,6 +24,7 @@ from ... import (
     deck_language,
     deck_outline,
     deck_scan,
+    fileio,
     languages,
     latex_lint,
     preview_target,
@@ -47,6 +49,7 @@ from .files import current_revision, current_text, project_path, relative
 LIST_LIMIT = 300
 LOG_TAIL = 15
 ERROR_LIMIT = 5
+_log = logging.getLogger(__name__)
 _BARE_ID = re.compile(r"^[A-Za-z0-9]{3}$")
 
 
@@ -62,16 +65,28 @@ def slide_or_file(ctx: ToolContext, arg: str | None) -> Path:
     return project_path(ctx.root, str(focus))
 
 
-def open_deck(ctx: ToolContext, name: str | None = None) -> Deck:
+def open_deck(ctx: ToolContext, name: str | None = None, *, path: Path | None = None) -> Deck:
     """The deck called `name`, else the one that is open, freshly read from disk."""
-    wanted = (name or "").strip().removesuffix(".tex") or (
-        ctx.workspace.context().deck.name if ctx.workspace.context().deck else "")
+    wanted = (name or "").strip().removesuffix(".tex")
+    current = ctx.workspace.context().deck if not wanted else None
     decks = deck_scan.scan_decks(ctx.project)
-    for deck in decks:
-        if deck.name == wanted:
-            return deck
+    if path is not None:
+        matches = [deck for deck in decks if deck.path.resolve() == path]
+        missing = f"There is no deck at '{path}'."
+    elif wanted:
+        matches = [deck for deck in decks if deck.name == wanted]
+        if len(matches) > 1:
+            paths = ", ".join(relative(ctx.project.root, deck.path) for deck in matches)
+            raise ToolError(f"Deck name '{wanted}' is ambiguous. It matches {paths}. "
+                            "Open the intended deck and omit the deck name.")
+        missing = f"There is no deck '{wanted}'."
+    else:
+        matches = [deck for deck in decks if current is not None and deck.path == current.path]
+        missing = f"There is no deck at '{current.path}'." if current is not None else "No deck is open."
+    if matches:
+        return matches[0]
     available = ", ".join(d.name for d in decks if not d.archived) or "none"
-    raise ToolError((f"There is no deck '{wanted}'." if wanted else "No deck is open.") + f" Decks: {available}.")
+    raise ToolError(f"{missing} Decks: {available}.")
 
 
 def _insertion(ctx: ToolContext, deck: Deck, after: str) -> tuple[int, str, str]:
@@ -105,12 +120,36 @@ def _insert_call(deck: Deck, insert_at: int, indent: str, id_slug: str, spec: sl
                                          spec.version, spec.conditions, spec.steps)
 
 
-def _insertion_error(ctx: ToolContext, created: slide_add.CreatedSlide, deck: Deck, after: str, exc: Exception) -> str:
+def _insertion_error(ctx: ToolContext, pending: tuple[slide_add.CreatedSlide, Path, str], exc: Exception) -> str:
+    created, deck_path, after = pending
+    deck = relative(ctx.root, deck_path)
     anchor = f", after={after!r}" if after else ""
     return (f"Slide {created.id_slug} already exists at {relative(ctx.root, created.path)}, "
-            f"but could not be inserted into {deck.name}: {exc}. "
-            f"Retry insertion only with insert_slide(slide={created.id_slug!r}{anchor}) "
-            f"once {deck.name} is ready and open; do not create another slide.")
+            f"but could not be inserted into {deck}: {exc}. "
+            f"Retry insertion only with insert_slide(slide={created.id_slug!r}, deck={deck!r}{anchor}) "
+            f"once {deck} is ready. The existing library slide will be reused.")
+
+
+def _warn(warnings: list[str], label: str, action: Callable[[], object]) -> bool:
+    try:
+        action()
+    except Exception as exc:
+        _log.exception("%s after committing an edit", label)
+        warnings.append(f"{label}: {exc}")
+        return False
+    return True
+
+
+def _warnings(warnings: list[str]) -> str:
+    return "".join(f"\nWarning: {warning}" for warning in warnings)
+
+
+def _after_insertion(ctx: ToolContext, deck: Deck, updated: str, created: slide_add.CreatedSlide,
+                     source: str, warnings: list[str]) -> None:
+    _warn(warnings, "Deck review marking failed",
+          lambda: ai_review.inserted_slides(ctx.project, deck.path, deck.text, updated, source))
+    summary = f"Added {created.id_slug} to {deck.name}. Deck Undo keeps the library slide and its ID."
+    _warn(warnings, "Deck refresh failed", lambda: ctx.workspace.deck_inserted(deck.path, deck.text, updated, summary))
 
 
 @tool("list_slides",
@@ -257,12 +296,12 @@ def slide_target(project, deck: Deck | None, path: Path, view: str, language: st
 
 
 def apply_slide(ctx: ToolContext, path: Path, before: str, after: str, *,
-                commit: Callable[[], Path] | None = None, protected_before: str | None = None,
+                commit: Callable[[], tuple[Path, list[str]]] | None = None, protected_before: str | None = None,
                 kind: str = "edit", source: str = "modify_slide", note: str = "",
-                deck: Path | None = None) -> tuple[str, list[bytes]]:
+                deck: Path | None = None, expected_raw: str | None = None) -> tuple[str, list[bytes]]:
     """Check/propose, write (or commit a creation), mark, render once and show; shared with C3b.
 
-    Creation passes a planned path and an atomic commit returning the real path. Edits use
+    Creation passes a planned path and a commit returning the real path and any warnings. Edits use
     write_text's expected-text, backup and buffer undo path. Validation always precedes writes.
     """
     findings = latex_lint.lint_text(ctx.project, after, "body" if commit else path.name, path)
@@ -291,21 +330,29 @@ def apply_slide(ctx: ToolContext, path: Path, before: str, after: str, *,
         raise ToolError("Slide not written:\n" + "\n".join(problems))
     if not propose(ctx, path, before, after, note):
         raise ToolError("The user rejected this slide. Do not repeat it; ask what they would prefer.")
-    via_buffer = False
+    commit_warnings: list[str] = []
+    marked = True
     if commit is None:
-        via_buffer = write_text(ctx.workspace, path, before, after, kind=kind, source=source)
+        applied = write_text(ctx.workspace, path, before, after, kind=kind, source=source, expected_raw=expected_raw)
+        written = (applied.disk_edit[1].replace("\r\n", "\n") if applied.disk_edit is not None
+                   else current_text(ctx.workspace, path))
+        ctx.emit(replace(applied, call_id=ctx.call_id, after=written, note=note))
     else:
-        path = commit()
-        ai_review.mark(ctx.project, path, kind, source, deck=deck)
-        ctx.workspace.review_changed()
-        ctx.workspace.file_changed(path, None)
+        path, commit_warnings = commit()
+        marked = _warn(commit_warnings, "Slide review marking failed",
+              lambda: ai_review.mark(ctx.project, path, kind, source, deck=deck))
+        _warn(commit_warnings, "Review refresh failed", ctx.workspace.review_changed)
+        _warn(commit_warnings, "Slide refresh failed", lambda: ctx.workspace.file_changed(path, None))
+        _warn(commit_warnings, "Edit notification failed",
+              lambda: ctx.emit(EditApplied(ctx.call_id, path, before, current_text(ctx.workspace, path), False,
+                                           undoable=False, note=note)))
     timing.event(ctx.root, "slide_written", file=path.name)
-    ctx.emit(EditApplied(ctx.call_id, path, before, current_text(ctx.workspace, path), via_buffer,
-                         undoable=commit is None, note=note))
     status = f"Slide {path.name.removesuffix(slide_language.CURRENT_SUFFIX)} ({relative(ctx.root, path)})"
-    status += (f", {note}" if note else "") + "; Not reviewed."
+    status += (f", {note}" if note else "") + "."
+    if marked:
+        status += " Not reviewed."
     warnings = "\n".join(latex_lint.format_issue(i) for i in findings if i.severity != latex_lint.ERROR)
-    status += "\nLint: " + (warnings or "no problems found.")
+    status += "\nLint: " + (warnings or "no problems found.") + _warnings(commit_warnings)
     try:
         language = slide_language.own_language(path.name, languages.project_languages(ctx.project).codes)
         rendered, images = preview_batch_output(ctx, path, view=None,
@@ -313,6 +360,13 @@ def apply_slide(ctx: ToolContext, path: Path, before: str, after: str, *,
                                                 show=True)
     except ToolError as exc:
         raise ToolError(f"{status}\nThe slide stays in place; edit this file to fix it.\nThe slide did not compile:\n{exc}") from None
+    except Exception as exc:
+        if commit is None:
+            raise
+        _log.exception("Preview failed after creating %s", path)
+        return f"{status}\nWarning: Preview failed: {exc}", []
+    if commit is not None:
+        status += "\nDeck Undo keeps the library slide and its ID."
     return f"{status}\n{rendered}", images
 
 
@@ -344,9 +398,11 @@ def modify_slide(ctx: ToolContext, args: dict) -> str | tuple[str, list[bytes]]:
             path = project_path(ctx.root, str(ctx.project.slides_dir / slide_language.current_name(partner)))
             note = f"{slide} in {language} is its partner {partner}"
     ctx.check_scope(path)
-    before, revision = current_revision(ctx.workspace, path)
-    if "expected" in args and (slide_versioning.without_plus(args["expected"])
-                               != slide_versioning.without_plus(before)):      # the "+" is no change
+    raw, revision = current_revision(ctx.workspace, path, exact=True)
+    before = raw.replace("\r\n", "\n")
+    expected = args.get("expected", before)
+    if expected != before and not (ctx.workspace.is_open(path) and
+            slide_versioning.without_plus(expected) == slide_versioning.without_plus(before)):
         raise ToolError(f"{relative(ctx.root, path)} changed since you read it; nothing written. "
                         f"Read it again and retry. Current text ({revision}, first 1500 characters):\n{before[:1500]}")
     after = args.get("body", before)
@@ -360,7 +416,7 @@ def modify_slide(ctx: ToolContext, args: dict) -> str | tuple[str, list[bytes]]:
     if after == before:
         return f"{note + '. ' if note else ''}{relative(ctx.root, path)} ({revision}): nothing to change."
     kind = "translation" if slide_language.TRANSLATION_OF_RE.search(before) else "edit"
-    return apply_slide(ctx, path, before, after, kind=kind, note=f"{note + '; ' if note else ''}base: {revision}")
+    return apply_slide(ctx, path, before, after, kind=kind, expected_raw=raw, note=f"{note + '; ' if note else ''}base: {revision}")
 
 
 @tool("add_slide",
@@ -389,58 +445,73 @@ def add_slide(ctx: ToolContext, args: dict) -> str:
     language = args.get("language") or ctx.workspace.context().language
     if not slide_add.SLUG_RE.match(slug):
         raise ToolError("The slug may contain only letters, digits and single hyphens, e.g. 'Capital-Budgeting'.")
-    source_id_slug = ""
+    source_id_slug, source_raw = "", None
     if (args.get("translation_of") or "").strip():
         source = slide_or_file(ctx, args["translation_of"])
         source_id_slug = source.name.removesuffix(slide_language.CURRENT_SUFFIX)
-        if not slide_add.slide_path(ctx.project, source_id_slug).exists():
+        if (source.parent != ctx.project.slides_dir.resolve()
+                or not source.name.endswith(slide_language.CURRENT_SUFFIX) or not source.is_file()):
             raise ToolError(f"'{args['translation_of']}' is not a slide. list_slides shows the ids.")
         if slide_language.own_language(source_id_slug, languages.project_languages(ctx.project).codes) == language:
             raise ToolError(f"{source_id_slug} is already {language}; pass the target language.")
-        body = slide_ids.slide_body(source).replace("\r\n", "\n")
+        if ctx.workspace.is_dirty(source):
+            raise ToolError(f"{source.name} has unsaved edits. Ask the user to save it first.")
+        source_raw = fileio.read_text_exact(source)
+        body = slide_versioning.strip_marker(slide_ids.body_of(source_raw))
     else:
-        body = slide_add.frame_body(ctx.project, frame, title).replace("\r\n", "\n")
-    deck, insert_at, indent, where, spec, after = None, 0, "", "not added to a deck", slide_add.CallSpec("slide"), ""
+        body = slide_add.frame_body(ctx.project, frame, title)
+    deck, where = None, "in the library"
     if args.get("add_to_deck", True):
         deck = open_deck(ctx)
         after, spec = _translation_placement(deck, source_id_slug, (args.get("after") or "").strip())
         insert_at, indent, where = _insertion(ctx, deck, after)
     planned = slide_add.slide_path(ctx.project, f"(new id)-{language}-{slug}")
-    if not propose(ctx, planned, "", body, f"New slide {where}"):
+    shown_body = body.replace("\r\n", "\n")
+    if not propose(ctx, planned, "", shown_body, f"New slide {where}"):
         raise ToolError("The user rejected this slide. Do not repeat it; ask what they would prefer.")
     try:
-        created = (slide_add.create_copy(ctx.project, source_id_slug, slug, language) if source_id_slug
-                   else slide_add.create_new(ctx.project, slug, language, frame, title))
-    except (OSError, ValueError) as exc:
-        raise ToolError(f"The slide was not created: {exc}") from None
-    ai_review.mark(ctx.project, created.path, "translation" if source_id_slug else "draft", "add_slide")
+        if source_id_slug:
+            if ctx.workspace.is_dirty(source):
+                raise ToolError(f"{source.name} has unsaved edits. Ask the user to save it first.")
+            created = slide_add.create_translation(ctx.project, source_id_slug, slug, language, body, source_raw=source_raw)
+        else:
+            created = slide_add.create_new(ctx.project, slug, language, body=body)
+    except (fileio.StaleFileError, OSError, ValueError) as exc:
+        raise ToolError(f"Slide creation failed. {exc}") from None
+    pending = (created, deck.path, after) if deck is not None else None
+    warnings: list[str] = []
+    _warn(warnings, "Slide review marking failed", lambda: ai_review.mark(
+        ctx.project, created.path, "translation" if source_id_slug else "draft", "add_slide"))
     if source_id_slug:
-        ai_review.mark(ctx.project, source, "translation", "add_slide: translation partner")
-    ctx.workspace.review_changed()
+        _warn(warnings, "Source review marking failed", lambda: ai_review.mark(
+            ctx.project, source, "translation", "add_slide: translation partner"))
+        _warn(warnings, "Source refresh failed", lambda: ctx.workspace.file_changed(source, source_raw))
     failure = ""
-    if deck is not None:
+    if pending is not None:
         try:
-            if ctx.workspace.is_dirty(deck.path):
-                raise ToolError("the deck has unsaved edits in the editor; ask the user to save it first")
+            _insertion(ctx, deck, after)
             updated = _insert_call(deck, insert_at, indent, created.id_slug, spec)
-            ai_review.inserted_slides(ctx.project, deck.path, deck.text, updated, "add_slide")
-            ctx.workspace.review_changed()
-            ctx.workspace.file_changed(deck.path, deck.text)
-        except (deck_editor.StaleFileError, ValueError, OSError, ToolError) as exc:
-            failure = _insertion_error(ctx, created, deck, after, exc)
+        except (fileio.StaleFileError, ValueError, OSError, ToolError) as exc:
+            failure = _insertion_error(ctx, pending, exc)
             where = "not added to a deck"
-    ctx.workspace.file_changed(created.path, None)
-    ctx.emit(EditApplied(ctx.call_id, created.path, "", body, False, undoable=False, note=where))
+        else:
+            _after_insertion(ctx, deck, updated, created, "add_slide", warnings)
+    _warn(warnings, "Review refresh failed", ctx.workspace.review_changed)
+    _warn(warnings, "Slide refresh failed", lambda: ctx.workspace.file_changed(created.path, None))
+    _warn(warnings, "Edit notification failed",
+          lambda: ctx.emit(EditApplied(ctx.call_id, created.path, "", shown_body, False, undoable=False, note=where)))
     if failure:
-        raise ToolError(failure)
-    detail = ("It is a copy of the source, linked to it: translate its text in place." if source_id_slug
-              else "It holds the frame skeleton: fill in its body.")
-    return f"Created slide {created.id_slug} ({relative(ctx.root, created.path)}), {where}. {detail}"
+        raise ToolError(failure + _warnings(warnings))
+    detail = ("It is a copy of the source, linked to it. Translate its text in place." if source_id_slug
+              else "It holds the frame skeleton. Fill in its body.")
+    undo = " Deck Undo keeps the library slide and its ID." if deck is not None else ""
+    return f"Created slide {created.id_slug} ({relative(ctx.root, created.path)}), {where}. {detail}{undo}" + _warnings(warnings)
 
 
 @tool("insert_slide",
-      "Insert an existing live slide into the open deck; if it is already present, do nothing.",
+      "Insert an existing live slide into a deck. If it is already present, do nothing.",
       {"slide": {"type": "string", "description": "Existing live slide id or slides/*-current.tex path."},
+       "deck": {"type": "string", "description": "Project-relative deck path. Defaults to the open deck."},
        "after": {"type": "string", "description": "Slide id to insert after; default the end of the deck, "
                  "or directly after the translation source."}}, required=("slide",))
 def insert_slide(ctx: ToolContext, args: dict) -> str:
@@ -451,7 +522,7 @@ def insert_slide(ctx: ToolContext, args: dict) -> str:
     if path.parent != ctx.project.slides_dir.resolve() or not path.name.endswith(slide_language.CURRENT_SUFFIX) or not path.is_file():
         raise ToolError(f"'{slide}' is not an existing live slide; pass its id or slides/*-current.tex path.")
     created = slide_add.CreatedSlide(path.name.removesuffix(slide_language.CURRENT_SUFFIX), path)
-    deck = open_deck(ctx)
+    deck = open_deck(ctx, path=project_path(ctx.root, args["deck"]) if "deck" in args else None)
     if any(c.source_filename == path.name for c in deck_language.active_calls(deck)):
         return f"Slide {created.id_slug} ({relative(ctx.root, path)}) is already in {deck.name}; no change."
     source = slide_language.TRANSLATION_OF_RE.search(current_text(ctx.workspace, path))
@@ -463,13 +534,14 @@ def insert_slide(ctx: ToolContext, args: dict) -> str:
         if ctx.workspace.is_dirty(deck.path):
             raise ToolError("the deck has unsaved edits in the editor; ask the user to save it first")
         updated = _insert_call(deck, insert_at, indent, created.id_slug, spec)
-        ai_review.inserted_slides(ctx.project, deck.path, deck.text, updated, "insert_slide")
-        ctx.workspace.review_changed()
-        ctx.workspace.file_changed(deck.path, deck.text)
-        ctx.emit(EditApplied(ctx.call_id, deck.path, deck.text, updated, False, undoable=False, note=where))
-    except (deck_editor.StaleFileError, ValueError, OSError, ToolError) as exc:
-        raise ToolError(_insertion_error(ctx, created, deck, after, exc)) from None
-    return f"Inserted slide {created.id_slug} ({relative(ctx.root, path)}), {where}."
+    except (fileio.StaleFileError, ValueError, OSError, ToolError) as exc:
+        raise ToolError(_insertion_error(ctx, (created, deck.path, after), exc)) from None
+    warnings: list[str] = []
+    _after_insertion(ctx, deck, updated, created, "insert_slide", warnings)
+    _warn(warnings, "Review refresh failed", ctx.workspace.review_changed)
+    _warn(warnings, "Edit notification failed",
+          lambda: ctx.emit(EditApplied(ctx.call_id, deck.path, deck.text, updated, False, undoable=False, note=where)))
+    return f"Inserted slide {created.id_slug} ({relative(ctx.root, path)}), {where}." + _warnings(warnings)
 
 
 @tool("create_slide",
@@ -503,6 +575,7 @@ def create_slide(ctx: ToolContext, args: dict) -> tuple[str, list[bytes]]:
     language = args.get("language") or ctx.workspace.context().language
     body = args["body"].replace("\r\n", "\n")
     source, source_text, source_id_slug, protected = None, "", "", None
+    source_raw = None
     if args.get("translation_of", "").strip():
         source = slide_or_file(ctx, args["translation_of"])
         if source.parent != ctx.project.slides_dir.resolve() or not source.name.endswith(slide_language.CURRENT_SUFFIX) or not source.is_file():
@@ -510,47 +583,61 @@ def create_slide(ctx: ToolContext, args: dict) -> tuple[str, list[bytes]]:
         source_id_slug = source.name.removesuffix(slide_language.CURRENT_SUFFIX)
         if slide_language.own_language(source_id_slug, languages.project_languages(ctx.project).codes) == language:
             raise ToolError(f"{source_id_slug} is already {language}; pass the target language.")
-        source_text = current_text(ctx.workspace, source)
+        if ctx.workspace.is_open(source):
+            source_text, _ = ctx.workspace.buffer_snapshot(source)
+        else:
+            source_raw = fileio.read_text_exact(source)
+            source_text = source_raw.replace("\r\n", "\n")
         protected = slide_ids.body_of(source_text)
+        if problem := protected_problem(protected, body):
+            raise ToolError(problem)
+        body = slide_versioning.strip_marker(body)
+        protected = slide_versioning.strip_marker(protected)
     after, spec = _translation_placement(deck, source_id_slug, args.get("after", "").strip())
     insert_at, indent, where = _insertion(ctx, deck, after)
 
-    def commit() -> Path:
-        check_deck()
-        _insertion(ctx, deck, after)  # recheck dirtiness after confirmation, before creating anything
-        created = (slide_add.create_translation(ctx.project, source_id_slug, slug, language, slide_versioning.strip_marker(body)) if source
-                   else slide_add.create_new(ctx.project, slug, language, args.get("frame", slide_add.STANDARD_FRAME), title, body=body))
-        linked = slide_ids.with_translation_backreference(source_text, language, created.id_slug) if source else ""
-        source_changed = False
+    def commit() -> tuple[Path, list[str]]:
+        warnings: list[str] = []
         try:
-            if source:
-                write_text(ctx.workspace, source, source_text, linked, review=False)
-                source_changed = True
+            created, edits = slide_add.prepare_slide(
+                ctx.project, slug, language, body,
+                source_id_slug or None, source_raw)
+            token = deck_editor.format_call(spec.macro, created.id_slug, spec.version, spec.conditions, spec.steps)
+            updated = deck_editor.splice_lines(deck.text, insert_at, [indent + token])
+            slide_text = edits[created.path][1]
+            planned_deck = deck_scan.deck_from_text(deck.path, updated, deck.archived)
+            edits[created.path] = (None, deck_headers.new_slide_header(ctx.project, created.path, slide_text, planned_deck))
+            csv = edits.pop(ctx.project.slide_ids_csv)
+            edits[deck.path] = (deck.text, updated)
+            edits[ctx.project.slide_ids_csv] = csv
             check_deck()
-            _insertion(ctx, deck, after)
-            updated = _insert_call(deck, insert_at, indent, created.id_slug, spec)
-        except (OSError, ValueError, deck_editor.StaleFileError, ToolError) as exc:
-            try:
-                if source_changed:
-                    write_text(ctx.workspace, source, linked, source_text, review=False)
-                slide_add.remove_created(ctx.project, created)
-            except (OSError, ValueError, deck_editor.StaleFileError, ToolError) as rollback:
-                ai_review.mark(ctx.project, created.path, "translation" if source else "draft", "create_slide")
-                if source_changed:
-                    ai_review.mark(ctx.project, source, "translation", "create_slide: translation partner",
-                                   text=current_text(ctx.workspace, source))
-                ctx.workspace.review_changed()
-                ctx.workspace.file_changed(created.path, None)
-                raise ToolError(_insertion_error(ctx, created, deck, after, exc) + f" Rollback failed: {rollback}.") from None
-            raise ToolError(f"Slide not created: {exc}. File and id rolled back; retry create_slide.") from None
-        if source:
-            ai_review.mark(ctx.project, source, "translation", "create_slide: translation partner", text=linked)
-        # The header that names the deck, now: the header sync after the deck edit would otherwise rewrite the
-        # new file while its preview renders, and the Preview drops a render of a file that changed meanwhile.
-        deck_headers.regenerate_header(ctx.project, created.path)
-        ctx.workspace.file_changed(deck.path, deck.text)
-        ctx.emit(EditApplied(ctx.call_id, deck.path, deck.text, updated, False, undoable=False, note=where))
-        return created.path
+            if source is not None and source_raw is not None and ctx.workspace.is_dirty(source):
+                raise ToolError(f"{source.name} has unsaved edits. Ask the user to save it first.")
+            current_at, current_indent, _ = _insertion(ctx, deck, after)
+            if (current_at, current_indent) != (insert_at, indent):
+                raise ToolError("The insertion point changed. Review and retry the slide creation.")
+            fileio.write_texts(edits, unused_slide_ids=(ctx.project.slides_dir, {slide_language.bare_id(created.id_slug)}))
+        except (fileio.StaleFileError, OSError, ValueError) as exc:
+            raise ToolError(f"Slide creation failed. {exc}") from None
+        if source is not None:
+            linked = slide_ids.with_translation_backreference(source_text, language, created.id_slug)
+            backlink_applied = True
+            if source_raw is None:
+                def patch_backlink() -> None:
+                    if problem := ctx.workspace.apply_to_buffer(source, source_text, linked):
+                        raise ToolError(problem)
+                backlink_applied = _warn(warnings, f"Backlink in {source.name} is pending", patch_backlink)
+            else:
+                _warn(warnings, "Source refresh failed", lambda: ctx.workspace.file_changed(source, source_raw))
+            if backlink_applied:
+                _warn(warnings, "Source review marking failed", lambda: ai_review.mark(
+                    ctx.project, source, "translation", "create_slide: translation partner",
+                    text=current_text(ctx.workspace, source)))
+        summary = f"Added {created.id_slug} to {deck.name}. Deck Undo keeps the library slide and its ID."
+        _warn(warnings, "Deck refresh failed", lambda: ctx.workspace.deck_inserted(deck.path, deck.text, updated, summary))
+        _warn(warnings, "Edit notification failed",
+              lambda: ctx.emit(EditApplied(ctx.call_id, deck.path, deck.text, updated, False, undoable=False, note=where)))
+        return created.path, warnings
 
     planned = slide_add.slide_path(ctx.project, f"(new id)-{language}-{slug}")
     return apply_slide(ctx, planned, "", body, commit=commit, protected_before=protected,

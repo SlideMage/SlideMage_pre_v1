@@ -6,9 +6,11 @@ content are offered, unticked.
 """
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable
+from pathlib import Path
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QCheckBox, QLineEdit, QVBoxLayout
 
 from ... import slide_add, slide_versioning
@@ -17,11 +19,11 @@ from ..kit.widgets import Field, ModalSheet, Surface, caption, show_problem
 
 
 class NewSlideVersionSheet(ModalSheet):
-    """After exec(): `slug` and `decks` (the names ticked)."""
+    """After acceptance, `sources` holds the selected physical file paths."""
 
     def __init__(self, parent, id_slug: str, version: slide_versioning.Version, slug: str,
-                 decks: Sequence[tuple[str, int]], edited_deck: Optional[str]) -> None:
-        """`decks`: (deck name, how many of its calls follow the slide) for every deck that could switch."""
+                 sources: dict[Path, tuple[int, list[Path]]], edited_deck: Optional[Path], root: Path,
+                 preview: Callable[[str, list[Path]], str]) -> None:
         super().__init__("Save as a new slide", parent, width=520)
         body = Surface()
         layout = QVBoxLayout(body)
@@ -36,33 +38,60 @@ class NewSlideVersionSheet(ModalSheet):
         self.name_edit.selectAll()
         self.name_edit.textChanged.connect(lambda _text: show_problem(self.problem, ""))
         layout.addWidget(Field("Name of the new slide (letters and digits, joined by hyphens)", self.name_edit))
-        self._boxes: dict[str, QCheckBox] = {}
-        if decks:
+        self._boxes: dict[Path, QCheckBox] = {}
+        if sources:
             box = Surface()
             box_layout = QVBoxLayout(box)
             box_layout.setContentsMargins(0, 0, 0, 0)
             box_layout.setSpacing(SPACE.sm)
-            for name, count in decks:
-                label = name + (" (this deck)" if name == edited_deck else "") + (f", {count} places" if count > 1 else "")
+            for path in sorted(sources, key=lambda path: (path != edited_deck, path)):
+                count, decks = sources[path]
+                label = path.relative_to(root).as_posix()
+                if path == edited_deck:
+                    label += " (this deck)"
+                if count > 1:
+                    label += f", {count} places"
                 check = QCheckBox(label)
-                check.setChecked(name == edited_deck)
+                check.setChecked(path == edited_deck)
                 box_layout.addWidget(check)
-                self._boxes[name] = check
+                self._boxes[path] = check
+                if decks != [path]:
+                    used_by = caption("Used by " + ", ".join(deck.relative_to(root).as_posix() for deck in decks))
+                    used_by.setWordWrap(True)
+                    box_layout.addWidget(used_by)
             layout.addWidget(Field("Use the new slide in", box))
-            note = caption(f"A deck pinned to a version of {id_slug} keeps it. Unticked decks keep {id_slug} at {old}.")
+            note = caption(f"Pinned calls keep their versions. Unticked files keep {id_slug}.")
             note.setWordWrap(True)
             layout.addWidget(note)
+        summary = caption()
+        summary.setTextFormat(Qt.TextFormat.PlainText)
+        summary.setWordWrap(True)
+        layout.addWidget(summary)
+
+        def refresh():
+            name = self.name_edit.text().strip()
+            text = preview(name if slide_add.SLUG_RE.fullmatch(name) else slug, self._selected_sources())
+            summary.setText(text)
+            summary.setVisible(bool(text))
+
+        self.name_edit.textChanged.connect(refresh)
+        for check in self._boxes.values():
+            check.toggled.connect(refresh)
+        refresh()
         self.problem = caption()
         self.problem.hide()
         layout.addWidget(self.problem)
-        self.add_tab("", body)
+        self.add_tab("", body, scroll=True)
         self.add_button("Cancel", role="reject")
         ok = self.add_button("Save as new slide", kind="primary")
         ok.setDefault(True)
         ok.clicked.connect(self._on_ok)
         self.name_edit.setFocus()
         self.slug = ""
-        self.decks: list[str] = []
+        self.sources: list[Path] = []
+
+    def _selected_sources(self) -> list[Path]:
+        return [path for path, box in self._boxes.items() if box.isChecked()]
 
     def _on_ok(self) -> None:
         slug = self.name_edit.text().strip()
@@ -70,5 +99,5 @@ class NewSlideVersionSheet(ModalSheet):
             show_problem(self.problem, "Use letters and digits, joined by single hyphens, e.g. Demo-revised.")
             return
         self.slug = slug
-        self.decks = [name for name, box in self._boxes.items() if box.isChecked()]
+        self.sources = self._selected_sources()
         self.accept()

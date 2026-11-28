@@ -429,7 +429,7 @@ class _Lexer:
                      "unescaped & in running text -- write \\& (or put it inside a table/align)")
 
     def _hash(self) -> None:
-        if not any(o in _URL_OWNERS for _, o in self.brace_stack if o):
+        if not any(o in _URL_OWNERS or o == "deckoutputfolder" for _, o in self.brace_stack if o):
             self.add("hash", self.line, "unescaped # -- write \\# (a macro parameter outside a definition is an error)")
 
     def _script(self, i: int, c: str) -> None:
@@ -580,7 +580,7 @@ def _external(ctx: ProjectContext, text: str) -> list[LintIssue]:
         if ref and "\\" not in ref and "#" not in ref and not (ctx.root / ref).is_file():
             issues.append(LintIssue("code-file", f"code file '{ref}' does not exist", line_of(m.start(1))))
     for m in _SMTABLE_RE.finditer(masked):
-        if not masked[m.end():].lstrip().startswith("@{}"):
+        if not masked[m.end():].lstrip().startswith("@{"):       # @{} or @{\hspace{..}}: the edge is set by hand
             issues.append(LintIssue(
                 "table-edges", "SMTable rules will run past the text: "
                 "use \\begin{SMTable}[gap=12pt]{...} (or @{} at both edges)", line_of(m.start())))

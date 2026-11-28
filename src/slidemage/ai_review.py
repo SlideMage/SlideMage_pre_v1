@@ -12,11 +12,12 @@ earlier side of Compare rendered for the edits that left no diff card, Claude Co
 """
 from __future__ import annotations
 
+import os
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import deck_language, fileio, slide_language
+from . import alt_blocks, alt_images, deck_language, fileio, slide_language
 from .filelock import build_lock
 from .project import ProjectContext
 
@@ -75,6 +76,61 @@ def mark(ctx: ProjectContext, path: Path | str, kind: str, source: str, *,
         data[key] = entry
 
     _update(ctx, mutate)
+
+
+def media_snapshot(ctx: ProjectContext) -> dict[str, list[int]]:
+    """The project's image files as {project-relative path: [mtime ns, size]}, JSON-ready for a hook's snapshot.
+    Dot-folders and the top-level pdf/ folder (built decks, not images) are skipped, like the files Claude sees."""
+    found: dict[str, list[int]] = {}
+    pending = [ctx.root]
+    while pending:
+        folder = pending.pop()
+        try:
+            entries = list(os.scandir(folder))
+        except OSError:
+            continue
+        for entry in entries:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if not entry.name.startswith(".") and not (folder == ctx.root and entry.name == "pdf"):
+                        pending.append(Path(entry.path))
+                elif entry.name.lower().endswith(alt_images.IMAGE_SUFFIXES):
+                    info = entry.stat()
+                    found[Path(entry.path).relative_to(ctx.root).as_posix()] = [info.st_mtime_ns, info.st_size]
+            except OSError:
+                continue            # gone while scanning
+    return found
+
+
+def _written_names(reference: str) -> set[str]:
+    """The files a slide's image reference can mean, in lower case: as written, or with an image suffix added."""
+    name = Path(reference).as_posix().casefold()
+    return {name, *(name + suffix for suffix in alt_images.IMAGE_SUFFIXES)}
+
+
+def mark_media_changes(ctx: ProjectContext, before: dict[str, list[int]], source: str) -> list[Path]:
+    """Mark the live slides that include an image added, replaced or removed since `before` (media_snapshot).
+    A slide already marked keeps its kind; the marked slides' paths are returned."""
+    now = media_snapshot(ctx)
+    changed = {name.casefold(): name for name in before.keys() | now.keys() if before.get(name) != now.get(name)}
+    if not changed:
+        return []
+    kinds = {key: entry.get("kind", "edit") for key, entry in unreviewed(ctx).items()}
+    marked = []
+    for slide in sorted(ctx.slides_dir.glob("*.tex")):
+        key = _key(ctx, slide)
+        if key is None:
+            continue
+        try:
+            references = alt_blocks.referenced_images(fileio.read_text_exact(slide))
+        except (OSError, UnicodeDecodeError):
+            continue
+        used = sorted({changed[name] for reference in references for name in _written_names(reference) & changed.keys()})
+        if used:
+            mark(ctx, slide, kinds.get(key, "edit"),
+                 f"{source}: {', '.join(used[:3])}{', …' if len(used) > 3 else ''}")
+            marked.append(slide)
+    return marked
 
 
 def unreviewed(ctx: ProjectContext) -> dict[str, dict]:

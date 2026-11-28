@@ -3,6 +3,7 @@
 """Cancellation reaches lock waits and the complete TeX process tree, without sockets."""
 import os
 import shutil
+import subprocess
 import sys
 import threading
 
@@ -105,10 +106,9 @@ def test_tool_wait_cancels_shared_running_request(tmp_path, monkeypatch, timeout
         stopper.join(2)
 
 
-def test_cancel_before_process_registration_kills_new_process(tmp_path):
+def test_cancel_before_process_registration_kills_new_process():
     cancel = compiler.CancelToken()
     cancel.request_stop()
-    import subprocess
     proc = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'],
                             start_new_session=os.name != 'nt')
     cancel._set_process(proc)

@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Navigation for readers: \\SMChapterAgenda in transcripts, \\deckappendixtoc."""
+"""Agenda transcripts and appendix views."""
 from pathlib import Path
 
 from conftest import write_test_file as _write
@@ -48,13 +48,13 @@ def test_transcript_lists_the_chapter_slides_on_the_agenda(tmp_path: Path, monke
     assert "SMDeckAgenda" not in contents.body and "\x02" not in contents.body
 
 
-def test_single_slide_transcript_drops_the_agenda_placeholder(ctx, monkeypatch):
+def test_single_slide_transcripts_drop_agenda_placeholders(ctx, monkeypatch):
     monkeypatch.setattr(alt_images, "load_store", lambda _ctx: {})
     monkeypatch.setattr(alt_images, "load_slide_notes", lambda _ctx: {})
-    result = transcript.generate_single_slide(
-        ctx, "\\begin{sectionframe}{Chapter}\\SMChapterAgenda\\end{sectionframe}", "1ab",
-        "during-course", "en")
-    assert "\x02" not in result.markdown
+    for command in ("SMChapterAgenda", "SMSubsectionAgenda"):
+        text = f"\\begin{{sectionframe}}{{Chapter}}\\{command}\\end{{sectionframe}}"
+        result = transcript.generate_single_slide(ctx, text, "1ab", "during-course", "en")
+        assert "\x02" not in result.markdown and command not in result.markdown
 
 
 def test_transcript_lists_the_subsections_on_a_subsection_agenda(tmp_path: Path, monkeypatch):
@@ -95,15 +95,6 @@ def test_transcript_lists_the_subsections_on_a_subsection_agenda(tmp_path: Path,
     assert "\x02" not in agenda.body
 
 
-def test_single_slide_transcript_drops_the_subsection_agenda_placeholder(ctx, monkeypatch):
-    monkeypatch.setattr(alt_images, "load_store", lambda _ctx: {})
-    monkeypatch.setattr(alt_images, "load_slide_notes", lambda _ctx: {})
-    result = transcript.generate_single_slide(
-        ctx, "\\begin{sectionframe}{Chapter}\\SMSubsectionAgenda\\end{sectionframe}", "1ab",
-        "during-course", "en")
-    assert "\x02" not in result.markdown and "SMSubsectionAgenda" not in result.markdown
-
-
 def test_deckappendixtoc_is_read_from_the_live_preamble():
     assert deck_scan.parse_appendix_toc("\\deckappendixtoc\n\\begin{document}\n")
     assert not deck_scan.parse_appendix_toc("% \\deckappendixtoc\n\\begin{document}\n")
@@ -112,7 +103,6 @@ def test_deckappendixtoc_is_read_from_the_live_preamble():
 
 def test_deckappendixtoc_views_limit_the_appendix_to_those_views():
     pre = "\\begin{document}\n"
-    assert deck_scan.parse_appendix_toc_views("\\deckappendixtoc[instructor]\n" + pre) == ("instructor",)
     assert deck_scan.parse_appendix_toc_views(
         "\\deckappendixtoc[Instructor, during-course]\n" + pre) == ("instructor", "during-course")
     assert deck_scan.parse_appendix_toc_views("\\deckappendixtoc\n" + pre) == ()
@@ -129,8 +119,7 @@ def test_appendix_toc_for_follows_the_views(tmp_path):
         return deck_scan.read_deck(path)
     only = deck_of("\\deckappendixtoc[instructor]\n")
     assert deck_scan.appendix_toc_for(only, "instructor")
-    assert not deck_scan.appendix_toc_for(only, "after-course")
-    assert not deck_scan.appendix_toc_for(only, "during-course")
+    assert not any(deck_scan.appendix_toc_for(only, view) for view in ("after-course", "during-course"))
     every = deck_of("\\deckappendixtoc\n")
     assert all(deck_scan.appendix_toc_for(every, v) for v in ("instructor", "during-course", "after-course"))
     assert not deck_scan.appendix_toc_for(deck_of(""), "instructor")

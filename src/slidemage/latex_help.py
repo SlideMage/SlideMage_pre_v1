@@ -126,7 +126,7 @@ _COMMANDS = [
     _c("SMQRCode", r"\SMQRCode[height]{QR file}{caption}[link]",
        "A QR code with an optional caption centred under it ({} for none): the link, or a text such as QR 1 that "
        "the slide refers to. [height] defaults to 0.6\\textheight. An inline box, so several codes sit side by "
-       "side; \\cornerfigure{\\SMQRCode{...}{...}} puts one in a corner. The Source view's QR button makes the "
+       "side; \\cornerfigure{\\SMQRCode{...}{...}} puts one in a corner. The Source view's Insert, QR… makes the "
        "file.",
        example=r"\SMQRCode[3cm]{media/qr-course.pdf}{QR 1}"),
     _c("SMMugshot", r"\SMMugshot{coordinate}{image file}{diameter}{caption}",
@@ -213,11 +213,12 @@ _COMMANDS = [
        "A source line (Source: ..., Image source: ...) that looks and sits like a footnote, without a marker. "
        "Write the label yourself.",
        example=r"\source{Source: Own illustration, data from Yahoo! Finance, 24.02.2026.}"),
-    _c("multilingualtext", r"\multilingualtext{EN text}{DE text}  or  \multilingualtext*{EN={...}, DE={...}}",
-       "Text that follows the deck's language, for a light multilingual slide (language segment mult). The "
-       "starred form takes any number of languages, keyed by the \\decklanguage code; a deck in another language "
-       "gets the main language's text. Commas and equals signs inside a value need braces.",
-       example=r"\multilingualtext*{EN={Hello}, DE={Hallo}, FR={Bonjour}}"),
+    _c("multilingualtext", r"\multilingualtext{EN={...}, DE={...}}",
+       "Text that follows the deck's language, for a light multilingual slide (language segment mult): one text "
+       "per language, keyed by the \\decklanguage code, for any number of languages; a deck in another language "
+       "gets the main language's text. Commas and equals signs inside a value need braces. The old form "
+       "\\multilingualtext{EN}{DE} is gone: Project compatibility rewrites it.",
+       example=r"\multilingualtext{EN={Hello}, DE={Hallo}, FR={Bonjour}}"),
     _c("SMNoteImage", r"\SMNoteImage[keys]{image file}",
        "An image inside \\note{...}, scaled to fit the notes page (90% of its width, 45% of its height) so it "
        "cannot push the note's text off the page. Notes show only in the presenter compile. Keys are "
@@ -251,6 +252,31 @@ _COMMANDS = [
        "A warning sign: a box with the text, centred at (x, -y) pt from the page's top-left corner, sized to "
        "the text wrapped at the width:height aspect ratio, rotated counterclockwise by the angle in degrees.",
        example=r"\SMWarningSign{600}{120}{Not a bond!}{2}{10}"),
+    _c("SMTextBox", r"\SMTextBox<overlay>[keys]{text}",
+       "A bordered text box (a call-out, a quote, a definition) as an overlay that takes no space in the text, "
+       "placed like \\cornerfigure: from a corner of the content area, by xshift and yshift. With width the text "
+       "wraps inside; without it the box is as wide as its text (lines broken with \\\\). The text is not "
+       "hyphenated. <2-> shows the box from that step on. Needs the usual second compile.",
+       KeyHelp("corner", "ne | nw | se | sw | e | w", "the reference point, as for \\cornerfigure (default ne)."),
+       KeyHelp("xshift", "<length>", "offset from the reference point, to the right (negative: left)."),
+       KeyHelp("yshift", "<length>", "offset from the reference point, up (negative: down)."),
+       KeyHelp("anchor", "<TikZ anchor>", "the point of the box that sits there: by default the one matching "
+                                          "corner (the box's outer edge on the margins); center places the box "
+                                          "by its middle."),
+       KeyHelp("rotate", "<degrees>", "turns the box counterclockwise about that point (default 0)."),
+       KeyHelp("width", "<length>", "the box's outer width, border included; the text wraps inside."),
+       KeyHelp("border", "<color> | none", "the border's color (default the image border's, c_primary_highlight "
+                                           "unless the mode changes it)."),
+       KeyHelp("borderwidth", "<length>", "the border's width (default \\SMImageBorderWidth, 2.5pt)."),
+       KeyHelp("fill", "<color> | none", "the background (default none: transparent)."),
+       KeyHelp("padding", "<length>", "space between border and text (default 5pt)."),
+       KeyHelp("align", "left | center | right | justify", "the text's alignment (default left)."),
+       KeyHelp("font", "{<commands>}", "the text's font, for example \\small or \\fontsize{8}{9.6}\\selectfont."),
+       KeyHelp("textcolor", "<color>", "the text's color."),
+       KeyHelp("node", "{<TikZ options>}", "extra options for the TikZ node of the box."),
+       KeyHelp("hyphenate", "", "allow hyphenation (off by default)."),
+       example=r"\SMTextBox<2->[anchor=center, xshift=-80pt, yshift=-20pt, width=150pt, rotate=-5, "
+               r"fill=c_primary_dark!85, textcolor=white, align=center]{No new insights.}"),
     _c("SMLineTop", r"\SMLineTop",
        "A strut as tall as a text line's box. Start the first line of a text column beside a figure (both in "
        "top-aligned minipages) with it, so text and figure both start on the Top Margin.",

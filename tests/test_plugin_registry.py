@@ -35,19 +35,18 @@ def test_rules():
         r.add_settings_tab("S", lambda: None)
         r.add_deck_settings_tab("D", lambda d: None)
         r.add_render_priority(lambda d: True)
+        r.add_slide_reference_check(lambda ids: [])
     c = r.contributions
-    assert (len(c.commands), len(c.sidebar_boxes), len(c.settings_tabs), len(c.render_priorities)) == (1, 1, 1, 1)
+    assert (len(c.commands), len(c.sidebar_boxes), len(c.settings_tabs), len(c.render_priorities),
+            len(c.slide_reference_checks)) == (1, 1, 1, 1, 1)
     with pytest.raises(RuntimeError):
         r.add_render_priority(lambda d: True)
+    with pytest.raises(RuntimeError):
+        r.add_slide_reference_check(lambda ids: [])
 
 
-def test_services_not_in_base():
-    with pytest.raises(NotImplementedError):
-        make().cache_dir()
-
-
-def test_reading_calls_are_not_in_base():
+def test_host_services_require_a_full_host():
     r = make()
-    for call in (r.project_root, r.deck_slides, r.slide_source, r.open_slide, r.deck_output_folder):
+    for call in (r.project_root, r.deck_slides, r.slide_source, r.open_slide, r.deck_output_folder, r.cache_dir):
         with pytest.raises(NotImplementedError):
             call()

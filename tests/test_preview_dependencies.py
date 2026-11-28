@@ -1,34 +1,31 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-from pathlib import Path
 import json
-from types import SimpleNamespace
+import os
+import queue
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
 
 import pytest
 
-from slidemage import compiler, preview_build, preview_cli, project
+from slidemage import compiler, deck_headers, housekeeping, preview_build, preview_cli, project, slide_preview
 from slidemage.preview_metrics import PreviewMetrics, record_line, stage
 from slidemage.project import ProjectContext
-from conftest import EXAMPLE_PROJECT
 
 
 @pytest.fixture(autouse=True)
 def _no_precompiled_preamble(monkeypatch):
-    # These tests fake latexmk, not the engine that would build a format.
     monkeypatch.setenv("SLIDEMAGE_PREVIEW_FORMAT", "0")
 
 
-def test_cache_key_tracks_preamble_toolchain_environment_and_user_rc(
-    tmp_path, monkeypatch
-):
+def test_cache_key_tracks_preamble_toolchain_environment_and_user_rc(tmp_path, monkeypatch):
     executable = tmp_path / "lualatex"
     executable.write_text("engine v1")
     executable.chmod(0o755)
-    monkeypatch.setattr(
-        preview_build.shutil,
-        "which",
-        lambda name, **kw: str(executable) if name == "lualatex" else None,
-    )
+    monkeypatch.setattr(preview_build.shutil, "which", lambda name, **kw: str(executable) if name == "lualatex" else None)
     env = {"HOME": str(tmp_path), "PATH": str(tmp_path), "TEXMFVAR": "one"}
     body = r"\documentclass{beamer}\begin{document}BODY"
 
@@ -46,60 +43,25 @@ def test_cache_key_tracks_preamble_toolchain_environment_and_user_rc(
     assert key() != rc_key
 
 
-def test_recorded_inputs_include_bib_spaces_and_missing_files_but_exclude_outputs(
-    tmp_path,
-):
-    decks, cache = tmp_path / "decks", tmp_path / ".build"
-    decks.mkdir()
-    cache.mkdir()
-    fls, db = cache / "p.fls", cache / "p.fdb_latexmk"
-    fls.write_text(
-        f"PWD {decks}\nINPUT ../slides/a.tex\nINPUT ../media/with space.pdf\n"
-        f"INPUT {cache}/p.aux\nINPUT _slidemage_preview-test.tex\n"
-    )
-    # the second: a source latexmk recorded as missing (size -1; biber never ran), named as the .bcf gives it
-    db.write_text('  "../references.bib" 123 10 "hash"\n  "Unresolved.bib" 0 -1 0 ""\n')
-    paths = preview_build.recorded_inputs(fls, db, ctx=ProjectContext.at(tmp_path), cache=cache)
-    assert paths == sorted(
-        str(tmp_path / p)
-        for p in ("slides/a.tex", "media/with space.pdf", "references.bib")
-    )
-    state = preview_cli.input_state(map(Path, paths))
-    assert all(value is None for value in state.values())
-    (tmp_path / "references.bib").write_text("new bibliography")
-    assert preview_cli.input_state(map(Path, paths)) != state
-
-
 def test_metrics_record_passes_and_nested_stages_without_global_leaks():
-    with PreviewMetrics() as trace:
-        with stage("latexmk"):
-            record_line("Run number 1 of rule 'lualatex'")
-            record_line("Latexmk: Getting log file")
-            record_line("Run number 1 of rule 'biber example'")
-            record_line("Run number 2 of rule 'lualatex'")
-            record_line("Latexmk: Getting log file")
+    with PreviewMetrics() as trace, stage("latexmk"):
+        for line in ("Run number 1 of rule 'lualatex'", "Latexmk: Getting log file",
+                     "Run number 1 of rule 'biber example'", "Run number 2 of rule 'lualatex'",
+                     "Latexmk: Getting log file"):
+            record_line(line)
     data = trace.to_dict()
-    assert [r["rule"] for r in data["rules"]] == [
-        "lualatex",
-        "biber example",
-        "lualatex",
-    ]
-    assert (
-        data["stages"]["latexmk"] >= 0 and data["seconds"] >= data["stages"]["latexmk"]
-    )
+    assert [r["rule"] for r in data["rules"]] == ["lualatex", "biber example", "lualatex"]
+    assert data["seconds"] >= data["stages"]["latexmk"] >= 0
     record_line("Run number 99 of rule 'lualatex'")
     assert trace.to_dict() == data
 
 
-def test_generated_wrappers_never_enter_real_deck_headers(tmp_path, monkeypatch):
-    from slidemage import deck_headers
-
+def test_generated_wrappers_never_enter_real_deck_headers(tmp_path):
     decks, slides = tmp_path / "decks", tmp_path / "slides"
     decks.mkdir()
     slides.mkdir()
-    (decks / "course.tex").write_text(r"\slide{abc-EN-Test}")
-    (decks / "_slidemage_preview-1.tex").write_text(r"\slide{abc-EN-Test}")
-    (decks / "_snapshot_1.tex").write_text(r"\slide{abc-EN-Test}")
+    for name in ("course.tex", "_slidemage_preview-1.tex", "_snapshot_1.tex"):
+        (decks / name).write_text(r"\slide{abc-EN-Test}")
     slide = slides / "abc-EN-Test-current.tex"
     slide.write_text("%% Included in decks: _slidemage_preview-1\n%%\n\nBODY")
     ctx = ProjectContext.at(tmp_path)
@@ -107,75 +69,55 @@ def test_generated_wrappers_never_enter_real_deck_headers(tmp_path, monkeypatch)
     assert slide.read_text() == "%% Included in decks: course\n%%\n\nBODY"
 
 
-def test_watch_rebuilds_when_recorded_dependency_changes(tmp_path, monkeypatch):
-    from slidemage import slide_preview
-
+def test_watch_rebuilds_for_changed_graphics_and_missing_bibliography(tmp_path, monkeypatch):
+    ctx = ProjectContext.at(tmp_path)
+    ctx.decks_dir.mkdir()
+    ctx.build_dir.mkdir()
     source = tmp_path / "abc-EN-Test-current.tex"
+    graphic = tmp_path / "graphic with space.pdf"
+    bibliography = tmp_path / "references.bib"
     source.write_text("source unchanged")
-    dependency = tmp_path / "graphics.pdf"
-    dependency.write_bytes(b"original")
+    graphic.write_bytes(b"original")
+    fls, db = ctx.build_dir / "p.fls", ctx.build_dir / "p.fdb_latexmk"
+    fls.write_text(f"PWD {ctx.decks_dir}\nINPUT {source}\nINPUT ../{graphic.name}\n"
+                   f"INPUT {ctx.build_dir}/p.aux\nINPUT _slidemage_preview-test.tex\n")
+    db.write_text('  "../references.bib" 123 10 "hash"\n  "Unresolved.bib" 0 -1 0 ""\n')
+    paths = preview_build.recorded_inputs(fls, db, ctx=ctx, cache=ctx.build_dir)
+    assert paths == sorted(map(str, (source, graphic, bibliography)))
+    assert preview_cli.input_state(map(Path, paths))[bibliography] is None
+
     pdf = tmp_path / "preview.pdf"
     pdf.write_bytes(b"pdf")
-    pdf.with_suffix(".inputs.json").write_text(json.dumps([str(dependency)]))
+    pdf.with_suffix(".inputs.json").write_text(json.dumps(paths))
     calls = []
-
-    def render(*a, **kw):
-        calls.append((a, kw))
-        return pdf
-
-    sleeps = []
+    edits = iter((lambda: graphic.write_bytes(b"new graphic"),
+                  lambda: bibliography.write_text("new bibliography")))
 
     def sleep(seconds):
-        sleeps.append(seconds)
-        if len(sleeps) == 1:
-            dependency.write_bytes(b"new graphic")
-        else:
+        edit_dependency = next(edits, None)
+        if edit_dependency is None:
             raise KeyboardInterrupt
+        edit_dependency()
 
-    monkeypatch.setattr(slide_preview, "render_slide_text_to_pdf", render)
+    monkeypatch.setattr(slide_preview, "render_slide_text_to_pdf", lambda *a, **kw: calls.append(a) or pdf)
     monkeypatch.setattr(preview_cli.time, "sleep", sleep)
     monkeypatch.setattr("sys.argv", ["preview", str(source), "--watch"])
-    import pytest
-
     with pytest.raises(KeyboardInterrupt):
         preview_cli.main()
-    assert len(calls) == 2 and calls[0][0] == calls[1][0]
-
-
-def test_housekeeping_rechecks_jobs_that_started_after_counting(tmp_path, monkeypatch):
-    from slidemage import housekeeping, compiler
-
-    build = tmp_path / ".build"
-    cache = build / "preview-cache" / "test"
-    cache.mkdir(parents=True)
-    artifact = cache / "p.pdf"
-    artifact.write_bytes(b"pdf")
-    decks = tmp_path / "decks"
-    decks.mkdir()
-    wrapper = decks / "_slidemage_preview-test.tex"
-    wrapper.write_text("source")
-    ctx = ProjectContext.at(tmp_path)
-    monkeypatch.setattr(compiler.project, "is_snapshot", lambda root: False)
-    found = housekeeping.TempFiles([build / "preview-cache"], [wrapper], [])
-    with preview_build.active_build(cache, wrapper):
-        assert compiler.removable_build_entries(ctx) == []
-        housekeeping.remove_temp_files(ctx, found)
-        assert artifact.exists() and wrapper.exists()
-    housekeeping.remove_temp_files(ctx, found)
-    assert not artifact.exists() and not wrapper.exists()
+    assert len(calls) == 3 and calls[0] == calls[1] == calls[2]
 
 
 def test_cleanup_and_new_reservation_are_atomic_in_both_orders(tmp_path, monkeypatch):
-    import threading
-    from slidemage import housekeeping
-    cache = tmp_path / ".build" / "preview-cache" / "race"
+    ctx = ProjectContext.at(tmp_path)
+    monkeypatch.setattr(compiler.project, "is_snapshot", lambda root: False)
+    cache = ctx.build_dir / "preview-cache" / "race"
     wrapper = tmp_path / "decks" / "_slidemage_preview-race.tex"
     cache.mkdir(parents=True)
     wrapper.parent.mkdir()
     wrapper.write_text("wrapper")
     artifact = cache / "preview.pdf"
     artifact.write_bytes(b"old")
-    found = housekeeping.TempFiles([cache], [wrapper], [])
+    found = housekeeping.TempFiles([cache.parent], [wrapper], [])
     deleting, release_delete, attempting, reserved = [threading.Event() for _ in range(4)]
     original_remove = housekeeping.shutil.rmtree
     errors = []
@@ -193,34 +135,34 @@ def test_cleanup_and_new_reservation_are_atomic_in_both_orders(tmp_path, monkeyp
             cache.mkdir(parents=True, exist_ok=True)
             artifact.write_bytes(b"new")
 
+    # Recheck a reservation made after collection of the deletion candidates.
+    with preview_build.active_build(cache, wrapper):
+        assert compiler.removable_build_entries(ctx) == []
+        housekeeping.remove_temp_files(ctx, found)
+        assert artifact.read_bytes() == b"old" and wrapper.exists()
+
     monkeypatch.setattr(housekeeping.shutil, "rmtree", remove)
-    cleaner = threading.Thread(target=housekeeping.remove_temp_files, args=(EXAMPLE_PROJECT, found))
-    cleaner.start()
-    assert deleting.wait(1)
-    # While deletion owns the guard a reservation cannot enter its mutation phase.
-    assert not preview_build._ACTIVE_LOCK.acquire(blocking=False)
+    cleaner = threading.Thread(target=housekeeping.remove_temp_files, args=(ctx, found))
     worker = threading.Thread(target=build)
-    worker.start()
-    assert attempting.wait(1) and not reserved.is_set()
-    release_delete.set()
-    cleaner.join(3)
-    worker.join(3)
+    cleaner.start()
+    try:
+        assert deleting.wait(1)
+        acquired = preview_build._ACTIVE_LOCK.acquire(blocking=False)
+        if acquired:
+            preview_build._ACTIVE_LOCK.release()
+        assert not acquired
+        worker.start()
+        assert attempting.wait(1) and not reserved.is_set()
+    finally:
+        release_delete.set()
+        cleaner.join(3)
+        if worker.ident is not None:
+            worker.join(3)
     assert not errors and not cleaner.is_alive() and not worker.is_alive()
     assert artifact.read_bytes() == b"new"
-    # Reverse ordering: an established reservation prevents removal altogether.
-    with preview_build.active_build(cache, wrapper):
-        housekeeping.remove_temp_files(EXAMPLE_PROJECT, found)
-        assert artifact.read_bytes() == b"new"
 
 
-def test_housekeeping_and_pruning_skip_another_process_active_build(tmp_path, monkeypatch):
-    import os
-    import subprocess
-    import sys
-    import threading
-    import queue
-    import time
-    from slidemage import housekeeping
+def test_housekeeping_and_pruning_skip_another_process_active_build(tmp_path):
     ctx = ProjectContext.at(tmp_path)
     build = tmp_path / ".build"
     cache = build / "preview-cache" / "external"
@@ -271,17 +213,13 @@ def test_cache_reserved_before_first_directory_mutation(tmp_path, monkeypatch):
             observed.append(preview_build.is_active(path))
         return original(path, *args, **kwargs)
 
-    def popen(cmd, **kwargs):
-        cache = Path(next(c.split('=', 1)[1] for c in cmd if c.startswith('-outdir=')))
-        job = next(c.split('=', 1)[1] for c in cmd if c.startswith('-jobname='))
-        (cache / (job + '.pdf')).write_bytes(b'pdf')
-        (cache / (job + '.log')).write_text('Success')
-        return SimpleNamespace(stdout=iter([]), wait=lambda: 0, returncode=0)
+    def run(command, *, jobname, outdir, **kwargs):
+        pdf = outdir / f"{jobname}.pdf"
+        pdf.write_bytes(b"pdf")
+        return compiler.Build(0, pdf, outdir / f"{jobname}.log", "Success", False)
 
     monkeypatch.setattr(Path, "mkdir", mkdir)
-    monkeypatch.setattr(compiler.subprocess, "Popen", popen)
-    output = preview_build.compile_cached(r'\begin{document}Text', 'abc', lambda _: None,
-        ctx=ProjectContext.at(tmp_path), env={})
+    monkeypatch.setattr(compiler, "run_latexmk", run)
+    preview_build.compile_cached(r'\begin{document}Text', 'abc', lambda _: None,
+                                 ctx=ProjectContext.at(tmp_path), env={})
     assert observed and all(observed)
-    import shutil
-    shutil.rmtree(output.parent)

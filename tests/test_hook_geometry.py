@@ -9,7 +9,6 @@ the text margins, the title frame's bottom pad, the side footnotes' strip, the b
 opt-in (SLIDEMAGE_TEX_TESTS=1 and latexmk), like the other tests that compile; the table of which hook is read where is
 always checked (every length of the catalog is either measured here or says why it cannot be).
 """
-import importlib.util
 import os
 import re
 import shutil
@@ -18,6 +17,7 @@ from pathlib import Path
 
 import pymupdf
 import pytest
+from conftest import load_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 STRESS = ROOT / "tests" / "fixtures" / "template_stress"
@@ -26,21 +26,8 @@ PT = 72.27 / 72                       # TeX points per PDF point (bp)
 BP = 72 / 72.27                       # bp per TeX point
 
 
-def load(name: str):
-    path = ROOT / "tools" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    sys.path.insert(0, str(path.parent))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(path.parent))
-    return module
-
-
-cl = load("check_layout")
-cal = load("calibrate_font_profile")
+cl = load_tool("check_layout")
+cal = load_tool("calibrate_font_profile")
 
 # Each length of the catalog is measured by a test below, or is listed with the reason it is not read back from a PDF.
 MEASURED = {

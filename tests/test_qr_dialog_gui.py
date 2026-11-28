@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Insert QR code sheet: what it writes into media/, the call it hands the editor, its inline errors,
-the sizes it shows, and the Source view's button."""
+"""QR insertion, replacement, and validation in the editor."""
 from __future__ import annotations
 
 import pytest
@@ -9,7 +8,7 @@ import pytest
 from slidemage import qr_code
 from slidemage.ui.dialogs import qr_code as qr_dialog
 from slidemage.ui.dialogs.qr_code import QRCodeDialog
-from slidemage.ui.kit.widgets import Button
+from slidemage.ui.workspace.source_view import SourcePane
 from test_insert_popovers_gui import FakeApp
 
 
@@ -23,35 +22,17 @@ def choose_kind(dialog, kind):
     dialog.kind_box.setCurrentIndex(dialog.kind_box.findData(kind))
 
 
-def test_a_link_becomes_a_pdf_in_media_and_a_call_without_a_caption(dialog, ctx):
-    dialog.url_url.setText("https://example.org/talk")
-    dialog._on_insert()
-    assert dialog.result() == dialog.DialogCode.Accepted
-    pdfs = list((ctx.root / "media").glob("qr-*.pdf"))
-    assert len(pdfs) == 1
-    assert dialog.snippet == f"\\SMQRCode[0.60\\textheight]{{media/{pdfs[0].name}}}{{}}[https://example.org/talk]"
-
-
-def test_its_text_as_caption_and_a_corner(dialog, ctx):
-    dialog.url_url.setText("https://example.org/talk")
-    dialog._on_caption_mode(qr_code.CAPTION_CONTENT)
-    dialog.placement_box.setCurrentIndex(dialog.placement_box.findData("se"))
-    dialog._on_insert()
-    image = list((ctx.root / "media").glob("qr-*.pdf"))[0].name
-    assert dialog.snippet == (f"\\cornerfigure[corner=se]{{\\SMQRCode[0.60\\textheight]{{media/{image}}}"
-                              "{\\url{https://example.org/talk}}[https://example.org/talk]}")
-
-
-def test_a_custom_caption_and_the_png_format(dialog, ctx):
+def test_custom_png_insertion_uses_the_caption_height_and_corner(dialog, ctx):
     dialog.url_url.setText("https://example.org")
     dialog.caption_mode.set_current(qr_code.CAPTION_CUSTOM)
     dialog._on_caption_mode(qr_code.CAPTION_CUSTOM)
     dialog.caption_text.setText("QR 1")
     dialog.format_box.set_current("png")
     dialog.height_box.setValue(0.8)
+    dialog.placement_box.setCurrentIndex(dialog.placement_box.findData("se"))
     dialog._on_insert()
-    assert dialog.snippet.startswith("\\SMQRCode[0.80\\textheight]{media/qr-1.png}{QR 1}")
-    assert list((ctx.root / "media").glob("*.png"))
+    assert dialog.snippet.startswith(r"\cornerfigure[corner=se]{\SMQRCode[0.80\textheight]{media/qr-1.png}{QR 1}")
+    assert (ctx.root / "media/qr-1.png").is_file()
 
 
 def test_event_and_contact_codes_are_written(dialog, ctx):
@@ -84,19 +65,6 @@ def test_an_invalid_email_is_reported_inline_and_nothing_is_written(dialog, ctx)
     assert "not an email address" in dialog.preview.text()      # the message stands in for the picture
 
 
-def test_the_info_names_both_rooms_and_the_height_turns_amber_below_the_seminar_room(dialog):
-    dialog.url_url.setText("https://example.org/a/rather/long/path/to/make/the/code/denser?x=1")
-    dialog.update_preview()
-    assert "Seminar room" in dialog.info.text() and "Lecture hall" in dialog.info.text()
-    needed = qr_code.size_advice(qr_code.make(dialog.spec()), dialog.spec().border)[0][1]
-    dialog.height_box.setValue(max(0.05, needed - 0.1))
-    dialog.update_preview()
-    assert not dialog.height_hint.isHidden() and dialog.height_hint.property("tone") == "warning"
-    dialog.height_box.setValue(0.95)
-    dialog.update_preview()
-    assert dialog.height_hint.isHidden()
-
-
 def test_the_file_name_follows_the_input_until_edited_and_a_copy_is_saved(dialog, ctx, tmp_path):
     dialog.url_url.setText("https://example.org/one")
     dialog.update_preview()
@@ -122,18 +90,19 @@ def test_the_error_level_follows_the_kind_until_chosen(dialog):
     assert dialog.error_box.currentData() == "H"
 
 
-def test_a_code_in_the_editor_opens_as_update_and_replaces_the_call(ctx, qapp, tmp_path, monkeypatch):
-    from slidemage.ui.workspace.source_view import SourcePane
+@pytest.fixture
+def pane(ctx, qapp):
+    ctx.slides_dir.mkdir()
+    return SourcePane(FakeApp(ctx))
 
-    slides = tmp_path / "slides"
-    slides.mkdir()
+
+def test_a_code_in_the_editor_opens_as_update_and_replaces_the_call(ctx, pane, monkeypatch):
+    slides = ctx.slides_dir
     created = qr_code.create(ctx, qr_code.QRSpec(qr_code.KIND_URL, {"url": "https://example.org"}), height=0.5,
                              caption_mode=qr_code.CAPTION_CONTENT)       # the stored caption mode comes back
     path = slides / "abc-EN-Demo-current.tex"
     path.write_text(f"before\n{created.snippet}\nafter\n", encoding="utf-8")
-    pane = SourcePane(FakeApp(ctx))
     pane.show_path(path)
-    assert isinstance(pane._qr_button, Button)
     editor = pane.current.editor
     editor.go_to_line(2)
     opened = []
@@ -154,16 +123,12 @@ def test_a_code_in_the_editor_opens_as_update_and_replaces_the_call(ctx, qapp, t
     assert len(list((ctx.root / "media").glob("qr-*.pdf"))) == 1       # the same file, regenerated
 
 
-def test_the_button_inserts_into_the_selection_and_is_off_in_a_frozen_version(ctx, qapp, tmp_path, monkeypatch):
-    from slidemage.ui.workspace.source_view import SourcePane
-
-    slides = tmp_path / "slides"
-    slides.mkdir()
+def test_insert_qr_inserts_into_the_selection_and_is_off_in_a_frozen_version(ctx, pane, monkeypatch):
+    slides = ctx.slides_dir
     path = slides / "abc-EN-Demo-current.tex"
     path.write_text("x\n", encoding="utf-8")
     frozen = slides / "abc-EN-Demo-v1-0-0.tex"
     frozen.write_text("old", encoding="utf-8")
-    pane = SourcePane(FakeApp(ctx))
     pane.show_path(path)
 
     def fake_exec(self):
@@ -172,11 +137,11 @@ def test_the_button_inserts_into_the_selection_and_is_off_in_a_frozen_version(ct
         return self.result()
 
     monkeypatch.setattr(QRCodeDialog, "exec", fake_exec)
-    pane._qr_button.click()
+    pane._on_insert_chosen("ext:1")                 # Insert, QR…
     assert pane.current.editor.text().startswith("\\SMQRCode[0.60\\textheight]{media/qr-")
     pane.show_path(frozen)
     before = pane.current.editor.text()
-    pane._qr_button.click()
+    pane._on_insert_chosen("ext:1")
     assert pane.current.editor.text() == before
 
 

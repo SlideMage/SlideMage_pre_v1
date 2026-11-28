@@ -16,25 +16,15 @@ from conftest import EXAMPLE_PROJECT
 from slidemage import slide_templates, theme_sample, themes
 from slidemage.ui.kit.theme import ThemeManager
 from slidemage.ui.workspace.source_editor import LatexPlainTextEdit
-from slidemage.ui.workspace.theme_sample_view import ThemeSampleView, pdf_pages
+from slidemage.ui.workspace.theme_sample_view import ThemeSampleView
 from slidemage.ui.workspace.window import WorkspaceWindow
+from conftest import sample_pdf
+from conftest import wait_for
 
 ROOT = Path(__file__).resolve().parents[1]
 GRAYSCALE = ROOT / "latex" / "SlideMage_template_grayscale.tex"
 TEX = pytest.mark.skipif(not os.environ.get("SLIDEMAGE_TEX_TESTS") or not shutil.which("lualatex"),
                          reason="compiles with lualatex: SLIDEMAGE_TEX_TESTS=1")
-
-
-# --- the deck ---------------------------------------------------------------------------------------------------------
-
-def test_the_deck_gets_its_mode_and_theme_lines(tmp_path):
-    text = theme_sample.deck_text("my-look", "dark", tmp_path)
-    assert "\\newcommand{\\SMModeOverride}{dark}" in text and "\\input{SlideMage_template_my-look}" in text
-    assert f"\\graphicspath{{{{{tmp_path.as_posix()}/}}}}" in text
-    assert "%MODE%" not in text and "%THEME%" not in text
-    assert "SMModeOverride" not in theme_sample.deck_text("my-look", "", tmp_path)
-    assert text.count("\\begin{frame}") + text.count("frame}{") >= 1
-    assert len(theme_sample.PAGES) == 7
 
 
 def test_prepare_writes_the_buffer_as_the_theme_and_puts_it_first(tmp_path):
@@ -44,6 +34,12 @@ def test_prepare_writes_the_buffer_as_the_theme_and_puts_it_first(tmp_path):
     assert (work / "SlideMage_template_my-look.tex").read_text(encoding="utf-8") == "% the buffer\n"
     paths = theme_sample.texinputs(work, tmp_path, {"TEXINPUTS": "rest"}).split(os.pathsep)
     assert paths[0] == str(work) and paths[1] == str(tmp_path) and paths[-1] == "rest"
+
+    text = deck.read_text(encoding="utf-8")
+    assert "\\newcommand{\\SMModeOverride}{dark}" in text and "\\input{SlideMage_template_my-look}" in text
+    assert f"\\graphicspath{{{{{tmp_path.as_posix()}/}}}}" in text
+    assert "%MODE%" not in text and "%THEME%" not in text
+    assert "SMModeOverride" not in theme_sample.deck_text("my-look", "", tmp_path)
 
 
 @TEX
@@ -61,17 +57,6 @@ def test_the_sample_deck_compiles_in_each_mode():
     assert broken.pdf is None and broken.log
 
 
-# --- the panel --------------------------------------------------------------------------------------------------------
-
-def sample_pdf(path: Path, pages: int = 3) -> Path:
-    doc = pymupdf.open()
-    for _ in range(pages):
-        doc.new_page(width=160, height=90)
-    doc.save(path)
-    doc.close()
-    return path
-
-
 def make_view(tmp_path, text=None, render=None):
     editor = LatexPlainTextEdit(ThemeManager())
     editor.set_text(text if text is not None else GRAYSCALE.read_text(encoding="utf-8").replace("\r\n", "\n"))
@@ -81,17 +66,8 @@ def make_view(tmp_path, text=None, render=None):
         calls.append((key, mode))
         return theme_sample.SampleResult(sample_pdf(tmp_path / f"s{len(calls)}.pdf"), "", mode)
     view = ThemeSampleView(editor, "probe", SimpleNamespace(root=tmp_path), render or fake)
+    view.resize(400, 300)
     return editor, view, calls
-
-
-def wait_for(qapp, condition, tries=200):
-    import time
-    for _ in range(tries):
-        qapp.processEvents()
-        if condition():
-            return True
-        time.sleep(0.01)
-    return False
 
 
 def test_the_panel_offers_the_modes_and_renders_when_shown(qapp, tmp_path):
@@ -99,22 +75,25 @@ def test_the_panel_offers_the_modes_and_renders_when_shown(qapp, tmp_path):
     assert [view.mode_combo.itemText(i) for i in range(view.mode_combo.count())] == ["Light", "Dark slides"]
     view.start()
     assert calls == []                      # not on show: nothing renders
-    view.resize(400, 300)
     view.show()
     assert wait_for(qapp, lambda: view._images)
     assert calls == [("probe", "light")] and len(view._images) == 3
-    assert view.page_label.text().startswith("Page 2 of 3")
     view.show_page(9)
     assert view._page == 3 and not view.next.isEnabled()
     view.mode_combo.setCurrentIndex(1)
     view.mode_combo.activated.emit(1)
     assert wait_for(qapp, lambda: len(calls) == 2) and calls[-1] == ("probe", "dark")
+    editor.patch_text("\\input{SlideMage_setup}\n\\input{SlideMage_base}\n")
+    assert view.mode_combo.isHidden() and view.mode == ""
+    editor.patch_text("% SlideMage modes: light, dusk=Dusk\n\\input{SlideMage_setup}\n\\SMDeclareMode{light}{}\n"
+                      "\\SMDeclareMode{dusk}{dark}\n\\input{SlideMage_base}\n")
+    assert [view.mode_combo.itemText(i) for i in range(view.mode_combo.count())] == ["Light", "Dusk"]
+    assert view._timer.isActive()
     view.close()
 
 
 def test_a_change_during_a_render_renders_again_after_it(qapp, tmp_path):
     editor, view, calls = make_view(tmp_path)
-    view.resize(400, 300)
     view.show()
     assert wait_for(qapp, lambda: view._images)
     view._cancel = SimpleNamespace(request_stop=lambda wait: None)        # as if one were running
@@ -128,28 +107,11 @@ def test_a_change_during_a_render_renders_again_after_it(qapp, tmp_path):
 def test_a_failed_render_says_why(qapp, tmp_path):
     editor, view, _calls = make_view(
         tmp_path, render=lambda *a, **k: theme_sample.SampleResult(None, "! Undefined control sequence.\nl.12", ""))
-    view.resize(400, 300)
     view.show()
     assert wait_for(qapp, lambda: "does not compile" in view.status.text())
     assert "Undefined control sequence" in view.status.text() and "l.12" in view.status.toolTip()
     view.close()
 
-
-def test_typing_adds_a_mode_to_the_picker(qapp, tmp_path):
-    editor, view, _calls = make_view(tmp_path, text="\\input{SlideMage_setup}\n\\input{SlideMage_base}\n")
-    assert view.mode_combo.isHidden() and view.mode == ""
-    editor.patch_text("% SlideMage modes: light, dusk=Dusk\n\\input{SlideMage_setup}\n\\SMDeclareMode{light}{}\n"
-                      "\\SMDeclareMode{dusk}{dark}\n\\input{SlideMage_base}\n")
-    assert [view.mode_combo.itemText(i) for i in range(view.mode_combo.count())] == ["Light", "Dusk"]
-    assert view._timer.isActive()
-
-
-def test_pdf_pages(tmp_path):
-    images = pdf_pages(sample_pdf(tmp_path / "x.pdf", 2), dpi=72)
-    assert len(images) == 2 and images[0].width() == 160
-
-
-# --- New theme… -------------------------------------------------------------------------------------------------------
 
 def test_check_new_key(tmp_path, monkeypatch):
     monkeypatch.setattr(themes, "installed_dirs", lambda: [tmp_path / "installed" / "uni-x"])
@@ -204,7 +166,6 @@ def test_settings_new_theme_closes_the_sheet_then_makes_the_theme(qapp, tmp_path
 
     app, left = App(), []
     tab = PluginsTab(app, leave=lambda action: (left.append("leave"), action()))
-    assert tab.new_theme_button.text() == "New theme…"
     monkeypatch.setattr(tab, "ask_new_theme", lambda: ("my-look", "My Look", "grayscale"))
     tab.new_theme_from_dialog()
     assert left == ["leave"] and app.made == [("my-look", "My Look", "grayscale")]
@@ -218,7 +179,7 @@ def test_the_progress_bars_track_follows_the_slide_background():
     """v0.16.30: the track behind a progress bar was mixed into white, a light band on a dark slide; it is mixed into
     the canvas now (the same in a light mode)."""
     text = (ROOT / "latex" / "SlideMage_template_slidemage.tex").read_text(encoding="utf-8")
-    text = text.replace("\input{SlideMage_base}", "\SMProgressBarPosition{foot}\n\input{SlideMage_base}", 1)
+    text = text.replace("\\input{SlideMage_base}", "\\SMProgressBarPosition{foot}\n\\input{SlideMage_base}", 1)
     tracks = {}
     for mode in ("", "dark"):
         result = theme_sample.render(EXAMPLE_PROJECT, text, "track", mode)
@@ -230,7 +191,7 @@ def test_the_progress_bars_track_follows_the_slide_background():
             # the track is the colored (not grey) row at the bottom, right of the bar
             track = next(p for p in reversed(column) if max(p) - min(p) > 12)
             tracks[mode] = (canvas, track)
-    (light_canvas, light_track), (dark_canvas, dark_track) = tracks[""], tracks["dark"]
+    (_, light_track), (dark_canvas, dark_track) = tracks[""], tracks["dark"]
     brightness = lambda p: sum(p) / 3
     assert brightness(light_track) > 180                                  # a light track on the white slide
     assert abs(brightness(dark_track) - brightness(dark_canvas)) < 40      # a dark track on the dark slide

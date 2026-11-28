@@ -27,6 +27,7 @@ from ..commands import Command, CommandRegistry
 from ..presentation import launch
 from ..text import plural
 from . import compare_rendered, compile_actions, deck_actions, debug_log_ui, maintenance
+from .command_tips import tip_for
 from .menus import VIEW_LABELS
 from .panels import PANELS
 from ...ai import ai_profile, routes
@@ -212,6 +213,8 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
 
     def add(*args, **kwargs) -> None:
         command = Command(*args, **kwargs)
+        if not command.tip:
+            command = replace(command, tip=tip_for(command.id))      # the hover text (command_tips.py)
         if command.id.startswith(AI_COMMANDS) or command.id in AI_COMMAND_IDS:
             command = replace(command, visible=_with_ai(command.visible))
         registry.add(replace(command, **MAC_KEYS[command.id]) if mac and command.id in MAC_KEYS else command)
@@ -344,8 +347,11 @@ def build_registry(mac: bool = sys.platform == "darwin") -> CommandRegistry:
         keywords="add new")
     add("slide:section_after", "Section after", SLIDE, _run_slide("section_after"), visible=_one_slide,
         keywords="add new")
+    add("slide:rename", "Rename slide…", SLIDE, _run_slide("rename"), visible=_one_slide, keywords="slug name")
     add("slide:remove", _remove_label, SLIDE, _run_slide("remove"), tone="danger",
         visible=lambda w: bool(_slide_targets(w)), enabled=_editable_slides)
+    add("slide:delete", "Delete slide…", SLIDE, _run_slide("delete"), tone="danger", visible=_one_slide,
+        keywords="remove file permanently")
     add("slide:update_versions", "Update versions…", SLIDE,
         lambda w: w.centre.update_selected_versions(), visible=lambda w: len(_slide_targets(w)) > 1)
     add("slide:clear", "Clear selection", SLIDE, _run_slide("clear"), meta="Esc", hint="Esc",

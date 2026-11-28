@@ -654,6 +654,9 @@ _ELLIPSIS_RE = re.compile(
     r"\\(?:SMBulletEllipsis(?:Script)?|ldots|dots|textellipsis)(?![a-zA-Z])(?:\{\})?")
 # "\ " (control space) is just a space; not the "\\" of a line break before one
 _CONTROL_SPACE_RE = re.compile(r"(?<!\\)((?:\\\\)*)\\ ")
+# ... and after a command word it is a space the word does not swallow: "\textbackslash\ Symmetric" read
+# "\Symmetric" (IA2's fqi and its siblings, 2026-11-24). "{}" ends the word, as in TeX.
+_CONTROL_SPACE_AFTER_WORD_RE = re.compile(r"(\\[a-zA-Z]+)\\ ")
 # Environments that only wrap; their content is kept, the wrapper discarded.
 _UNWRAP_ENVIRONMENTS = ("minipage", "center", "column", "columns", "figure",
                         "table", "adjustbox", "besidefigure")
@@ -746,10 +749,19 @@ def _render_list(body: str, marker: str, depth: int, bib: dict) -> str:
         parked.append("\n" + _render_list(inner, m, depth + 1, bib) + "\n")
         return f"\x00{len(parked) - 1}\x00"
 
-    for nested_name, nested_marker in _LIST_ENVIRONMENTS.items():
-        body = _transform_environments(
-            body, nested_name,
-            lambda inner, m=nested_marker: park(inner, m))
+    # Outermost first, whatever its kind: parking the itemize inside an SMAlphaItemize before that SMAlphaItemize
+    # left the itemize's slot inside the other's text, where no replacement reached it (a NUL and a lost sub-list
+    # in IA2's nt4, 2026-11-24).
+    while True:
+        first = None
+        for nested_name, nested_marker in _LIST_ENVIRONMENTS.items():
+            found = _find_environment(body, nested_name)
+            if found is not None and (first is None or found[0] < first[0][0]):
+                first = (found, nested_marker)
+        if first is None:
+            break
+        (open_start, body_start, body_end, end_stop), nested_marker = first
+        body = body[:open_start] + park(body[body_start:body_end], nested_marker) + body[end_stop:]
 
     items = _ITEM_SPLIT_RE.split(body)
     lead = items[0].strip()
@@ -893,7 +905,7 @@ _INLINE_MACROS = (
 # inline conversion strips macro names, put back by _finish() once the whole
 # body is converted.
 _BACKSLASH_SLOT = "\x03"
-_TEXTBACKSLASH_RE = re.compile(r"\\textbackslash(?![a-zA-Z])(?:\{\})?\s?")
+_TEXTBACKSLASH_RE = re.compile(r"\\textbackslash(?![a-zA-Z])(?:\{\}|\s)?")     # TeX swallows a space, not "{} "
 
 # Code in running text -- \SMCode{text}, \SMCmd{name} (which prints
 # \name), \texttt{text} -- is shown verbatim as `code`. Its argument is
@@ -981,7 +993,35 @@ _SYMBOLS = {
     "textdagger": "†", "dag": "†", "textdaggerdbl": "‡", "ddag": "‡",
     "S": "§", "textsection": "§", "P": "¶", "textparagraph": "¶",
     "pounds": "£", "copyright": "©", "textregistered": "®", "texttrademark": "™",
+    # operator names, read as their names (\max[r] - \min[r] read "[r] - [r]" in IA2's fqi, 2026-11-24)
+    **{name: name for name in ("max", "min", "log", "ln", "exp", "lim", "sup", "inf", "det", "arg", "Pr", "sin",
+                               "cos", "tan", "argmax", "argmin")},
 }
+# \sqrt[n]{x}: "√(x)", the index before it unless it is 2 ("√[2]σ_i^2" in IA2's fqi)
+_SQRT_RE = re.compile(r"\\sqrt\s*(?:\[([^\]]*)\])?\s*\{")
+# A sub- or superscript of several characters keeps its group as parentheses: r_{i,t} is r_(i,t), not r_i,t
+_SCRIPT_GROUP_RE = re.compile(r"([_^])\{((?:[^{}]|\{[^{}]*\})*)\}")
+
+
+def _sqrt(text: str) -> str:
+    out: list[str] = []
+    index = 0
+    while (match := _SQRT_RE.search(text, index)) is not None:
+        argument, after = braced_argument(text, match.end() - 1)
+        if after == match.end() - 1:
+            out.append(text[index:match.end()])
+            index = match.end()
+            continue
+        root = (match.group(1) or "").strip()
+        out.append(text[index:match.start()] + ("" if root in ("", "2") else root) + f"√({argument})")
+        index = after
+    out.append(text[index:])
+    return "".join(out)
+
+
+def _script_group(match: re.Match) -> str:
+    inner = match.group(2)
+    return f"{match.group(1)}{inner}" if len(inner.strip()) <= 1 else f"{match.group(1)}({inner})"
 _SYMBOL_RE = re.compile(
     r"\\(" + "|".join(sorted(_SYMBOLS, key=len, reverse=True)) + r")(?![a-zA-Z])(?:\{\})?")
 _FRAC_RE = re.compile(r"\\[dt]?frac\s*\{")
@@ -1019,7 +1059,8 @@ def _replace_two_arguments(text: str, pattern: re.Pattern, render) -> str:
 
 def _fraction(numerator: str, denominator: str) -> str:
     def group(part: str) -> str:
-        part = part.strip()
+        # a fraction inside first, so the outer one sees its "/" (IA2's ity read "α_Aσ_e_A^2/E[r_M]σ_M^2")
+        part = _replace_two_arguments(part, _FRAC_RE, _fraction).strip()
         return f"({part})" if re.search(r"[-+*/=, ]", part) else part
     return f"{group(numerator)}/{group(denominator)}"
 # A \\ line break (with an optional [<skip>]) is a space in running text: the
@@ -1084,6 +1125,8 @@ def _inline_markdown(text: str, bib: dict) -> str:
     text = _replace_two_arguments(
         text, _UNDERBRACE_RE, lambda term, label: f"{term} [{label.strip()}]")
     text = _CODE_ONLY_MATH_RE.sub(r"\1", text)
+    text = _sqrt(text)
+    text = _SCRIPT_GROUP_RE.sub(_script_group, text)
     text = _SYMBOL_RE.sub(lambda m: _SYMBOLS[m.group(1)], text)
     text = _SYMBOL_ONLY_MATH_RE.sub(r"\1", text)
     text = _LINE_BREAK_RE.sub(" ", text)
@@ -1132,6 +1175,71 @@ _TABLE_LINE_RE = re.compile(r"^\s*\|.*\|\s*$")
 _NODE_RE = re.compile(r"\\node\b")
 
 
+def _last_group_start(span: str) -> int:
+    """Where the last balanced {...} group of `span` opens (-1 if it does not end in one). Not span.rfind("{"):
+    a label holding a picture of its own ends in "\\end{tikzpicture}}", whose last "{" is that \\end's (IA2's bwi
+    put "tikzpicture" into the transcript, 2026-11-24)."""
+    end = len(span.rstrip())
+    if end == 0 or span[end - 1] != "}":
+        return -1
+    depth = 0
+    for index in range(end - 1, -1, -1):
+        char = span[index]
+        if char not in "{}" or (index and span[index - 1] == "\\"):
+            continue
+        depth += 1 if char == "}" else -1
+        if depth == 0:
+            return index
+    return -1
+
+
+# \tikz[options]{commands} and \tikz[options] \node ...; -- a picture in one command: its node labels are its
+# text, the rest is drawing syntax ("[remember picture][SMImageBorder, inner sep= ] ;" in IA2's xqq and snn).
+_TIKZ_INLINE_RE = re.compile(r"\\tikz(?![a-zA-Z])\s*(?:\[[^\]]*\])?\s*")
+
+
+def _inline_tikz(text: str, bib: dict) -> str:
+    out: list[str] = []
+    index = 0
+    while (match := _TIKZ_INLINE_RE.search(text, index)) is not None:
+        out.append(text[index:match.start()])
+        start = match.end()
+        if text[start:start + 1] == "{":
+            body, after = braced_argument(text, start)
+            if after == start:
+                out.append(text[match.start():start])
+                index = start
+                continue
+        else:                                   # up to the command's ";" outside braces
+            depth, after = 0, len(text)
+            for cursor in range(start, len(text)):
+                char = text[cursor]
+                if char == "{" and text[cursor - 1] != "\\":
+                    depth += 1
+                elif char == "}" and text[cursor - 1] != "\\":
+                    depth -= 1
+                elif char == ";" and depth == 0:
+                    after = cursor + 1
+                    break
+            body = text[start:after]
+        labels = _tikz_labels(body, bib)
+        out.append(f"\n{labels}\n" if labels else " ")
+        index = after
+    out.append(text[index:])
+    return "".join(out)
+
+
+# Display maths that aligns: the "&" of its columns and the "\\" of its rows are layout ("E[r_G] &= r_f ... &" in
+# IA2's ebq); a row is a line.
+_MATH_ALIGN_ENVIRONMENTS = ("align", "align*", "flalign", "flalign*", "alignat", "alignat*", "aligned", "alignedat",
+                            "gather", "gather*", "gathered", "eqnarray", "eqnarray*", "multline", "multline*", "split")
+
+
+def _math_rows(body: str) -> str:
+    rows = [re.sub(r"(?<!\\)&", " ", row).strip() for row in _LINE_BREAK_RE.split(body)]
+    return "\n" + "\n".join(re.sub(r"\s{2,}", " ", row) for row in rows if row) + "\n"
+
+
 def _tikz_labels(body: str, bib: dict) -> str:
     """The text of a tikzpicture's `\\node{...}` labels, drawing syntax dropped.
 
@@ -1159,7 +1267,7 @@ def _tikz_labels(body: str, bib: dict) -> str:
             cursor += 1
 
         span = body[match.end():end]
-        last_open = span.rfind("{")
+        last_open = _last_group_start(span)
         if last_open == -1:
             continue
         content, after = braced_argument(span, last_open)
@@ -1178,7 +1286,7 @@ def _tikz_labels(body: str, bib: dict) -> str:
 # from \fontsize{6.4}{7.6}, "enumi5" from \setcounter{enumi}{5}).
 _LAYOUT_COMMAND_RE = re.compile(
     r"\\(?:shrinklists|SMTocLabelFlushLeft|SMEnumerateLabelFlushLeftShifted"
-    r"|stepcounter|refstepcounter)\s*\{[^{}]*\}"
+    r"|stepcounter|refstepcounter|[hv]space\*?)\s*\{[^{}]*\}"
     r"|\\(?:fontsize|setcounter|addtocounter|setlength|addtolength)\s*"
     r"\{[^{}]*\}\s*\{[^{}]*\}"
     r"|\\(?:hangindent|hangafter|parindent|leftskip|rightskip|baselineskip"
@@ -1194,6 +1302,12 @@ _FIGURE_COMMAND_RE = re.compile(
     r"\\(?:cornerfigure|fitfigure|sectionfigure)\s*(?:\[[^\]]*\])?\s*\{")
 _PROGRESS_STRIP_RE = re.compile(r"\\progressstrip\s*\{")
 _WARNING_SIGN_RE = re.compile(r"\\SMWarningSign\s*(?:\[[^\]]*\])?\s*\{")
+# \SMTextBox<overlay>[keys]{text}: the text is slide text, a paragraph of its own; the overlay and the keys
+# (place, colours, font) are not.
+_TEXT_BOX_RE = re.compile(r"\\SMTextBox\s*(?:<[^>]*>)?\s*(?:\[[^\]]*\])?\s*\{")
+# \parbox[pos][height][inner]{width}{text} and \rotatebox[opts]{angle}{text}: the position, size and angle are
+# not slide text (they showed as "[t]" and "90"); the text's own brace group stays and is unwrapped later.
+_BOX_ARGUMENTS_RE = re.compile(r"\\(?:parbox\s*(?:\[[^\]]*\]\s*){0,3}|rotatebox\s*(?:\[[^\]]*\])?\s*)\{[^{}]*\}")
 # \SMQRCode[height]{image}{caption}: the code is described in its own section, the caption stays.
 _QR_CODE_RE = re.compile(r"\\SMQRCode\s*(?:\[[^\]]*\])?\s*\{")
 # ... and its trailing [link] (2026-10-29), the address the code links to: not slide text.
@@ -1273,11 +1387,13 @@ def _toc_slot(match: re.Match) -> str:
 
 def _convert_body(text: str, bib: dict, depth: int = 0) -> str:
     text = _park_code_spans(text)
+    text = _CONTROL_SPACE_AFTER_WORD_RE.sub(r"\1{} ", text)
     text = _CONTROL_SPACE_RE.sub(r"\1 ", text)
     text = _SETBEAMER_RE.sub("", text)
     text = _TIKZ_MARK_NAME_RE.sub("", text)
     text = _IFNUM_RE.sub(" ", text)
     text = _LAYOUT_COMMAND_RE.sub(" ", text)
+    text = _BOX_ARGUMENTS_RE.sub(" ", text)
     text = _figure_commands(text)
     text = _replace_command(text, _PROGRESS_STRIP_RE, 2, _progress_strip)
     text = _replace_command(text, _QR_CODE_RE, 2,
@@ -1285,6 +1401,7 @@ def _convert_body(text: str, bib: dict, depth: int = 0) -> str:
                             _QR_CODE_LINK_RE)
     text = _replace_command(text, _WARNING_SIGN_RE, 5,
                             lambda arguments: f"⚠ {arguments[2].strip()}")
+    text = _replace_command(text, _TEXT_BOX_RE, 1, lambda arguments: f"\n\n{arguments[0].strip()}\n\n")
     text = _GRAPHICS_RE.sub(" ", text)
     text = _CONDITIONAL_PAUSE_RE.sub(" ", text)
     text = _BOX_TO_RE.sub(" ", text)
@@ -1294,7 +1411,10 @@ def _convert_body(text: str, bib: dict, depth: int = 0) -> str:
     # A tikzillustration is described like an image, in its own section;
     # its node labels would only repeat that description.
     text = _transform_environments(text, "tikzillustration", lambda _body: "")
+    text = _inline_tikz(text, bib)
     text = _transform_environments(text, "tikzpicture", lambda body: _tikz_labels(body, bib))
+    for name in _MATH_ALIGN_ENVIRONMENTS:
+        text = _transform_environments(text, name, _math_rows)
     for name in _UNWRAP_ENVIRONMENTS:
         text = _transform_environments(text, name, lambda body: "\n" + body + "\n")
     for name in _BLOCK_ENVIRONMENTS:
@@ -1442,7 +1562,7 @@ _KEY_RE = re.compile(r"\s*([^=,{}\s]+)\s*=\s*")
 
 
 def _keyed_choice(arguments: str, language: str, main: str) -> str:
-    """The value of `\\multilingualtext*{EN={..}, DE={..}}` for `language`, as SlideMage_base.tex picks it: the
+    """The value of `\\multilingualtext{EN={..}, DE={..}}` for `language`, as SlideMage_base.tex picks it: the
     language's own key, else the project's main language's, else the first. Keys are case-insensitive."""
     values: dict[str, str] = {}
     index = 0
@@ -1459,19 +1579,17 @@ def _keyed_choice(arguments: str, language: str, main: str) -> str:
 
 
 def _resolve_multilingual_text(text: str, language: str, main: str = "en") -> str:
-    """Replaces every \\multilingualtext{EN}{DE} call with just its EN or
-    DE argument, mirroring \\ifSMGerman's own choice at compile time
-    (SlideMage_base.tex), and every keyed \\multilingualtext*{EN={..}, FR={..}} with the value of `language`
-    (else of `main`, the project's main language, else the first) -- brace-matched
-    (braced_argument), not a naive regex, since either argument
-    can itself contain a braced macro (e.g. \\textbf{...}).
+    r"""Replaces every \multilingualtext{EN={..}, FR={..}} call (the star of the older keyed form is read too) with
+    the value of `language`, else of `main`, the project's main language, else the first, as SlideMage_base.tex
+    picks it -- brace-matched (braced_argument), not a naive regex, since a value can itself contain a braced macro
+    (e.g. \textbf{...}). The two-argument form \multilingualtext{EN}{DE} is gone (2026-11-24,
+    compat_multilingual.py rewrites it).
 
     Must run before title/body extraction: a "mult" slide's transcript
-    otherwise showed *both* languages concatenated together (2026-08-25,
+    otherwise showed every language concatenated together (2026-08-25,
     reported directly against g6q) -- alt_blocks.slide_title()'s own
-    macro-name-stripping regex only ever removes the bare "\\multilingualtext"
-    token, then strips every remaining brace indiscriminately, leaving
-    "{EN}{DE}" collapse into "ENDE" rather than picking one."""
+    macro-name-stripping regex only ever removes the bare "\multilingualtext"
+    token, then strips every remaining brace indiscriminately."""
     out: list[str] = []
     index = 0
     while True:
@@ -1481,21 +1599,12 @@ def _resolve_multilingual_text(text: str, language: str, main: str = "en") -> st
             return "".join(out)
         out.append(text[index:found.start()])
         first_open = found.end() - 1
-        arg_en, after_first = braced_argument(text, first_open)
-        if after_first == first_open:  # unbalanced first arg -- leave the rest untouched
+        values, after = braced_argument(text, first_open)
+        if after == first_open:  # unbalanced argument -- leave the rest untouched
             out.append(text[found.start():])
             return "".join(out)
-        if found.group(1):
-            out.append(_keyed_choice(arg_en, language, main))
-            index = after_first
-            continue
-        arg_de, after_second = braced_argument(text, after_first)
-        if after_second == after_first:  # no second {...} immediately following -- malformed
-            out.append(text[found.start():after_first])
-            index = after_first
-            continue
-        out.append(arg_de if language == "de" else arg_en)
-        index = after_second
+        out.append(_keyed_choice(values, language, main))
+        index = after
 
 
 def render_slide(ctx: ProjectContext, deck_slide: DeckSlide, version: str,
@@ -2118,13 +2227,16 @@ def resolve_transcript_location(ctx: ProjectContext, deck: Deck, deck_path: Path
     same "full filename, not just a folder" rule as
     compiler.resolve_output_location()."""
     default_stem = f"{deck_path.stem}-{version}-transcript"
-    raw = deck.output_folders.get("transcript") or deck.output_folders.get(None)
+    own = deck.output_folders.get("transcript")
+    raw = own or deck.output_folders.get(None)
     if raw is None:
         return ctx.root / "transcripts", default_stem
     path = Path(raw)
     resolved = path if path.is_absolute() else ctx.root / path
     if resolved.suffix:
-        return resolved.parent, resolved.stem
+        # The name is a stem: its extension is ignored, as .md and .html are both written. A name given for all outputs
+        # gets the version's ending, as the PDFs' does, so the versions' transcripts do not overwrite each other.
+        return resolved.parent, resolved.stem + (f"-{version}" if not own and deck.supports_version else "")
     return resolved, default_stem
 
 

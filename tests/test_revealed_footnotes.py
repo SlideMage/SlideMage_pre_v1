@@ -8,34 +8,20 @@ block and in the side strip. A columns[T] below other content keeps the gap a pl
 pull-up at the column head took it up to the content, below a table onto its bottom rule). The calibration deck's ZCM, ZCN/ZCO and the geometry deck's
 ZG3 show both; the compile is opt-in (SLIDEMAGE_TEX_TESTS=1 and latexmk), the source checks always run.
 """
-import importlib.util
 import os
 import re
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 
 import pymupdf
 import pytest
+from conftest import load_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 STRESS = ROOT / "tests" / "fixtures" / "template_stress"
 THEME = ROOT / "latex" / "beamerthemeSlideMage.sty"
 BS = chr(92)
-
-
-def load(name: str):
-    path = ROOT / "tools" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    sys.path.insert(0, str(path.parent))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(path.parent))
-    return module
 
 
 def theme_definition(name: str) -> str:
@@ -83,7 +69,7 @@ needs_tex = pytest.mark.skipif(not os.environ.get("SLIDEMAGE_TEX_TESTS") or not 
 
 @pytest.fixture(scope="module")
 def decks(tmp_path_factory):
-    cal = load("calibrate_font_profile")
+    cal = load_tool("calibrate_font_profile")
     out = tmp_path_factory.mktemp("reveals")
     framework = ROOT / "latex"
     cal.compile_deck(STRESS, "decks/calibration.tex", "stress-test", None, framework, out / "cal.pdf")

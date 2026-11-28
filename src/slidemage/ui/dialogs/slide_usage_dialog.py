@@ -1,21 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Save-time dialog for a slide that is used in several decks (v5.23.0,
-direct instruction): per deck, move on to the new version or stay on the
-previous one -- see slide_usage.py for what each choice does to the deck.
-Also names the slide's translations, which this save leaves unchanged.
-
-It is a question that a save (the Source
-view) and "Freeze as" (the Slide versions panel) put, not a viewer; the "Used in
-decks" panel shows the same facts without asking anything.
-ask_deck_versions() and apply_deck_versions() are the two halves of that question
-for those callers."""
+"""Choose call edits for a shared slide and preview the captured revision's outcomes."""
 from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
@@ -23,80 +15,146 @@ from PySide6.QtWidgets import (
     QDialogButtonBox,
     QGridLayout,
     QLabel,
-    QMessageBox,
+    QScrollArea,
     QVBoxLayout,
     QWidget,
 )
 
-from ... import deck_editor, slide_usage, slide_versioning
-from ...project import ProjectContext
+from ... import slide_usage, slide_versioning
 
 CURRENT = "current"
 KEEP = "keep"
 
 
+def revision_summary(proposal: slide_versioning.Proposal, current: Path, root: Path, *,
+                     pin: str | None = None) -> str:
+    outcomes = slide_usage.revision_outcomes(proposal, current, pin=pin)
+    lines = []
+    if pin is not None or len({deck for deck, _ in outcomes}) > 1:
+        lines = [f"{deck.relative_to(root).as_posix()} — {outcome}" for deck, outcome in outcomes]
+        if not lines:
+            lines.append("No decks are pinned to this version.")
+    hints = []
+    if proposal.has_translation:
+        hints.append("Another language may load a matching translation instead.")
+    marker = slide_versioning.parse_marker(proposal.inputs[current])
+    if marker and marker[1]:
+        hints.append("A compile may use the last frozen version; Compile with edits uses the current text.")
+    return "\n\n".join(section for section in ("\n".join(lines), "\n".join(hints)) if section)
+
+
 class SlideUsageDialog(QDialog):
-    """exec() == Accepted: choices() maps file path -> "current" | "keep"
-    (decks without a choice are left out), open_translation() says whether
-    to open the first translation afterwards."""
+    """Choose edits for a version bump, or confirm an Overwrite with a read-only summary."""
 
     def __init__(
         self,
         parent: Optional[QWidget],
-        slide_name: str,
-        new_version: str,
-        old_version: Optional[str],
-        usages: list,
-        translations: list,
+        root: Path,
+        cap: slide_versioning.Proposal,
+        current: Path,
+        level: slide_versioning.BumpLevel | None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("Where this slide is used")
         self.setMinimumWidth(640)
         self._combos: dict[Path, QComboBox] = {}
+        self._open_translation: Optional[QCheckBox] = None
         layout = QVBoxLayout(self)
-        old = f"v{old_version}" if old_version else None
+        body = QWidget()
+        content = QVBoxLayout(body)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QScrollArea.Shape.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(body)
+        layout.addWidget(scroll)
+        if level is None:
+            self.setWindowTitle("Overwrite version")
+            slide_name = current.name.removesuffix("-current.tex")
+            base = slide_versioning.parse_version(cap.inputs[current]) or slide_versioning.DEFAULT_BASELINE
+            pin = slide_versioning.format_hyphen(base)
+            text = (f"Replace {slide_versioning.version_label(pin)} of {slide_name} with the current content?\n\n"
+                    + revision_summary(cap, current, root, pin=pin))
+            summary = QLabel(text)
+            summary.setTextFormat(Qt.TextFormat.PlainText)
+            summary.setAlignment(Qt.AlignmentFlag.AlignTop)
+            summary.setWordWrap(True)
+            content.addWidget(summary)
+        else:
+            self.setWindowTitle("Where this slide is used")
+            self._add_choices(content, root, cap, current, level)
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Overwrite" if level is None else "Save")
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        if level is None:
+            buttons.button(QDialogButtonBox.StandardButton.Cancel).setDefault(True)
+
+    def _add_choices(self, content, root, cap, current, level):
+        slide_name = current.name.removesuffix("-current.tex")
+        new_version, base = cap.update(current, level)
+        new = slide_versioning.format_dot(new_version)
+        old = f"v{slide_versioning.format_dot(base)}" if cap.base_file(current) in cap.frozen else None
         intro = QLabel(
-            f"<b>{slide_name}</b> is saved as v{new_version}"
+            f"<b>{slide_name}</b> is saved as v{new}"
             + (f"; the outgoing content is kept as {old}." if old else ".")
-            + "<br>For each deck or block, choose which version it uses from now on.")
+            + "<br>Choose which version each deck, block or fragment uses from now on.")
         intro.setWordWrap(True)
-        layout.addWidget(intro)
+        content.addWidget(intro)
 
         grid = QGridLayout()
-        grid.addWidget(QLabel("<b>Deck or block</b>"), 0, 0)
+        grid.addWidget(QLabel("<b>Source file</b>"), 0, 0)
         grid.addWidget(QLabel("<b>Uses now</b>"), 0, 1)
         grid.addWidget(QLabel("<b>From now on</b>"), 0, 2)
-        for row, usage in enumerate(usages, start=1):
+        for row, usage in enumerate(cap.usages, start=1):
             name = usage.deck.name + (f" (used by {len(usage.decks)} decks)" if usage.block else
                                       " (archived)" if usage.deck.archived else "")
-            grid.addWidget(QLabel(name), row, 0)
+            source = QLabel(name)
+            source.setTextFormat(Qt.TextFormat.PlainText)
+            source.setWordWrap(True)
+            grid.addWidget(source, row, 0)
+            if usage.block:
+                decks = ", ".join(d.path.relative_to(root).as_posix() for d in usage.decks)
+                source.setText(f"{name}\nUsed by {decks}")
             state = QLabel(usage.state_text())
             state.setWordWrap(True)
             grid.addWidget(state, row, 1)
             combo = QComboBox()
+            combo.addItem("Leave calls as written", None)
             if usage.only_unpinnable:
-                combo.addItem("Current (nothing to choose)", None)
                 combo.setEnabled(False)
             else:
-                combo.addItem(f"Move to current (v{new_version})", CURRENT)
+                combo.addItem(f"Move to current (v{new})", CURRENT)
                 if usage.following and old:
                     combo.addItem(f"Keep {old}", KEEP)
-                if usage.pinned_versions:
-                    combo.addItem("Stay on " + ", ".join(
-                        slide_versioning.version_label(v) for v in usage.pinned_versions), KEEP)
             self._combos[usage.deck.path] = combo
             grid.addWidget(combo, row, 2)
-        layout.addLayout(grid)
-        if any(u.block for u in usages):
+        content.addLayout(grid)
+        if any(call.block and call.id_slug == slide_name for _, call in cap.occurrences):
             note = QLabel("A block's choice applies to every deck that uses it. "
                           "Keep pins the call in the block file. For a per-deck choice, Unlink the block first.")
             note.setWordWrap(True)
-            layout.addWidget(note)
+            content.addWidget(note)
 
-        self._open_translation: Optional[QCheckBox] = None
-        if translations:
+        summary = QLabel()
+        summary.setTextFormat(Qt.TextFormat.PlainText)
+        summary.setWordWrap(True)
+        content.addWidget(summary)
+
+        def refresh():
+            proposal = cap.with_edits(slide_versioning.patch_edits(cap, current, level, self.choices()))
+            text = revision_summary(proposal, current, root)
+            summary.setText(text)
+            summary.setVisible(bool(text))
+
+        for combo in self._combos.values():
+            combo.currentIndexChanged.connect(refresh)
+        refresh()
+
+        if cap.translations:
             lines = []
-            for t in translations:
+            for t in cap.translations:
                 where = ", ".join(t.decks) if t.decks else "no deck"
                 lines.append(f"<li><b>{t.id_slug}</b> ({t.language or 'translation'}), used in {where}</li>")
             note = QLabel(
@@ -104,16 +162,9 @@ class SlideUsageDialog(QDialog):
                 "update it to match, and choose its version in its decks the same way:"
                 f"<ul>{''.join(lines)}</ul>")
             note.setWordWrap(True)
-            layout.addWidget(note)
+            content.addWidget(note)
             self._open_translation = QCheckBox("Open the translation in the editor after saving")
-            layout.addWidget(self._open_translation)
-
-        buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Save")
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+            content.addWidget(self._open_translation)
 
     def choices(self) -> dict[Path, str]:
         out = {}
@@ -134,32 +185,20 @@ class DeckVersions:
 
 
 def ask_deck_versions(
-    parent: QWidget, project: ProjectContext, id_slug: str, text: str,
-    new_version: slide_versioning.Version, old_version: slide_versioning.Version,
+    parent: QWidget | None, root: Path, cap: slide_versioning.Proposal,
+    current: Path, level: slide_versioning.BumpLevel,
 ) -> Optional[DeckVersions]:
-    """Before `id_slug` (whose current `text`) moves from `old_version` to `new_version`:
-    ask what each deck does when the slide is used in several decks, pinned somewhere
-    or translated. None if the user cancelled; nothing to ask gives an empty answer."""
-    usages = slide_usage.find_usage(project, id_slug)
-    translations = slide_usage.find_translations(project, id_slug, text)
-    if not slide_usage.needs_dialog(usages, translations):
+    """Ask about shared calls when making a new version. Return None on Cancel."""
+    if not slide_usage.needs_dialog(cap.usages, cap.translations):
         return DeckVersions({}, None)
-    dialog = SlideUsageDialog(
-        parent, id_slug, slide_versioning.format_dot(new_version), slide_versioning.format_dot(old_version),
-        usages, translations)
+    new, base = cap.update(current, level)
+    if new == base:
+        return DeckVersions({}, None)
+    dialog = SlideUsageDialog(parent, root, cap, current, level)
     if dialog.exec() != QDialog.DialogCode.Accepted:
         return None
-    return DeckVersions(dialog.choices(), translations[0].path if dialog.open_translation() else None)
+    return DeckVersions(dialog.choices(), cap.translations[0].path if dialog.open_translation() else None)
 
 
-def apply_deck_versions(app, id_slug: str, choices: dict[Path, str], frozen: slide_versioning.Version) -> None:
-    """Rewrite the decks as chosen, once the new version is saved (`frozen`: the version
-    that was frozen), log what changed and refresh the open deck."""
-    if not choices:
-        return
-    try:
-        for line in slide_usage.apply_choices(app.project, id_slug, choices, slide_versioning.format_hyphen(frozen)):
-            app.log(line)
-        app.refresh_open_deck_editors()
-    except (deck_editor.StaleFileError, ValueError) as exc:
-        QMessageBox.warning(app, "Decks not updated", f"The slide is saved, but a deck could not be changed: {exc}")
+def ask_overwrite(parent: QWidget, root: Path, proposal: slide_versioning.Proposal, current: Path) -> bool:
+    return SlideUsageDialog(parent, root, proposal, current, None).exec() == QDialog.DialogCode.Accepted

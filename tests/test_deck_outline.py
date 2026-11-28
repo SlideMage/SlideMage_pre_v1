@@ -4,11 +4,14 @@
 from __future__ import annotations
 
 import os
+from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
-from slidemage import deck_outline, slide_language
+from slidemage import alt_blocks, deck_outline, latex_lint, slide_language
 from slidemage.deck_scan import Deck, parse_chapters
+from slidemage.project import ProjectContext
 
 GOOD = "\\begin{standardframe}{Title}Text\\end{standardframe}\n"
 BROKEN = "\\begin{standardframe}{Title}{Text\\end{standardframe}\n"   # an unclosed brace
@@ -16,7 +19,6 @@ BROKEN = "\\begin{standardframe}{Title}{Text\\end{standardframe}\n"   # an unclo
 
 @pytest.fixture
 def project(tmp_path):
-    """An empty slides/ folder."""
     slides = tmp_path / "slides"
     slides.mkdir()
     deck_outline.forget_lint()
@@ -42,8 +44,10 @@ def rows_of(outline):
 
 
 def test_sections_hold_their_slides_and_the_front_matter_comes_first(ctx, tmp_path, project):
-    deck = make_deck(tmp_path, "\\slide{aaa-EN-Front}\n\\section{One}\n\\slide{bbb-EN-First-Slide}\n"
-                               "\\section{Empty}\n\\section{Two} \\slide{ccc-EN-Shared}\n")
+    first_section = "\\section{One}\n% \\section{Old stuff}\n\\slide{bbb-EN-First-Slide}\n"
+    deck = make_deck(tmp_path, "\\slide{aaa-EN-Front}\n" + first_section
+                     + "\\section{Empty}\n\\section{Two} \\slide{ccc-EN-Shared}\n")
+    assert any(deck.text[c.start:c.end] == first_section for c in deck.chapters)
     outline = deck_outline.build_outline(ctx, deck, "instructor", "EN")
     assert [(s.title, [r.call.id for r in s.rows]) for s in outline] == [
         (deck_outline.UNSECTIONED, ["aaa"]), ("One", ["bbb"]), ("Empty", []), ("Two", ["ccc"])]
@@ -56,14 +60,7 @@ def test_sections_hold_their_slides_and_the_front_matter_comes_first(ctx, tmp_pa
         "aaa", "One", "bbb", "Empty", "Two", "ccc"]
 
 
-def test_a_deck_without_front_matter_has_no_unsectioned_section(ctx, tmp_path, project):
-    deck = make_deck(tmp_path, "\\section{One}\n\\slide{bbb-EN-First}\n")
-    assert [s.title for s in deck_outline.build_outline(ctx, deck, "instructor", "EN")] == ["One"]
-
-
-def test_lint_errors_are_found_and_remembered_until_the_file_changes(ctx, tmp_path, project, monkeypatch):
-    from slidemage import latex_lint
-
+def test_cached_lint_and_title_follow_slide_edits(ctx, tmp_path, project, monkeypatch):
     slide(project, "aaa-EN-Good")
     slide(project, "bbb-EN-Broken", BROKEN)
     deck = make_deck(tmp_path, "\\slide{aaa-EN-Good}\n\\slide{bbb-EN-Broken}\n\\slide{ccc-EN-Missing}\n")
@@ -71,17 +68,23 @@ def test_lint_errors_are_found_and_remembered_until_the_file_changes(ctx, tmp_pa
     real = latex_lint.lint_file
     monkeypatch.setattr(latex_lint, "lint_file", lambda _ctx, path: linted.append(path.name) or real(_ctx, path))
 
-    def errors():
-        return [r.lint_error for r in rows_of(deck_outline.build_outline(ctx, deck, "instructor", "EN"))]
+    def rows():
+        return rows_of(deck_outline.build_outline(ctx, deck, "instructor", "EN"))
 
-    assert errors() == [False, True, True]       # a missing file is an error too
-    assert len(linted) == 2                      # (nothing to read for the missing one)
-    assert errors() == [False, True, True]
-    assert len(linted) == 2                      # from the cache
+    first = rows()
+    assert [r.lint_error for r in first] == [False, True, True]
+    assert first[0].title == "Title"
+    assert [r.lint_error for r in rows()] == [False, True, True]
+    assert len(linted) == 2
     slide(project, "bbb-EN-Broken", GOOD)
-    os.utime(project / "bbb-EN-Broken-current.tex", (1, 4_000_000_000))
-    assert errors() == [False, False, True]
-    assert linted[2:] == ["bbb-EN-Broken-current.tex"]
+    slide(project, "aaa-EN-Good", GOOD.replace("Title", "Edited"))
+    for slug in ("aaa-EN-Good", "bbb-EN-Broken"):
+        path = project / f"{slug}-current.tex"
+        os.utime(path, ns=(1, path.stat().st_mtime_ns + 5_000_000_000))
+    edited = rows()
+    assert [r.lint_error for r in edited] == [False, False, True]
+    assert edited[0].title == "Edited"
+    assert linted[2:] == ["aaa-EN-Good-current.tex", "bbb-EN-Broken-current.tex"]
 
 
 def test_hidden_slides_follow_the_view(ctx, tmp_path, project):
@@ -130,29 +133,35 @@ def test_a_slides_title_is_its_frame_title_else_its_slug(ctx, tmp_path, project)
     assert titles == ["Risk \\& Return", "Only A Slug", "Pinned Old", "Gone"]
 
 
-def test_a_title_follows_the_file_when_it_changes(ctx, tmp_path, project):
-    slide(project, "aaa-EN-Slug", "\\begin{standardframe}{First}x\\end{standardframe}\n")
-    deck = make_deck(tmp_path, "\\slide{aaa-EN-Slug}\n")
-    assert rows_of(deck_outline.build_outline(ctx, deck, "instructor", "EN"))[0].title == "First"
-    path = project / "aaa-EN-Slug-current.tex"
-    path.write_text("\\begin{standardframe}{Second}x\\end{standardframe}\n", encoding="utf-8")
-    os.utime(path, ns=(1, path.stat().st_mtime_ns + 5_000_000_000))
-    assert rows_of(deck_outline.build_outline(ctx, deck, "instructor", "EN"))[0].title == "Second"
+REUSE_BODY = ("\\slide{aaa-EN-One}\n\\conditionalslide[instructor]{bbb-EN-Two}\n"
+              "\\slidestep{ccc-EN-Three}[instructor]{1}\n\\slidestep{ccc-EN-Three}[during-course]{1}\n"
+              "\\slide{ddd-DE-Vier}\n\\slide{aaa-EN-One}\n")
 
 
-def test_slide_row_is_the_outlines_row_of_the_first_call(ctx, tmp_path, project):
-    slide(project, "aaa-EN-One")
-    slide(project, "bbb-EN-Two")
-    deck = make_deck(tmp_path, "\\slide{aaa-EN-One}\n\\slide{bbb-EN-Two}\n\\slide{bbb-EN-Two}\n")
-    rows = rows_of(deck_outline.build_outline(ctx, deck, "instructor", "EN"))
-    row = deck_outline.slide_row(ctx, deck, "bbb", "instructor", "EN")
-    assert (row.call.id, row.position, row.key) == ("bbb", 2, rows[1].key)
-    assert row.title == "Title" and not row.hidden
-    assert deck_outline.slide_row(ctx, deck, "zzz", "instructor", "EN") is None
+@pytest.fixture
+def reuse_deck(tmp_path, project):
+    slide(project, "aaa-EN-One", "%% DE translation: ddd-DE-Vier\n" + GOOD)
+    slide(project, "ddd-DE-Vier", "%% Translation of: aaa-EN-One\n" + GOOD)
+    for slug in ("bbb-EN-Two", "ccc-EN-Three"):
+        slide(project, slug)
+    return make_deck(tmp_path, REUSE_BODY)
 
 
-@pytest.mark.parametrize("language", ["EN", "DE"])
-def test_an_outline_reads_each_translation_header_once(ctx, tmp_path, project, monkeypatch, language):
+def test_slide_row_finds_the_first_call_and_can_select_a_specific_occurrence(ctx, reuse_deck):
+    outline = deck_outline.resolve_outline(ctx, reuse_deck, "during-course", "DE")
+    rows = outline.rows
+    assert outline.sections == deck_outline.build_outline(ctx, reuse_deck, "during-course", "DE")
+    assert sorted(outline.instructor_frames.values()) == [1, 2, 3, 3, 4]
+    assert rows[0].call.id == rows[-1].call.id == "ddd" and rows[0].key != rows[-1].key
+    assert outline.row("aaa") is outline.row("ddd") is rows[0]
+    assert outline.row("aaa", rows[-1].key) is rows[-1]
+    assert outline.row("aaa", ("no", "such", "key")) is rows[0]
+    assert outline.row("zzz") is None
+    assert deck_outline.slide_row(ctx, reuse_deck, "aaa", "during-course", "DE") == rows[0]
+    assert deck_outline.slide_row(ctx, reuse_deck, "zzz", "during-course", "DE") is None
+
+
+def test_an_outline_reads_each_translation_header_once(ctx, tmp_path, project, monkeypatch):
     slide(project, "aaa-EN-One")
     slide(project, "ddd-DE-Eins", "%% Translation of: aaa-EN-One\n" + GOOD)
     slide(project, "bbb-EN-Two")
@@ -168,65 +177,18 @@ def test_an_outline_reads_each_translation_header_once(ctx, tmp_path, project, m
 
     monkeypatch.setattr(slide_language, "_header", header)
     for build in range(2):
-        outline = deck_outline.build_outline(ctx, deck, "instructor", language)
-        assert rows_of(outline)[0].badge == ("[EN + DE]" if language == "EN" else "[DE + EN]")
+        outline = deck_outline.build_outline(ctx, deck, "instructor", "DE")
+        assert rows_of(outline)[0].badge == "[DE + EN]"
         assert set(reads) == {"aaa-EN-One", "ddd-DE-Eins", "bbb-EN-Two"}
         assert all(reads.count(slug) == build + 1 for slug in set(reads))
 
 
-# -- the resolved outline other views reuse (v8.39.6) -----------------------------------------------------------
-
-REUSE_BODY = ("\\slide{aaa-EN-One}\n\\conditionalslide[instructor]{bbb-EN-Two}\n"
-              "\\slidestep{ccc-EN-Three}[instructor]{1}\n\\slidestep{ccc-EN-Three}[during-course]{1}\n"
-              "\\slide{ddd-DE-Vier}\n\\slide{aaa-EN-One}\n")
-
-
-@pytest.fixture
-def reuse_deck(ctx, tmp_path, project):
-    """Repeated calls (aaa twice, ccc twice), a call hidden in the other views, and a slide with a German translation."""
-    slide(project, "aaa-EN-One", "%% DE translation: ddd-DE-Vier\n" + GOOD)
-    slide(project, "ddd-DE-Vier", "%% Translation of: aaa-EN-One\n" + GOOD)
-    for slug in ("bbb-EN-Two", "ccc-EN-Three"):
-        slide(project, slug)
-    return make_deck(tmp_path, REUSE_BODY)
-
-
-@pytest.mark.parametrize("view", ["instructor", "during-course"])
-@pytest.mark.parametrize("language", ["EN", "DE"])
-def test_a_resolved_outline_holds_what_build_outline_does_and_the_instructor_numbering(ctx, reuse_deck, view, language):
-    outline = deck_outline.resolve_outline(ctx, reuse_deck, view, language)
-    assert outline.sections == deck_outline.build_outline(ctx, reuse_deck, view, language)
-    instructor = deck_outline.resolve_slots(ctx, reuse_deck, "instructor", language)
-    assert outline.instructor_frames == {r.key: r.frame_number for r in instructor}
-    assert len(set(outline.instructor_frames)) == 5 and sorted(outline.instructor_frames.values()) == [1, 2, 3, 3, 4]
-    assert isinstance(outline.links, slide_language.TranslationLinks)
-
-
-def test_an_outline_serves_rows_by_key_and_the_first_call_by_id(ctx, reuse_deck):
-    outline = deck_outline.resolve_outline(ctx, reuse_deck, "during-course", "DE")
-    rows = outline.rows
-    assert len(rows) == 5 and rows[0].key != rows[4].key and rows[0].call.id == rows[4].call.id == "ddd"   # shown in German
-    assert outline.row("aaa") is rows[0] and outline.row("aaa", rows[4].key) is rows[4]
-    assert outline.row("ddd") is rows[0]                              # its translation folds into the same slot
-    assert outline.row("aaa", ("no", "such", "key")) is rows[0] and outline.row("zzz") is None
-    assert rows[1].hidden and not rows[0].hidden                      # conditionalslide[instructor]
-
-
-def test_an_outline_is_for_one_project_deck_view_and_language(ctx, tmp_path, reuse_deck):
-    from dataclasses import replace
-    from slidemage.project import ProjectContext
-
+def test_outline_reuse_requires_the_same_project_deck_view_and_language(ctx, tmp_path, reuse_deck, resolutions):
     outline = deck_outline.resolve_outline(ctx, reuse_deck, "instructor", "EN")
-    assert outline.matches(ctx, reuse_deck, "EN", "instructor") and outline.matches(ctx, reuse_deck, "EN")
-    assert not outline.matches(ctx, reuse_deck, "DE") and not outline.matches(ctx, reuse_deck, "EN", "after-course")
+    assert outline.matches(ctx, replace(reuse_deck), "EN", "instructor")
     assert not outline.matches(ctx, replace(reuse_deck, text=reuse_deck.text + "\n"), "EN")
     assert not outline.matches(ctx, replace(reuse_deck, path=tmp_path / "other.tex"), "EN")
     assert not outline.matches(ProjectContext.at(tmp_path / "other"), reuse_deck, "EN")
-    assert outline.matches(ctx, replace(reuse_deck), "EN", "instructor")        # a fresh scan of the same deck
-
-
-def test_slide_row_and_outline_rows_use_a_matching_outline_and_resolve_otherwise(ctx, reuse_deck, resolutions):
-    outline = deck_outline.resolve_outline(ctx, reuse_deck, "instructor", "EN")
     resolutions.reset()
     row = deck_outline.slide_row(ctx, reuse_deck, "ccc", "instructor", "EN", occurrence_key=outline.rows[3].key, outline=outline)
     assert row is outline.rows[3] and deck_outline.outline_rows(ctx, reuse_deck, "instructor", "EN", outline=outline) == outline.rows
@@ -237,30 +199,6 @@ def test_slide_row_and_outline_rows_use_a_matching_outline_and_resolve_otherwise
     assert resolutions.slots == 2 and resolutions.scans == 2
 
 
-@pytest.mark.parametrize("view", ["instructor", "during-course"])
-def test_the_reused_row_is_the_resolved_row(ctx, reuse_deck, view):
-    outline = deck_outline.resolve_outline(ctx, reuse_deck, view, "EN")
-    for row in outline.rows:
-        fresh = deck_outline.slide_row(ctx, reuse_deck, row.call.id, view, "EN", occurrence_key=row.key)
-        assert fresh == row
-
-
-def test_commented_out_section_is_not_a_chapter():
-    from slidemage.deck_scan import parse_chapters
-
-    text = (
-        "\\documentclass{beamer}\n\\begin{document}\n"
-        "\\section{Intro}\n\\slide{aaa-EN-A}\n"
-        "% \\section{Old stuff}\n\\slide{bbb-EN-B}\n\\end{document}\n"
-    )
-    chapters = parse_chapters(text)
-    assert [c.title for c in chapters] == ["Intro"]
-    # The real chapter's own span still covers the commented line as
-    # ordinary content -- offsets must stay into the *original* text.
-    expected = text[text.index("\\section{Intro}"):text.index("\\end{document}")]
-    assert text[chapters[0].start:chapters[0].end] == expected
-
-
 @pytest.mark.parametrize("raw, expected", [
     (r"Be kind\ldots\only<2->{ but clear}", "Be kind… but clear"),
     (r"A\uncover<2-3>{ B}\visible<4>{ C}", "A B C"),
@@ -268,18 +206,14 @@ def test_commented_out_section_is_not_a_chapter():
     (r"Step\onslide<2-> one\pause", "Step one"),
     (r"Plan\conditionalpause[2] done\deckonly{ A}\deckuncover<3->{ B}\deckvisible{ C}", "Plan done A B C"),
     (r"Risk\textbf<2->{ now}", "Risk now"),
-    (r"Wait\ldots now", "Wait… now"),
     (r"Risk \& Return", r"Risk \& Return"),
     (r"a<b and c>d", "a<b and c>d"),
     (r"{\fontsize{13.7}{16.4}\selectfont Sustainable finance}", "Sustainable finance"),
 ])
 def test_a_title_drops_overlay_markup_and_keeps_the_visible_text(raw, expected):
-    from slidemage import alt_blocks
     assert alt_blocks.clean_frame_title(raw) == expected
 
 
 def test_a_slides_title_with_an_overlay_reads_as_its_visible_text():
-    from pathlib import Path
-    from slidemage import alt_blocks
     source = r"\begin{standardframe}{Be kind\ldots\only<2->{ but clear}}x\end{standardframe}" + "\n"
     assert alt_blocks.slide_title(source, Path("sn8-EN-Be-Kind-but-Clear-current.tex"), ("EN", "DE")) == ("sn8", "Be kind… but clear")

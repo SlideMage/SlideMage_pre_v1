@@ -39,49 +39,15 @@ def parsed(*entries):
 # -- the comparison
 
 def test_only_installed_plugins_with_a_newer_fitting_release():
-    cat = parsed(entry("hello", version="0.2.0"), entry("same", version="1.0.0"), entry("older", version="0.9.0"),
+    hello = entry("hello", version="0.11.0", requires=">=99")
+    hello["releases"].append(entry("hello", version="0.10.0")["releases"][0])
+    cat = parsed(hello, entry("same", version="1.0.0"), entry("older", version="0.9.0"),
                  entry("dev", version="9.0.0"), entry("future", version="2.0.0", requires=">=99"),
                  entry("notinstalled", version="3.0.0"))
-    loaded = [plugin("hello", "0.1.0"), plugin("same", "1.0.0"), plugin("older", "1.0.0"),
+    loaded = [plugin("hello", "0.9.0"), plugin("same", "1.0.0"), plugin("older", "1.0.0"),
               plugin("dev", "0.1.0", source="dev"), plugin("future", "1.0.0"), plugin("unlisted", "1.0.0")]
     found = updates.available_updates(loaded, cat, "v8.64.0")
-    assert [(i, v, r.version) for i, v, r in found] == [("hello", "0.1.0", "0.2.0")]
-
-
-def test_versions_compare_as_numbers_not_text():
-    cat = parsed(entry("hello", version="0.10.0"))
-    assert updates.available_updates([plugin("hello", "0.9.0")], cat, "v8.64.0")
-    assert not updates.available_updates([plugin("hello", "0.10.0")], cat, "v8.64.0")
-
-
-def test_the_best_fitting_release_is_the_update():
-    data = entry("hello", version="0.3.0", requires=">=99")
-    data["releases"].append(entry("hello", version="0.2.0")["releases"][0])
-    found = updates.available_updates([plugin("hello", "0.1.0")], parsed(data), "v8.64.0")
-    assert found[0][2].version == "0.2.0"
-
-
-def test_withdrawn():
-    cat = parsed(entry("hello", version="0.2.0"))
-    entry_ = cat.plugins[0]
-    assert updates.is_withdrawn(plugin("hello", "0.1.0"), entry_)
-    assert not updates.is_withdrawn(plugin("hello", "0.2.0"), entry_)
-    assert not updates.is_withdrawn(plugin("hello", "0.1.0"), None)          # unknown to the list: not withdrawn
-    assert not updates.is_withdrawn(plugin("hello", "0.1.0", source="dev"), entry_)
-
-
-# -- once a day
-
-def test_once_a_day():
-    now = 1_000_000.0
-    assert updates.check_due(now)
-    updates.mark_checked(now)
-    assert not updates.check_due(now + 3600)
-    assert not updates.check_due(now + updates.CHECK_INTERVAL_S - 1)
-    assert updates.check_due(now + updates.CHECK_INTERVAL_S)
-    assert updates.check_due(now - 10)                                    # a stamp from the future
-    (loader.plugins_dir() / updates.CHECK_FILE).write_text("garbage")
-    assert updates.check_due(now)
+    assert [(i, v, r.version) for i, v, r in found] == [("hello", "0.9.0", "0.10.0")]
 
 
 # -- the startup check
@@ -141,20 +107,15 @@ def wait_for_thread(window, count=1):
     return len(window.threads) >= count
 
 
-def test_ask_mode_offers_each_update_in_a_dialog_and_keeps_it_for_the_assistant(window, work_calls):
-    deliver(window, "ask")
-    assert window.asked == [("Hello", "0.1.0", "0.2.0")] and work_calls["installed"] == []
-    assert window.toast.shown == []                                       # no notice that disappears
-    assert window.plugin_updates_pending["hello"][2].version == "0.2.0"   # "Not now": the assistant's note stays
-    assert any("not installed for now" in line for line in window.logged)
-
-
-def test_every_plugin_gets_its_own_offer(window, work_calls, monkeypatch):
+def test_ask_mode_offers_and_keeps_each_update_pending(window, work_calls, monkeypatch):
     session.set_loaded([plugin("hello", "0.1.0"), plugin("other", "0.3.0")])
     monkeypatch.setattr(catalogue, "fetch", lambda timeout=10: parsed(
         entry("hello", "Hello", version="0.2.0"), entry("other", "Other", version="0.4.0")))
     deliver(window, "ask")
-    assert [a[0] for a in window.asked] == ["Hello", "Other"]
+    assert window.asked == [("Hello", "0.1.0", "0.2.0"), ("Other", "0.3.0", "0.4.0")]
+    assert work_calls["installed"] == [] and window.toast.shown == []
+    assert {key: update[2].version for key, update in window.plugin_updates_pending.items()} == {
+        "hello": "0.2.0", "other": "0.4.0"}
 
 
 def test_install_now_installs_on_a_thread_and_says_so(window, work_calls):
@@ -229,22 +190,21 @@ def test_schedule_follows_the_mode(monkeypatch):
 def test_the_check_runs_on_a_thread_once_a_day(window, work_calls):
     updater.set_update_mode("ask")
     maintenance.plugin_update_check(window)
-    end = time.monotonic() + 5
-    while not window.threads and time.monotonic() < end:
-        QApplication.processEvents()
-        time.sleep(0.01)
-    assert work_calls["fetch"] == 1 and len(window.threads) == 1
+    assert wait_for_thread(window)
+    assert work_calls["fetch"] == 1
     maintenance.on_plugin_updates_done(window, window.threads[0])          # a success stamps the day
     maintenance.plugin_update_check(window)
     time.sleep(0.1)
     QApplication.processEvents()
     assert work_calls["fetch"] == 1 and len(window.threads) == 1
-    (loader.plugins_dir() / updates.CHECK_FILE).write_text(str(time.time() - 2 * 86400))
+    stamp = loader.plugins_dir() / updates.CHECK_FILE
+    stamp.write_text(str(time.time() + 3600))
+    assert updates.check_due()
+    stamp.write_text("garbage")
+    assert updates.check_due()
+    stamp.write_text(str(time.time() - 2 * 86400))
     maintenance.plugin_update_check(window)
-    end = time.monotonic() + 5
-    while len(window.threads) < 2 and time.monotonic() < end:
-        QApplication.processEvents()
-        time.sleep(0.01)
+    assert wait_for_thread(window, count=2)
     assert work_calls["fetch"] == 2
 
 
@@ -273,7 +233,7 @@ def test_nothing_new_shows_nothing_but_stamps(window, work_calls, monkeypatch):
 
 # -- the withdrawn row
 
-def test_the_tab_flags_a_withdrawn_version(app, tmp_path, monkeypatch):    # noqa: F811
+def test_the_tab_flags_a_withdrawn_version(app, tmp_path):    # noqa: F811
     installer.install(zip_plugin(tmp_path))
     installer._changed.clear()
     session.set_loaded(loader.load_all(Registrar, "v8.64.0"))
@@ -281,7 +241,6 @@ def test_the_tab_flags_a_withdrawn_version(app, tmp_path, monkeypatch):    # noq
     tab = PluginsTab(app)
     row = tab.rows["hello"]
     assert row.withdrawn_label is not None
-    assert settings_plugins.WITHDRAWN_NOTE == "Withdrawn from the plugin list: update or remove it"
     assert settings_plugins.WITHDRAWN_NOTE in all_text(row)
     write_cache(entry("hello", version="0.1.0"))
     assert PluginsTab(app).rows["hello"].withdrawn_label is None

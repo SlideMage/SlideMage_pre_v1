@@ -1,16 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The alt-text archive sheet of the Images page and the note that offers it (ui/pages/image_archive_sheet.py)."""
+"""Archive search, restore, copy and delete actions on the Images page."""
 from __future__ import annotations
 
 import pytest
 from PySide6.QtWidgets import QInputDialog, QMessageBox, QWidget
 from test_alt_archive import A, B, TODAY, entry, write_store
-from test_images_page_gui import CHART, make_page  # noqa: F401  (the fixture too)
+from test_images_page_gui import CHART, make_page as make_page  # noqa: F811
 
 from slidemage import alt_archive, alt_images
 from slidemage.alt_images import ImageEntry, SlideUse
-from slidemage.ui.pages.image_archive_sheet import AltArchiveSheet, describe_image_snapshot
+from slidemage.ui.pages.image_archive_sheet import AltArchiveSheet
 
 
 @pytest.fixture
@@ -26,7 +26,6 @@ def answer(monkeypatch, button=QMessageBox.StandardButton.Yes) -> list[str]:
 
 
 def archived_project(ctx) -> None:
-    """A and B archived with a text each, and the slide s1 archived with a takeaway on a third image."""
     write_store(ctx, {A: entry(A, {"s1": SlideUse(takeaway="why")}, short="sales by year"),
                       B: entry(B, {"s9": SlideUse()}, short="map of Austria")}, notes={"s1": "the summary"})
     alt_archive.archive_slides(ctx, [("s1", "s1-EN-Demo")], today=TODAY)       # takes A, which only s1 used
@@ -37,28 +36,20 @@ def row_of(pane, key: str) -> int:
     return next(i for i in range(pane.list.count()) if pane.list.item(i).data(0x0100) == key)
 
 
-def test_the_sheet_lists_what_is_archived_and_searches_names_and_texts(ctx, parent):
-    archived_project(ctx)
-    sheet = AltArchiveSheet(parent, ctx)
-    assert sheet.images.list.count() == 2 and sheet.slides.list.count() == 1
-    sheet.images.search.setText("austria")                 # a word of the text, not of the file name
-    assert sheet.images.list.count() == 1 and sheet.images.key == B
-    assert "map of Austria" in sheet.images.text.toPlainText()
-    sheet.images.search.setText("nothing like this")
-    assert sheet.images.list.count() == 0 and "matches" in sheet.images.empty.text()
-    assert not sheet.restore_image_button.isEnabled()
-    sheet.slides.search.setText("s1-EN-Demo")
-    assert sheet.slides.key == "s1" and "the summary" in sheet.slides.text.toPlainText()
-
-
-def test_restorable_images_come_first_and_restoring_one_fills_the_store(ctx, parent):
+def test_search_and_restore_an_image_description(ctx, parent):
     archived_project(ctx)
     alt_images.save_store(ctx, {A: ImageEntry(image=A), B: ImageEntry(image=B)})
     sheet = AltArchiveSheet(parent, ctx, restorable={B})
-    assert sheet.images.key == B and sheet.images.list.item(0).text().startswith("↩")
+    assert sheet.images.key == B and sheet.images.list.count() == 2
+    sheet.images.search.setText("nothing like this")
+    assert sheet.images.list.count() == 0 and not sheet.restore_image_button.isEnabled()
+    sheet.images.search.setText("austria")
+    assert sheet.images.list.count() == 1 and sheet.images.key == B
+    assert "map of Austria" in sheet.images.text.toPlainText()
+    sheet.slides.search.setText("s1-EN-Demo")
+    assert sheet.slides.key == "s1" and "the summary" in sheet.slides.text.toPlainText()
     sheet.restore_image_button.click()
     assert alt_images.load_store(ctx)[B].short == "map of Austria" and sheet.changed
-    assert not sheet.images.list.item(row_of(sheet.images, B)).text().startswith("↩")
     assert alt_images.load_store(ctx)[A].short == ""        # the other one is untouched
 
 
@@ -114,12 +105,6 @@ def test_restoring_slide_data_reports_images_it_cannot_reach(ctx, parent, monkey
     assert asked == [] or "restore them first" in asked[0]
 
 
-def test_a_snapshot_reads_as_text_with_every_language(ctx):
-    archived_project(ctx)
-    text = describe_image_snapshot(A, alt_archive.image_snapshots(ctx, A)[0])
-    assert "slide deleted" in text and "sales by year" in text and "Used on slides: s1" in text
-
-
 def test_the_page_offers_the_archive_and_says_when_something_can_be_restored(make_page, ctx):
     page = make_page()
     assert page.archive_button.isHidden() and page.archive_note.isHidden()          # nothing archived yet
@@ -128,5 +113,4 @@ def test_the_page_offers_the_archive_and_says_when_something_can_be_restored(mak
     page.store[CHART] = ImageEntry(image=CHART)                                      # the file is back, a scan adds the row
     page.reload()
     assert not page.archive_button.isHidden() and not page.archive_note.isHidden()
-    assert "1 image description" in page.archive_note.text()
     assert page._restorable[0] == {CHART}

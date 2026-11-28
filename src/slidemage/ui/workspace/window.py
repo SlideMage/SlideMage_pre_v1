@@ -80,7 +80,7 @@ from .menus import build_menu_bar
 from .palette import CommandPalette
 from .panels.base import PanelActions
 from .side_panels import SidePanels
-from .slide_list import SlideList
+from .slide_list import DeckUndo, SlideList
 from .state import WorkspaceState
 from .topbar import TopBar
 
@@ -144,7 +144,16 @@ class WorkspaceWindow(QMainWindow):
         if updater.can_self_update():
             updater.remove_leftover_binary(Path(sys.executable))
             if updater.install_flavour() == updater.FOLDER:
-                updater.remove_leftover_folder(Path(sys.executable).parent)
+                kept = updater.remove_leftover_folder(Path(sys.executable).parent)
+                # Installed by SlideMage-Setup.exe: "Installed apps" shows this version, not the one the setup put in.
+                updater.sync_setup_version(Path(sys.executable).parent, version_mod.VERSION_NUMBER)
+                if kept:
+                    QTimer.singleShot(0, lambda: QMessageBox.warning(
+                        self, "Projects found in the old program folder",
+                        "An earlier update moved these projects along with the old program folder:\n\n"
+                        + "\n".join(f"  {path}" for path in kept)
+                        + "\n\nThe folder was kept. Move the projects out of it and open them from there; "
+                        "SlideMage then removes the old folder at a later start."))
 
         # Open Project... relaunches the process only after the same dirty
         # editor resolution used by closeEvent. That path has already
@@ -185,8 +194,8 @@ class WorkspaceWindow(QMainWindow):
             slide_text=lambda path: self.centre.slide_text(path), is_dirty=lambda path: self.centre.unsaved(path),
             edit_slide_text=lambda path, change, **kw: self.centre.edit_slide_text(path, change, **kw),
             save_source=lambda: self.centre.save(),
-            restore_version=lambda path: self.centre.restore_version(path),
-            freeze_version=lambda id_slug, level: self.centre.freeze_version(id_slug, level),
+            restore_version=lambda path: self.centre.revise("restore", [path]),
+            freeze_version=lambda path, level: self.centre.revise(level, [path]),
             edit_deck=self.slide_list.edit, add_slide=self.slide_list.add_slide,
             translate=lambda language=None: self.assistant.translate_slide(language),
             add_reference=lambda key: self.centre.source.add_reference(key),
@@ -554,11 +563,11 @@ class WorkspaceWindow(QMainWindow):
             chat.focus_composer("slide")
 
     def open_slide_editor(
-        self, path: Path, on_saved: Optional[Callable[[str], None]] = None, line: Optional[int] = None,
+        self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None, line: Optional[int] = None,
         *, keep_mode: bool = False, tab: bool = False, occurrence: Optional[tuple] = None,
     ) -> None:
         """Show a file in the Source view: a slide, a deck's own source or SlideMage.bib.
-        `on_saved(previous_text)` runs after each save; `line` puts the cursor there; `keep_mode` leaves
+        `on_saved((before, after))` runs after each save; `line` puts the cursor there; `keep_mode` leaves
         the Preview on show instead of switching to the Source view. `tab` asks for a tab of its own: a file
         that is no slide always gets one (the deck source, SlideMage.bib and test-slides.tex say so too), a
         slide's file gets one if asked (search, the slide list's Open in new tab, a frozen version from Details), else
@@ -591,6 +600,17 @@ class WorkspaceWindow(QMainWindow):
         target = self.centre.preview._target
         if target is not None and target.source_path == path and not self.compiling:
             self.centre.preview.render_after_save()
+
+    def adopt_deck_revisions(self, edits) -> None:
+        from ...deck_scan import deck_from_text
+
+        for i, deck in enumerate(self.decks):
+            if deck.path in edits:
+                revised = deck_from_text(deck.path, edits[deck.path][1], deck.archived, self.deck_groups)
+                self.decks[i] = revised
+                if self.state.deck and self.state.deck.path == deck.path:
+                    self.state.set_deck(revised)
+        self.topbar.set_decks(self.decks, self.deck_groups)
 
     def after_version_updates(self, paths) -> None:
         """Notify once after a batch of version writes, retaining reusable pinned previews.
@@ -853,18 +873,18 @@ class WorkspaceWindow(QMainWindow):
         return self.centre.source.spelling_session()
 
     def after_deck_edit(
-        self, deck_path: Path, summary: str, previous_text: Optional[str] = None
+        self, deck_path: Path, summary: str, previous_text: DeckUndo | str | None = None
     ) -> None:
         """Shared post-edit sequence for every deck edit through the slide list
         or a dialog -- header-sync in the background, rescan (which redraws the
         list), then log a summary line and tell the list, which keeps
-        `previous_text` for its Undo."""
+        the committed edit for Undo."""
         with timing.span("after_deck_edit", summary=summary):
             run_in_background(self._regenerate_headers_bg, self._headers_regenerated, parent=self)
             with timing.span("after_deck_edit.resync"):
                 self.resync_deck(deck_path)
             with timing.span("after_deck_edit.slide_list"):
-                self.slide_list.deck_edited(deck_path, summary, previous_text)
+                self.slide_list.deck_edited(deck_path, summary, previous_text if isinstance(previous_text, DeckUndo) else None)
             self.log(summary)
 
     def refresh_ai_review(self) -> None:
@@ -932,13 +952,9 @@ class WorkspaceWindow(QMainWindow):
         after_deck_edit() pipeline every list action already uses, so a hand-edit
         gets header-sync, the slide list redrawn, and an Undo entry exactly like
         any other deck edit."""
-        self.open_slide_editor(
-            deck.path,
-            on_saved=lambda previous_text: self.after_deck_edit(
-                deck.path, f"Edited {deck.name}'s source directly", previous_text=previous_text
-            ),
-            tab=True,
-        )
+        summary = f"Edited {deck.name}'s source directly"
+        self.open_slide_editor(deck.path, on_saved=lambda pair: self.after_deck_edit(
+            deck.path, summary, DeckUndo("Undo", {deck.path: pair})), tab=True)
 
     def open_theme_editor(self, path: Path) -> None:
         """Settings → Extensions → a personal theme's Edit: its .tex in a tab of the centre column, like a deck's
@@ -1013,7 +1029,7 @@ class WorkspaceWindow(QMainWindow):
     def open_add_slide_dialog(self, deck: Deck, insert_at: int, indent: str, **start) -> None:
         """The Add slide sheet for a place in `deck`; `start`: where, source, slide, target
         (AddSlideSheet)."""
-        AddSlideSheet(self, deck, insert_at, indent, is_dirty=self.centre.unsaved, **start).exec()
+        AddSlideSheet(self, deck, insert_at, indent, is_dirty=self.centre.is_dirty, **start).exec()
 
     def _build_snapshot_banner(self) -> Optional[QLabel]:
         """A line above the tabs when the open project is a deck snapshot:

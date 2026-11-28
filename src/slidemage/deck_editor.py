@@ -23,15 +23,23 @@ the engine to try the next alternative at the same position.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 from .project import ProjectContext
-from .fileio import StaleFileError as StaleFileError, read_text_exact, write_text_exact
+from .fileio import Edits, StaleFileError as StaleFileError, read_text_exact, write_texts
 from .deck_scan import DOCUMENT_BEGIN_LINE_RE, DOCUMENT_END_RE, Chapter, Deck, parse_chapters, SECTION_RE, find_decktags
 from .slide_language import FROZEN_RE, current_name, frozen_name
 from .tex_source import COMMENT_RE, INPUT_RE, is_commented
+
+
+@dataclass
+class DeckUndo:
+    """A reversible edit of existing project files. New library files stay on disk."""
+    label: str
+    edits: Edits
 
 
 # Macros that take a pinned version as a second brace argument.
@@ -186,10 +194,10 @@ def _editability(text: str, line_start: int, call_start: int, call_end: int, lin
     return True, None
 
 
-def parse_slide_calls(deck: Deck) -> list[SlideCall]:
+def parse_slide_calls(deck: Deck, *, match_text: str | None = None) -> list[SlideCall]:
     """Every \\slide{}-family call in this deck's file, in file order."""
     calls: list[SlideCall] = []
-    for m in SLIDE_CALL_RE.finditer(deck.text):
+    for m in SLIDE_CALL_RE.finditer(deck.text if match_text is None else match_text):
         if m.group("sv_idslug") is not None:
             macro, idslug, version, conditions = "slideversion", m.group("sv_idslug"), m.group("sv_version"), None
         elif m.group("osv_idslug") is not None:
@@ -260,8 +268,10 @@ def calls_in_text(text: str) -> list[SlideCall]:
 
 
 def _id_argument(text: str, call: SlideCall) -> tuple[int, int]:
-    """The span of the id-slug inside `call`'s braces. It is the call's first brace group for every macro
-    (\\conditionalslide's [conditions] come before it and hold no brace)."""
+    """Span inside the ID braces, after any leading conditions."""
+    if call.macro == "conditionalslide":
+        end = call.call_end - 1
+        return end - len(call.id_slug), end
     open_brace = text.index("{", call.call_start, call.call_end) + 1
     return open_brace, text.index("}", open_brace, call.call_end)
 
@@ -431,19 +441,12 @@ def format_call(macro: str, id_slug: str, version: Optional[str] = None, conditi
 
 
 def apply(deck_path: Path, expected_text: str, mutate) -> str:
-    """Shared stale-check-then-write path for every mutating function
-    below: re-reads the file, verifies it still matches expected_text (the
-    GUI tab's own last-loaded copy) before touching anything, applies
-    `mutate(text) -> new_text`, writes the result, and returns it so the
-    caller can refresh its own cached copy."""
-    current = read_text_exact(deck_path)
-    if current != expected_text:
-        raise StaleFileError(
-            f"{deck_path.name} changed on disk since it was last loaded -- "
-            "reload the deck and retry."
-        )
-    new_text = mutate(current)
-    write_text_exact(deck_path, new_text, expected_text=expected_text)   # re-checked at the commit
+    """Commit a rewrite based on the caller's exact snapshot. A deck changed since then is refused before
+    `mutate` runs, so its offsets are never applied to other text."""
+    if read_text_exact(deck_path) != expected_text:
+        raise StaleFileError(f"{deck_path.name} changed on disk since it was last loaded -- reload the deck and retry.")
+    new_text = mutate(expected_text)
+    write_texts({deck_path: (expected_text, new_text)})
     return new_text
 
 
@@ -550,32 +553,52 @@ def change_slide_call_variant(
     new_conditions: Optional[list] = None,
     new_steps: Optional[str] = None,
 ) -> str:
+    return apply(deck_path, expected_text, lambda text: replace_call_variant(
+        text, call, new_macro, new_version, new_conditions, new_steps))
+
+
+def replace_call_variant(text: str, call: SlideCall, new_macro: str, new_version: Optional[str] = None,
+                         new_conditions: Optional[list] = None, new_steps: Optional[str] = None) -> str:
     if not call.editable:
         raise ValueError(f"can't change this call -- {call.readonly_reason}")
     if new_macro == "slidestep":
         new_steps = normalize_steps(new_steps or DEFAULT_STEPS)
-    new_token = format_call(new_macro, call.id_slug, new_version, new_conditions, new_steps)
-
-    def mutate(text: str) -> str:
-        return text[: call.call_start] + new_token + text[call.call_end :]
-
-    return apply(deck_path, expected_text, mutate)
+    token = format_call(new_macro, call.id_slug, new_version, new_conditions, new_steps)
+    return text[:call.call_start] + token + text[call.call_end:]
 
 
-def retarget_slide_calls(deck_path: Path, expected_text: str, calls: list[SlideCall], new_id_slug: str) -> str:
-    """Make `calls` load the slide `new_id_slug` instead, each keeping its kind, conditions and steps (a pinned
-    call keeps its version too, which the new slide must have), as one edit."""
-    blocked = [c for c in calls if not c.editable]
-    if blocked:
-        raise ValueError(f"can't change {blocked[0].id_slug} -- {blocked[0].readonly_reason}")
+def _replace_spans(text: str, spans) -> str:
+    for start, end, replacement in sorted(spans, reverse=True):
+        text = text[:start] + replacement + text[end:]
+    return text
 
-    def mutate(text: str) -> str:
-        for call in sorted(calls, key=lambda c: c.call_start, reverse=True):
-            token = format_call(call.macro, new_id_slug, call.version, call.conditions, call.steps)
-            text = text[: call.call_start] + token + text[call.call_end :]
-        return text
 
-    return apply(deck_path, expected_text, mutate)
+def retarget_slide_calls(text: str, calls: list[SlideCall], new_id_slug: str) -> str:
+    """Switch just the ID argument of each physical call."""
+    from .deck_language import masked
+
+    executable = masked(text)
+    return _replace_spans(text, [(*_id_argument(executable, call), new_id_slug) for call in calls])
+
+
+def pinned_text(text: str, calls: list[SlideCall], version: str | None) -> str:
+    """Pin, repin or unpin the selected physical calls that have a corresponding macro."""
+    spans = []
+    for call in calls:
+        if version is None:
+            macro = PINNED_TO_PLAIN.get(call.macro)
+        elif call.macro in PINNED_TO_PLAIN:
+            macro = call.macro
+        else:
+            macro = PLAIN_TO_PINNED.get(call.macro)
+        if macro and version != call.version:
+            token = format_call(macro, call.id_slug, version)
+            prefix, _, suffix = token.partition("{" + call.id_slug + "}")
+            # Preserve the original ID and inter-argument text, which can include comments.
+            start = call.call_start + 1 + len(call.macro)
+            end = call.call_end if call.version is None else call.call_end - len(call.version) - 2
+            spans.append((call.call_start, call.call_end, prefix + text[start:end] + suffix))
+    return _replace_spans(text, spans)
 
 
 def set_calls_visibility(
@@ -691,7 +714,7 @@ def step_edit_problem(call: SlideCall, view: str) -> Optional[str]:
         return "The deck does not typeset this call in this version (the visibility matrix changes that)."
     if call.macro == "conditionalslide" and any(not call.included_in(v) for v in VIEWS):
         return ("Changing steps of a \\conditionalslide that is not in every version would change the frame "
-                "numbers of the others: use Call as \u2192 Reveal steps in the slide list first.")
+                "numbers of the others: use Call as \u2192 Only some reveal steps in the slide list first.")
     return None
 
 
@@ -993,15 +1016,6 @@ def move_slide_past_section(deck_path: Path, expected_text: str, call: SlideCall
     return apply(deck_path, expected_text, mutate)
 
 
-def restore_deck_text(deck_path: Path, expected_text: str, previous_text: str) -> str:
-    """Write back a whole-file snapshot captured before some earlier edit --
-    the slide list's Undo (its own undo stack) is the only caller. Goes through the same stale-check-then-write path
-    as every other mutator here, so undo refuses (rather than silently
-    clobbering) if the file changed on disk since the edit being undone --
-    e.g. a Refresh picked up an outside edit in between."""
-    return apply(deck_path, expected_text, lambda _text: previous_text)
-
-
 def insert_slide_call(
     deck_path: Path,
     expected_text: str,
@@ -1021,24 +1035,15 @@ def insert_slide_call(
         steps = normalize_steps(steps or DEFAULT_STEPS)
     token = format_call(macro, id_slug, version, conditions, steps)
 
-    def mutate(text: str) -> str:
-        return _splice(text, insert_at, f"{indent}{token}{eol(text)}")
-
-    return apply(deck_path, expected_text, mutate)
+    return apply(deck_path, expected_text, lambda text: splice_lines(text, insert_at, [indent + token]))
 
 
-def insert_block(deck_path: Path, expected_text: str, insert_at: int, indent: str, key: str, title: str) -> str:
-    """Insert a block and its section heading together, as one undoable edit."""
+def block_insertion(text: str, insert_at: int, indent: str, key: str, title: str) -> str:
+    """The deck text with a heading and its block call inserted together."""
     if not BLOCK_KEY_RE.fullmatch(key):
         raise ValueError("Invalid topic block key.")
-    title = _section_title(title)
-
-    def mutate(text: str) -> str:
-        newline = eol(text)
-        return _splice(text, insert_at,
-                       f"{indent}\\section{{{title}}}{newline}{indent}\\slideblock{{{key}}}{newline}")
-
-    return apply(deck_path, expected_text, mutate)
+    return splice_lines(text, insert_at, [f"{indent}\\section{{{_section_title(title)}}}",
+                                         f"{indent}\\slideblock{{{key}}}"])
 
 
 def insert_slide_calls(
@@ -1047,12 +1052,14 @@ def insert_slide_calls(
     """Insert one plain ``\\slide{}`` line per slug, consecutively and in
     order, at `insert_at` as a single edit -- so either all land or none."""
 
-    def mutate(text: str) -> str:
-        line_end = eol(text)
-        lines = "".join(f"{indent}{format_call('slide', slug)}{line_end}" for slug in id_slugs)
-        return _splice(text, insert_at, lines)
+    lines = [indent + format_call("slide", slug) for slug in id_slugs]
+    return apply(deck_path, expected_text, lambda text: splice_lines(text, insert_at, lines))
 
-    return apply(deck_path, expected_text, mutate)
+
+def splice_lines(text: str, insert_at: int, lines: Iterable[str]) -> str:
+    """Insert formatted lines, using the captured text's line ending."""
+    newline = eol(text)
+    return _splice(text, insert_at, "".join(line + newline for line in lines))
 
 
 def move_slide_call(deck_path: Path, expected_text: str, call: SlideCall, neighbor: SlideCall) -> str:

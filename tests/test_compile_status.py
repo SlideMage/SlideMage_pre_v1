@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""compile_status: per-job state and error location read off a compile log, and
-the per-job stop and skip of compiler.CancelToken / run_jobs that feed it."""
+"""Compile log state, error locations, and stopping or skipping jobs."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -48,21 +47,21 @@ def test_a_run_goes_through_its_jobs_in_the_order_of_the_log():
     assert run.settled and run.summary() == "2 passed"
 
 
-def test_failures_and_stops_are_told_apart():
+def test_failed_jobs_keep_their_first_error_and_stopped_jobs_stay_distinct():
     run = run_of("a", "b", "c")
-    feed(run, "==== Compiling deck -> a ====", "*** FAIL: a -- see .build/a.log ***",
+    feed(run, "==== Compiling deck -> a ====",
+         "slides/1ab-EN-Title-current.tex:47: Undefined control sequence.",
+         "slides/1cd-EN-Other-current.tex:5: Missing } inserted.",
+         "*** FAIL: a -- see .build/a.log ***",
          "==== Compiling deck -> b ====", "*** FAIL: b -- stopped by user ***",
          "==== Stopped: 1 job(s) skipped ====")
     assert states(run) == {"a": FAILED, "b": STOPPED, "c": STOPPED}
     assert [row.started for row in run.rows.values()] == [True, True, False]
     assert [row.jobname for row in run.failed] == ["a"]
     assert run.summary() == "0 passed, 1 failed, 2 stopped"
-
-
-def test_a_job_without_a_pdf_and_a_skipped_job():
-    run = run_of("snapshot~a", "b")
-    feed(run, "==== Compiling deck -> snapshot~a ====", "==== Finished: snapshot~a ====", "==== Skipped: b ====")
-    assert states(run) == {"snapshot~a": DONE, "b": STOPPED}
+    error = run.rows["a"].error
+    assert error == compile_status.LatexError(ROOT / "slides/1ab-EN-Title-current.tex", 47, "Undefined control sequence.")
+    assert error.slide_id == "1ab" and run.rows["b"].error is None
 
 
 def test_finish_marks_what_never_ended():
@@ -74,18 +73,6 @@ def test_finish_marks_what_never_ended():
     feed(run, "==== Compiling deck -> a ====")
     run.finish(stopped=True)
     assert states(run) == {"a": STOPPED}
-
-
-def test_the_first_tex_error_of_a_job_is_kept_with_its_file_and_line():
-    run = run_of("a", "b")
-    feed(run, "==== Compiling deck -> a ====", "(./slides/1ab-EN-Title-current.tex",
-         "slides/1ab-EN-Title-current.tex:47: Undefined control sequence.",
-         "slides/1cd-EN-Other-current.tex:5: Missing } inserted.",
-         "*** FAIL: a -- see .build/a.log ***", "==== Compiling deck -> b ====")
-    error = run.rows["a"].error
-    assert error == compile_status.LatexError(ROOT / "slides/1ab-EN-Title-current.tex", 47, "Undefined control sequence.")
-    assert error.slide_id == "1ab" and error.where == "1ab · line 47"
-    assert run.rows["b"].error is None
 
 
 def test_error_lines_are_read_in_every_form_a_log_has():
@@ -112,8 +99,6 @@ def test_job_titles_name_the_deck_view_chapter_and_pages():
     assert compile_status.job_title(compiler.CompileJob(deck, "instructor", None, pages=[4, 5, 7])) \
         == "course · Instructor · pages 4-5, 7"
 
-
-# -- the per-job stop of the cancel token ------------------------------------------
 
 class FakeProcess:
     def __init__(self) -> None:
@@ -167,10 +152,13 @@ def test_run_jobs_leaves_out_the_jobs_taken_out_of_the_queue(ctx, monkeypatch):
     assert log == ["==== Stopped: 3 job(s) skipped ===="]
 
 
-def test_a_skipped_job_counts_as_done_work_for_the_progress_bar():
+def test_skipped_and_pdf_less_jobs_settle_and_skips_count_toward_progress():
     progress = compile_progress.BatchProgress()
     progress.reset({"a": compile_progress.JobSpec(3, 1), "b": compile_progress.JobSpec(3, 1)})
     progress.feed("==== Compiling d -> a ====")
     progress.feed("==== MOVING: a -> pdf/a.pdf ====")
     update = progress.feed("==== Skipped: b ====")
     assert update is not None and update[2] is True            # the batch is complete
+    run = run_of("snapshot~a", "b")
+    feed(run, "==== Compiling deck -> snapshot~a ====", "==== Finished: snapshot~a ====", "==== Skipped: b ====")
+    assert run.settled and states(run) == {"snapshot~a": DONE, "b": STOPPED}

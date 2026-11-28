@@ -734,11 +734,13 @@ class LatexPlainTextEdit(QPlainTextEdit):
 class FindBar(QWidget):
     """Find and replace for any SourceEditor: Next/Previous wrap around, Replace
     replaces the selected match (or finds the next one first) and moves on,
-    Replace All is one undo step. Esc in either entry closes it."""
+    Replace All is one undo step. Esc in either entry closes it, unless the bar is `permanent` (the .bib's): it is
+    always shown, has no close button, and Esc only gives the focus back to the editor."""
 
-    def __init__(self, editor: SourceEditor, parent: QWidget | None = None) -> None:
+    def __init__(self, editor: SourceEditor, parent: QWidget | None = None, *, permanent: bool = False) -> None:
         super().__init__(parent)
         self.editor = editor
+        self.permanent = permanent
         layout = QVBoxLayout(self)
         layout.setContentsMargins(SPACE.md, SPACE.sm, SPACE.md, SPACE.sm)
         layout.setSpacing(SPACE.xs)
@@ -759,6 +761,8 @@ class FindBar(QWidget):
         find_row.addWidget(following)
         close = IconButton("close", "Close (Esc)")
         close.clicked.connect(self.hide_bar)
+        if permanent:          # setVisible(True) on a widget without a parent yet would show it as a window
+            close.hide()
         find_row.addWidget(close)
         layout.addLayout(find_row)
 
@@ -779,7 +783,7 @@ class FindBar(QWidget):
             escape = QShortcut(QKeySequence(Qt.Key.Key_Escape), entry)
             escape.setContext(Qt.ShortcutContext.WidgetShortcut)
             escape.activated.connect(self.hide_bar)
-        self.setVisible(False)
+        self.setVisible(permanent)
 
     def show_find(self) -> None:
         self.setVisible(True)
@@ -795,7 +799,8 @@ class FindBar(QWidget):
             self.replace_entry.setFocus()
 
     def hide_bar(self) -> None:
-        self.setVisible(False)
+        if not self.permanent:
+            self.setVisible(False)
         self.status_label.setText("")
         self.editor.widget().setFocus()
 

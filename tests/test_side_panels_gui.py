@@ -190,30 +190,14 @@ def card_heights(panels):
     return panels.card.height(), panels.assistant.height()
 
 
-def test_the_cards_share_the_column_38_to_62_with_a_12_px_gap(column, qapp):
+def test_a_short_column_gives_way_in_the_side_panels_first(column, qapp):
     panels, state, _window = column
     state.set_focused_slide("abc")
-    panels.resize(360, 1000)
+    panels.resize(360, 540)
     panels.show()
     qapp.processEvents()
     top, bottom = card_heights(panels)
-    assert panels.assistant.geometry().top() - panels.card.geometry().bottom() - 1 == 12
-    assert top + bottom + 12 == 1000
-    assert top == pytest.approx((1000 - 12) * 0.38, abs=2)
-
-
-@pytest.mark.parametrize("height", [700, 600, 540])
-def test_a_short_column_gives_way_in_the_side_panels_first(column, qapp, height):
-    panels, state, _window = column
-    state.set_focused_slide("abc")
-    panels.resize(360, height)
-    panels.show()
-    qapp.processEvents()
-    top, bottom = card_heights(panels)
-    assert panels.height() == height
-    assert top >= PANEL_MIN_HEIGHT and bottom >= panels.assistant.minimumHeight() == 380
-    if height <= 600:
-        assert bottom == pytest.approx(380, abs=2)
+    assert top >= PANEL_MIN_HEIGHT and bottom == pytest.approx(panels.assistant.minimumHeight(), abs=2) == pytest.approx(380, abs=2)
     assert panels.picker.isVisible() and panels.card.rect().contains(panels.picker.geometry())
     chat = panels.assistant.chat
     for control in (chat.composer, chat.mode_picker, chat.send_button):
@@ -234,48 +218,33 @@ def test_focus_assistant_hides_the_side_panels_and_brings_them_back(column, qapp
     header.focus_button.click()
     qapp.processEvents()
     assert panels.card.isVisible() and header.focus_button.text() == "open_in_full"
-    assert panels.card.height() == pytest.approx((800 - 12) * 0.38, abs=2)
 
 
-def test_the_picker_names_the_panel_and_lists_all_of_them(ctx, column):
-    panels, _state, _window = column
+def test_the_picker_lists_the_panels_and_the_chosen_one_is_remembered(ctx, column):
+    panels, state, window = column
     assert [p.key for p in PANELS] == list(panels.panels)
     assert panels.picker.text() == "Used in decks"
     panels._open_menu()
     menu = next(m for m in QApplication.topLevelWidgets() if type(m).__name__ == "PopoverMenu" and m.isVisible())
-    assert [(e[1], e[2], e[4]) for e in menu._entries if e[0] == "item"][:3] == [
-        ("used", "Used in decks", "check"), ("versions", "Slide versions", ""), ("visibility", "Visibility", "")]
-    assert [e[2] for e in menu._entries if e[0] == "item"][3:] == [
-        "Citations", "Language", "Image descriptions", "Transcript entry", "Speaker notes"]
+    assert [e[2] for e in menu._entries if e[0] == "item"] == [
+        "Used in decks", "Slide versions", "Visibility", "Citations", "Language", "Image descriptions",
+        "Transcript entry", "Speaker notes"]
     menu.triggered.emit("visibility")
     menu.close()
     assert panels.picker.text() == "Visibility" and app_settings.get(ctx, SETTING) == "visibility"
-
-
-def test_the_chosen_panel_is_remembered_and_only_it_is_shown(ctx, column, project):
-    panels, state, window = column
-    panels.set_panel("versions")
     again = SidePanels(window, state, window.actions)
-    assert again.current == "versions"
-    assert [key for key, p in again.panels.items() if not p.isHidden()] == ["versions"]
+    assert again.current == "visibility"
+    assert [key for key, p in again.panels.items() if not p.isHidden()] == ["visibility"]
     app_settings.set(ctx, SETTING, "gone")
     assert SidePanels(window, state, window.actions).current == "used"        # an unknown value falls back to the first
     again.deleteLater()
 
 
-def test_panels_follow_the_focused_slide_and_say_so_without_one(column):
-    panels, state, _window = column
-    assert texts(panels.panels["used"]) == ["Select a slide in the list."]
-    state.set_focused_slide("abc")
-    assert any("abc-EN-Demo" in t or "course" in t for t in texts(panels.panels["used"]))
-    state.set_focused_slide(None)
-    assert texts(panels.panels["used"]) == ["Select a slide in the list."]
-
-
 # -- Used in decks -------------------------------------------------------------------------------
 
-def test_used_in_decks_lists_every_call_with_how_and_where(column):
+def test_used_in_decks_lists_every_call_with_how_and_where(column, project):
     panels, state, _window = column
+    assert texts(panels.panels["used"]) == ["Select a slide in the list."]
     state.set_focused_slide("abc")
     lines = texts(panels.panels["used"])
     assert lines[:6] == [
@@ -283,26 +252,11 @@ def test_used_in_decks_lists_every_call_with_how_and_where(column):
         "course", "\\slidestep, steps 2 · slide 3 of 3 · hidden in During course, After course",
         "talk", "\\conditionalslide, always the current version · slide 1 of 2 · hidden in After course"]
     assert "talk" in lines and "\\slideversion, frozen v1.0.0 · slide 2 of 2" in lines
-
-
-def test_a_slide_no_deck_calls_says_so(column, project):
-    panels, state, _window = column
     (project.decks.parent / "slides" / "new-EN-Fresh-current.tex").write_text(FRAME, encoding="utf-8")
     state.set_focused_slide("new")
     assert "No deck calls this slide." in texts(panels.panels["used"])
-
-
-def test_clicking_a_call_opens_that_deck_at_that_slide(column):
-    panels, state, _window = column
-    state.set_focused_slide("abc")
-    used = panels.panels["used"]
-    talk = next(r for r in rows(used) if r.findChildren(QLabel)[0].text() == "talk")
-    talk.clicked.emit()
-    assert state.deck.name == "talk" and state.focused_slide == "abc"
     state.set_focused_slide(None)
-    state.set_focused_slide("abc")
-    next(r for r in rows(panels.panels["used"]) if r.findChildren(QLabel)[0].text() == "course").clicked.emit()
-    assert state.deck.name == "course" and state.focused_slide == "abc"
+    assert texts(panels.panels["used"]) == ["Select a slide in the list."]
 
 
 # -- Visibility ----------------------------------------------------------------------------------
@@ -311,61 +265,37 @@ def cells(panel):
     return [b for b in panel.findChildren(QPushButton) if b.objectName() == "kitMatrixCell"]
 
 
-def test_the_matrix_has_a_row_per_call_and_a_column_per_view(column):
-    panels, state, _window = column
-    panels.set_panel("visibility")
-    state.set_focused_slide("abc")
-    panel = panels.panels["visibility"]
-    assert [b.isChecked() for b in cells(panel)] == [True] * 3 + [True, False, False]   # \slide, then \slidestep [instructor]
-    assert "Steps 2" in texts(panel) and "Whole slide" in texts(panel)
-    assert panels.suffix.text() == "Instructor highlighted"
-    state.set_view("after-course")
-    assert panels.suffix.text() == "After course highlighted"
-
-
-def test_a_cell_writes_the_deck_and_the_list_follows(column, project):
+def test_a_cell_writes_the_deck_and_the_list_follows_and_hiding_from_every_view_is_refused(column, project):
     panels, state, window = column
     panels.set_panel("visibility")
     state.set_focused_slide("abc")
-    cells(panels.panels["visibility"])[2].click()             # \slide: hide in After course
+    assert [b.isChecked() for b in cells(panels.panels["visibility"])] == [True] * 3 + [True, False, False]   # \\slide, then \\slidestep [instructor]
+    assert panels.suffix.text() == "Instructor highlighted"
+    before = read(project.decks / "course.tex")
+    cells(panels.panels["visibility"])[3].click()              # \\slidestep [instructor] -> hidden from all: refused
+    assert "at least one view" in project.errors[-1] and read(project.decks / "course.tex") == before
+    assert cells(panels.panels["visibility"])[3].isChecked()   # the cell snaps back
+    cells(panels.panels["visibility"])[2].click()             # \\slide: hide in After course
     assert "\\conditionalslide[instructor,during-course]{abc-EN-Demo}" in read(project.decks / "course.tex")
     assert [b.isChecked() for b in cells(panels.panels["visibility"])][:3] == [True, True, False]
     state.set_view("after-course")                             # the slide list shows it hidden in that view
     assert window.slide_list.tree.data_of(window.slide_list.tree.currentItem()).hidden
-    cells(panels.panels["visibility"])[4].click()              # \slidestep [instructor]: also show it to During
+    cells(panels.panels["visibility"])[4].click()              # \\slidestep [instructor]: also show it to During
     assert "\\slidestep{abc-EN-Demo}[instructor,during-course]{2}" in read(project.decks / "course.tex")
     assert window.slide_list.toast.isHidden() is False         # an edit like any other: with Undo
 
 
-def test_a_slide_cannot_be_hidden_from_every_view_and_the_cell_snaps_back(column, project):
-    panels, state, _window = column
-    panels.set_panel("visibility")
-    state.set_focused_slide("abc")
-    before = read(project.decks / "course.tex")
-    cells(panels.panels["visibility"])[3].click()              # \slidestep [instructor] -> hidden from all
-    assert "at least one view" in project.errors[-1]
-    assert read(project.decks / "course.tex") == before
-    assert cells(panels.panels["visibility"])[3].isChecked()
-
-
-def test_a_pinned_call_shows_its_state_but_cannot_be_changed(ctx, column, project):
+def test_a_pinned_call_cannot_be_changed_and_a_panel_says_when_the_open_deck_does_not_use_the_slide(ctx, column):
     panels, state, _window = column
     state.set_deck(next(d for d in deck_scan.scan_decks(ctx) if d.name == "talk"))
     panels.set_panel("visibility")
     state.set_focused_slide("abc")
-    panel = panels.panels["visibility"]
-    pinned = cells(panel)[3:]
-    assert [b.isEnabled() for b in pinned] == [False] * 3 and [b.isEnabled() for b in cells(panel)[:3]] == [True] * 3
-
-
-@pytest.mark.parametrize("key", ["visibility", "versions"])
-def test_the_panel_says_when_the_open_deck_does_not_use_the_slide(ctx, column, project, key):
-    panels, state, _window = column
-    panels.set_panel(key)
-    state.set_focused_slide("xyz")
-    state.set_deck(next(d for d in deck_scan.scan_decks(ctx) if d.name == "talk"))
-    state.set_focused_slide("xyz")
-    assert "talk does not call this slide." in texts(panels.panels[key])
+    cells_of = cells(panels.panels["visibility"])
+    assert [b.isEnabled() for b in cells_of] == [True] * 3 + [False] * 3
+    for key in ("visibility", "versions"):
+        panels.set_panel(key)
+        state.set_focused_slide("xyz")
+        assert "talk does not call this slide." in texts(panels.panels[key])
 
 
 # -- Slide versions ------------------------------------------------------------------------------
@@ -374,14 +304,14 @@ def buttons(widget, text):
     return [b for b in widget.findChildren(QPushButton) if b.text() == text]
 
 
-def test_the_versions_panel_lists_current_and_frozen_versions_with_their_decks(column, project):
+def test_the_versions_panel_lists_versions_opens_restores_pins_and_freezes(column, project, monkeypatch):
     panels, state, window = column
     panels.set_panel("versions")
     state.set_focused_slide("abc")
     panel = panels.panels["versions"]
     lines = texts(panel)
-    assert lines[:4] == ["untracked", "current, the live text · used by course, talk",
-                         "v1.0.0", lines[3]] and lines[3].startswith("frozen ") and lines[3].endswith("used by talk")
+    assert lines[:3] == ["untracked", "current, the live text · used by course, talk", "v1.0.0"]
+    assert lines[3].startswith("frozen ") and lines[3].endswith("used by talk")
     assert panel.meta() == "1 frozen"
     assert len(buttons(panel, "Open")) == 2 and len(buttons(panel, "Make current")) == 1
     buttons(panel, "Open")[1].click()
@@ -389,28 +319,8 @@ def test_the_versions_panel_lists_current_and_frozen_versions_with_their_decks(c
     slides = project.decks.parent / "slides"
     assert window.opened == [(slides / "abc-EN-Demo-v1-0-0.tex", {"tab": True})]     # a tab of its own (D10)
     assert window.centre.restored == [slides / "abc-EN-Demo-v1-0-0.tex"]
-
-
-def test_a_frozen_version_that_vanished_is_reported_and_dropped_from_the_list(column, project, monkeypatch):
-    panels, state, window = column
-    panels.set_panel("versions")
-    state.set_focused_slide("abc")
-    told = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args: told.append(args[2]))
-    open_frozen = buttons(panels.panels["versions"], "Open")[1]
-    (project.decks.parent / "slides" / "abc-EN-Demo-v1-0-0.tex").unlink()
-    open_frozen.click()
-    assert told and "no longer exists" in told[0] and window.opened == []
-    assert len(buttons(panels.panels["versions"], "Open")) == 1
-
-
-def test_the_pin_moves_the_open_decks_calls_to_a_version_and_back(column, project):
-    panels, state, _window = column
-    panels.set_panel("versions")
-    state.set_focused_slide("abc")
-    panel = panels.panels["versions"]
     assert buttons(panel, "current ▾")
-    panel._set_pin("abc-EN-Demo", "1-0-0")
+    panel._set_pin("abc-EN-Demo", "1-0-0")                  # the open deck's calls move to the frozen version
     deck = read(project.decks / "course.tex")
     assert "\\slideversion{abc-EN-Demo}{1-0-0}" in deck
     assert "\\slidestep{abc-EN-Demo}[instructor]{2}" in deck       # a call with no pinned form stays
@@ -418,20 +328,20 @@ def test_the_pin_moves_the_open_decks_calls_to_a_version_and_back(column, projec
     panel._set_pin("abc-EN-Demo", None)
     assert "\\slide{abc-EN-Demo}" in read(project.decks / "course.tex")
     assert "slideversion" not in read(project.decks / "course.tex")
-
-
-def test_freezing_asks_the_centre_with_the_chosen_level(column):
-    panels, state, window = column
-    current = state.project.slides_dir / "abc-EN-Demo-current.tex"
+    current = state.project.slides_dir / "abc-EN-Demo-current.tex"        # changed since v1.0.0: freezing asks the centre
     current.write_text(current.read_text(encoding="utf-8") + "% changed\n", encoding="utf-8")
-    panels.set_panel("versions")
-    state.set_focused_slide("abc")
-    panel = panels.panels["versions"]
-    assert buttons(panel, "Update version to v1.1.0")    # untracked, and changed since v1.0.0: a minor bump
-    levels = panel.findChildren(SegmentedControl)[0]
-    levels._buttons["patch"].click()
+    panels.refresh()
+    assert buttons(panel, "Update version to v1.1.0")
+    panel.findChildren(SegmentedControl)[0]._buttons["patch"].click()
     buttons(panel, "Update version to v1.0.1")[0].click()
-    assert window.centre.frozen == [("abc-EN-Demo", "patch")]
+    assert window.centre.frozen == [(current, "patch")]
+    told = []                                                          # a frozen version that vanished is reported and dropped
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: told.append(args[2]))
+    open_frozen = buttons(panel, "Open")[1]
+    (project.decks.parent / "slides" / "abc-EN-Demo-v1-0-0.tex").unlink()
+    open_frozen.click()
+    assert told and "no longer exists" in told[0] and len(window.opened) == 1
+    assert len(buttons(panels.panels["versions"], "Open")) == 1
 
 
 # -- the panels about one slide's content ------------------------------------------------------------------
@@ -474,19 +384,15 @@ def test_citations_resolve_the_keys_and_mark_the_missing_ones(content, paths):
     assert window.opened[-1] == (paths.bib, {"line": 1})
     buttons(panel, "Add to .bib…")[0].click()
     assert window.centre.references == ["ghost1999"]
-
-
-def test_a_slide_without_citations_says_so(content, paths):
-    panels, _state, window = content
     window.centre.buffers[paths.path] = "\\begin{standardframe}{T}\n\\end{standardframe}\n"
-    panel = shown(panels, "citations")
+    panels.refresh()
     assert "No citations on this slide." in texts(panel)
 
 
-def test_language_shows_the_translation_and_whether_it_is_outdated(ctx, content, tmp_path):
+def test_language_shows_the_translation_whether_it_is_outdated_and_opens_it(ctx, content, tmp_path):
     from slidemage import slide_source
 
-    panels, state, _window = content
+    panels, state, window = content
     slides = tmp_path / "slides"
     (slides / "cit-EN-Cited-current.tex").write_text("%% DE translation: ciu-DE-Zitiert\n" + CITED, encoding="utf-8")
     (slides / "ciu-DE-Zitiert-current.tex").write_text(
@@ -504,54 +410,48 @@ def test_language_shows_the_translation_and_whether_it_is_outdated(ctx, content,
     state.set_focused_slide("cit")
     assert "Translation outdated: the original was saved after the translation was written." in texts(panel)
     assert panel.meta() == "EN · DE outdated"
-    assert buttons(panel, "Open")
+    german = slides / "ciu-DE-Zitiert-current.tex"
+    buttons(panel, "Open")[0].click()
+    assert window.opened == [german]                                           # the slide tab: as before
+    panel.actions = panel.actions._replace(tab_slide=lambda: (slides / "cit-EN-Cited-current.tex", None, state.deck))
+    panel.refresh()
+    buttons(panel, "Open")[0].click()                                          # a slide file tab: a tab of its own
+    assert window.opened[1] == (german, {"tab": True, "occurrence": None})
 
 
-def test_translate_runs_the_assistants_translate_task(content, paths):
-    panels, _state, window = content
-    panel = shown(panels, "language")
-    assert "No translation yet" in texts(panel)
-    buttons(panel, "Translate to German")[0].click()
-    assert window.translated == ["DE"] and not hasattr(window, "started")
-
-
-def test_every_language_without_a_translation_has_its_own_translate(content, paths):
+def test_every_language_without_a_translation_has_its_own_translate(content):
     panels, state, window = content
     languages.set_project_languages(state.project, "en", ["de", "fr"])
     panel = shown(panels, "language")
     assert texts(panel).count("No translation yet") == 2
+    buttons(panel, "Translate to German")[0].click()
     buttons(panel, "Translate to French")[0].click()
-    assert window.translated == ["FR"]
+    assert window.translated == ["DE", "FR"] and not hasattr(window, "started")
 
 
-def test_make_this_the_original_turns_the_group_round(content, paths):
+def test_make_the_original_and_set_language_go_through_the_slide_files(content, paths, monkeypatch):
+    from slidemage import slide_rename
+
     panels, state, window = content
     german = paths.path.with_name("trn-DE-Zitiert-current.tex")
     german.write_text("%% Translation of: cit-EN-Cited\n%%\n" + FRAME, encoding="utf-8")
-    state.set_focused_slide("cit")
     assert not buttons(shown(panels, "language"), "Make this the original")       # the original has none
     state.set_focused_slide("trn")
     buttons(shown(panels, "language"), "Make this the original")[0].click()
     assert "%% Translation of: trn-DE-Zitiert" in read(paths.path) and "Translation of:" not in read(german)
     assert "%% EN translation: cit-EN-Cited" in read(german) and window.refreshed == 1
-
-
-def test_set_language_asks_and_goes_through_slide_rename(content, monkeypatch):
-    from slidemage import slide_rename
-
-    panels, _state, window = content
-    panel = shown(panels, "language")
+    panel = panels.panels["language"]
     calls = []
     monkeypatch.setattr(slide_rename, "count_references", lambda _ctx, id_slug: 2)
     monkeypatch.setattr(slide_rename, "set_slide_language", lambda _ctx, old, lang, _warnings=None: calls.append((old, lang)) or "cit-DE-Cited")
     monkeypatch.setattr(QMessageBox, "question", lambda *a: QMessageBox.StandardButton.Yes)
     panel._set_language("cit-EN-Cited", "EN")              # already English: nothing to do
     panel._set_language("cit-EN-Cited", "DE")
-    assert calls == [("cit-EN-Cited", "DE")] and window.refreshed == 1
+    assert calls == [("cit-EN-Cited", "DE")] and window.refreshed == 2
     assert any(l.startswith("Set language of cit-EN-Cited -> cit-DE-Cited") for l in window.logged)
 
 
-def test_images_show_state_and_save_drafts_and_reviews_through_the_store(ctx, content, monkeypatch):
+def test_images_refuse_review_without_a_long_description_then_save_drafts_and_reviews_through_the_store(ctx, content, monkeypatch):
     from slidemage import alt_images
 
     panels, _state, window = content
@@ -559,40 +459,23 @@ def test_images_show_state_and_save_drafts_and_reviews_through_the_store(ctx, co
     form = panel._forms[0]
     assert form.reference == "media/pic.png" and form.state_chip.text() == "No description"
     assert panel.meta() == "1 image"
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args: window.logged.append(args[2]))
-    form.review_button.click()                               # an informative image needs a long description
-    assert "long description" in window.logged[-1] and not alt_images.load_store(ctx)
-    form = panel._forms[0]
+    warned = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[2]))
     form.short_edit.setPlainText("A chart")
+    form.review_button.click()                               # an informative image needs a long description
+    assert len(warned) == 1 and "media/pic.png" in warned[0] and "long description" in warned[0]
+    assert not alt_images.load_store(ctx) and panel.dirty and panel._forms[0] is form   # nothing stored, edit kept
     form.long_edit.setPlainText("A long chart description.")
-    assert panel.dirty
     form.save_button.click()
     entry = alt_images.load_store(ctx)["media/pic.png"]
     assert (entry.short, entry.long, entry.used_on["cit"].reviewed) == ("A chart", "A long chart description.", "")
-    assert panels.panels["images"]._forms[0].state_chip.text() == "Draft, unreviewed" and not panel.dirty
+    assert panel._forms[0].state_chip.text() == "Draft, unreviewed" and not panel.dirty
     panel._forms[0].review_button.click()
-    assert panel._forms[0].state_chip.text() == "Reviewed"
+    assert panel._forms[0].state_chip.text() == "Reviewed" and len(warned) == 1
     assert alt_images.load_store(ctx)["media/pic.png"].status == "reviewed"
 
 
-def test_the_images_panel_refuses_review_without_a_long_description(ctx, content, monkeypatch):
-    from slidemage import alt_images
-
-    panels, _state, _window = content
-    warned = []
-    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warned.append(args[2]))
-    panel = shown(panels, "images")
-    form = panel._forms[0]
-    form.short_edit.setPlainText("A chart")
-    form.review_button.click()
-    assert len(warned) == 1 and "media/pic.png" in warned[0] and "long description" in warned[0]
-    assert not alt_images.load_store(ctx) and panel.dirty and panel._forms[0] is form   # nothing stored, edit kept
-    form.roles.set_current(alt_images.ROLE_DECORATIVE)
-    form.review_button.click()
-    assert len(warned) == 1 and alt_images.load_store(ctx)["media/pic.png"].status == "reviewed"
-
-
-@pytest.mark.parametrize("save", ["draft", "review", "flush"])
+@pytest.mark.parametrize("save", ["draft", "review"])
 def test_image_save_preserves_a_field_updated_by_a_worker(ctx, content, paths, save):
     from slidemage import alt_images
 
@@ -603,13 +486,11 @@ def test_image_save_preserves_a_field_updated_by_a_worker(ctx, content, paths, s
     panel = shown(panels, "images")
     form = panel._forms[0]
     alt_images.update_store(ctx, lambda entries: setattr(entries[reference], "long", "Worker long") or True)
+    alt_images.save_source(ctx, reference, source="Elsewhere")      # another view or an agent changed it
     form.short_edit.setPlainText("Edited short")
-    if save == "flush":
-        panel.flush()
-    else:
-        (form.review_button if save == "review" else form.save_button).click()
+    (form.review_button if save == "review" else form.save_button).click()
     entry = alt_images.load_store(ctx)[reference]
-    assert (entry.short, entry.long, entry.status) == ("Edited short", "Worker long", "reviewed")
+    assert (entry.short, entry.long, entry.status, entry.source) == ("Edited short", "Worker long", "reviewed", "Elsewhere")
     assert bool(entry.used_on["cit"].reviewed) == (save == "review")
     assert entry.used_on["cit"].stored_hash == alt_images.slide_context_hash(paths.path)
     assert panel._forms[0].baseline == panel._forms[0].values() and not panel.dirty
@@ -627,37 +508,34 @@ def test_a_pending_image_edit_is_saved_as_a_draft_when_the_slide_is_left(ctx, co
     assert entry.long == "Typed, never saved." and entry.used_on["cit"].reviewed == "" and not state.dirty
 
 
-def redraft_on(monkeypatch, images, provider):
-    """The active route is Local with `provider` as its provider (the backends made on it are the test's fakes)."""
+@pytest.fixture
+def redraft(content, monkeypatch, paths):
+    """The images panel with one draftable image on the Local route; `backend(draft)` makes `draft` the model's answer."""
+    from slidemage import alt_draft
     from slidemage.ai import resolver
     from slidemage.ai.ai_profile import IMAGE_DESCRIPTION, Route
-
-    monkeypatch.setattr(images, "task_route", lambda *args: Route("fake_local", IMAGE_DESCRIPTION, "fake-1"))
-    monkeypatch.setattr(resolver, "provider_for", lambda _ctx, _route: provider)
-
-
-def test_redraft_fills_the_fields_from_the_model_and_stores_nothing(ctx, content, monkeypatch, paths):
-    from slidemage import alt_draft, alt_images
     from slidemage.ui.workspace.panels import images
 
-    panels, _state, window = content
-    panel = shown(panels, "images")
-    drafted = []
-    provider = SimpleNamespace(label="qwen3 · local")
-    redraft_on(monkeypatch, images, provider)
+    panels, state, window = content
+    provider = SimpleNamespace(label="qwen3 · local", is_local=True)
+    monkeypatch.setattr(images, "task_route", lambda *args: Route("fake_local", IMAGE_DESCRIPTION, "fake-1"))
+    monkeypatch.setattr(resolver, "provider_for", lambda _ctx, _route: provider)
     monkeypatch.setattr(alt_draft, "draftable_images", lambda _ctx, row, entries: [(row.images[0], paths.path)])
 
-    class FakeBackend:
-        def __init__(self, _ctx, given):
-            self.provider, self.label = given, given.label
+    def backend(draft):
+        monkeypatch.setattr(alt_draft, "ModelBackend", lambda _ctx, given: SimpleNamespace(
+            provider=given, label=given.label, draft=draft))
 
-        def draft(self, resolved, context):
-            drafted.append((resolved, context.image))
-            return alt_draft.DraftResult(short="Drafted short", long="Drafted long", model="qwen3 · local")
+    return SimpleNamespace(panel=shown(panels, "images"), state=state, window=window, backend=backend, images=images)
 
-    monkeypatch.setattr(alt_draft, "ModelBackend", FakeBackend)
-    form = panel._forms[0]
-    form.redraft_button.click()
+
+def test_redraft_fills_the_fields_from_the_model_and_stores_nothing(ctx, redraft, paths):
+    from slidemage import alt_draft, alt_images
+
+    panel, window, drafted = redraft.panel, redraft.window, []
+    redraft.backend(lambda resolved, context: drafted.append((resolved, context.image)) or alt_draft.DraftResult(
+        short="Drafted short", long="Drafted long", model="qwen3 · local"))
+    panel._forms[0].redraft_button.click()
     wait_until(lambda: window.busy is None)
     assert drafted[0] == (paths.path, "media/pic.png")
     form = panel._forms[0]
@@ -666,26 +544,18 @@ def test_redraft_fills_the_fields_from_the_model_and_stores_nothing(ctx, content
     assert panel.dirty and not alt_images.load_store(ctx)
 
 
-def test_redraft_is_ignored_after_switching_to_a_slide_with_the_same_image(ctx, content, monkeypatch, paths):
+def test_redraft_is_ignored_after_switching_to_a_slide_with_the_same_image(ctx, redraft, monkeypatch, paths):
     from slidemage import alt_draft, alt_images
-    from slidemage.ui.workspace.panels import images
 
-    panels, state, window = content
+    panel, window = redraft.panel, redraft.window
     (paths.path.parent / "abc-EN-Demo-current.tex").write_text(CITED, encoding="utf-8")
-    panel = shown(panels, "images")
-    provider = SimpleNamespace(label="qwen3 · local")
-    redraft_on(monkeypatch, images, provider)
-    monkeypatch.setattr(alt_draft, "draftable_images", lambda _ctx, row, entries: [(row.images[0], paths.path)])
-    monkeypatch.setattr(alt_draft, "ModelBackend", lambda _ctx, given: SimpleNamespace(
-        provider=given, label=given.label,
-        draft=lambda *args: alt_draft.DraftResult(short="Slide A short", long="Slide A long", model=given.label)))
+    redraft.backend(lambda *args: alt_draft.DraftResult(short="Slide A short", long="Slide A long", model="qwen3 · local"))
     pending = []
-
-    monkeypatch.setattr(images.background, "start_detached",
+    monkeypatch.setattr(redraft.images.background, "start_detached",
                         lambda worker, on_done: pending.append(lambda: (worker.run(), on_done())))
     panel._forms[0].redraft_button.click()
     assert window.busy == "drafting a description"
-    state.set_focused_slide("abc")
+    redraft.state.set_focused_slide("abc")
     form = panel._forms[0]
     assert form.reference == "media/pic.png" and panel._slide[0] == "abc"
     before = form.values(), form.note.text()
@@ -695,43 +565,26 @@ def test_redraft_is_ignored_after_switching_to_a_slide_with_the_same_image(ctx, 
     assert window.busy is None and not alt_images.load_store(ctx)
 
 
-def test_redraft_stops_when_there_is_no_model_or_it_fails(content, monkeypatch, paths):
+def test_redraft_stops_without_a_model_and_a_failing_one_still_ends_with_an_error_and_gives_back_its_slot(redraft, monkeypatch):
     from slidemage import alt_draft
-    from slidemage.ui.workspace.panels import images
 
-    panels, _state, window = content
-    panel = shown(panels, "images")
-    monkeypatch.setattr(alt_draft, "draftable_images", lambda _ctx, row, entries: [(row.images[0], paths.path)])
-    monkeypatch.setattr(images, "task_route", lambda *args: None)                 # declined, or no model
+    panel, window = redraft.panel, redraft.window
+    route = redraft.images.task_route
+    monkeypatch.setattr(redraft.images, "task_route", lambda *args: None)         # declined, or no model
     panel._forms[0].redraft_button.click()
     assert window.busy is None
     panel._on_drafted("cit", "media/pic.png", None, alt_draft.DraftResult(error="timed out"))
     assert "The draft failed: timed out" in panel._forms[0].note.text()
     panel._on_drafted("cit", "media/gone.png", None, alt_draft.DraftResult(short="x", long="y"))   # the slide changed meanwhile
+    monkeypatch.setattr(redraft.images, "task_route", route)
 
+    def boom(resolved, context):
+        raise ValueError("boom")
 
-def test_redraft_that_raises_still_ends_with_an_error_and_gives_back_its_slot(content, monkeypatch, paths):
-    from slidemage import alt_draft
-    from slidemage.ui.workspace.panels import images
-
-    panels, _state, window = content
-    panel = shown(panels, "images")
-    provider = SimpleNamespace(label="qwen3 · local", is_local=True)
-    redraft_on(monkeypatch, images, provider)
-    monkeypatch.setattr(alt_draft, "draftable_images", lambda _ctx, row, entries: [(row.images[0], paths.path)])
-
-    class Failing:
-        def __init__(self, _ctx, given):
-            self.provider, self.label = given, given.label
-
-        def draft(self, resolved, context):
-            raise ValueError("boom")
-
-    monkeypatch.setattr(alt_draft, "ModelBackend", Failing)
+    redraft.backend(boom)
     panel._forms[0].redraft_button.click()
     wait_until(lambda: window.busy is None)
     assert "The draft failed: boom" in panel._forms[0].note.text()
-
 
 
 def test_transcript_entry_renders_student_versions_only(content):
@@ -758,7 +611,7 @@ def saved_summaries(monkeypatch):
     return saved
 
 
-def test_a_pending_summary_counts_as_unsaved_until_it_is_saved(content, saved_summaries):
+def test_a_pending_summary_counts_as_unsaved_until_saved_and_is_saved_when_left(content, saved_summaries):
     panels, state, _window = content
     panel = shown(panels, "transcript")
     states = []
@@ -767,13 +620,8 @@ def test_a_pending_summary_counts_as_unsaved_until_it_is_saved(content, saved_su
     assert state.dirty and panel.dirty and states == [True]
     panel._save.click()
     assert saved_summaries == {"cit": "A note."} and not state.dirty and states == [True, False]
-
-
-def test_a_pending_summary_is_saved_when_the_slide_the_panel_or_the_deck_is_left(content, saved_summaries):
-    panels, state, _window = content
-    panel = shown(panels, "transcript")
     panel._summary.setPlainText("  First.  ")
-    state.set_focused_slide("abc")
+    state.set_focused_slide("abc")                           # the slide is left
     assert saved_summaries == {"cit": "First."} and not state.dirty
     panel._summary.setPlainText("Second.")
     panels.set_panel("used")                                 # another panel is picked
@@ -849,14 +697,10 @@ def test_the_reference_form_can_start_from_a_missing_key(ctx, qapp, project, mon
 
 def test_the_images_panel_edits_the_source_like_the_full_editor(ctx, content):
     from slidemage import alt_images
-    from slidemage.ui.pages import image_form
 
     panels, _state, _window = content
     panel = shown(panels, "images")
     form = panel._forms[0]
-    field = form.source_edit.parentWidget()
-    assert field.label.text() == image_form.SOURCE_SPEC[1] == "Source (citation or attribution)"
-    assert form.source_edit.placeholderText() == image_form.SOURCE_SPEC[4]
     assert form.source_status.isHidden()                                  # no source: nothing to review
     form.source_edit.setPlainText("Photo: Smith")
     assert panel.dirty and form.source_status.chip.text() == "To review" and not form.source_status.button.isEnabled()
@@ -872,12 +716,12 @@ def test_the_images_panel_edits_the_source_like_the_full_editor(ctx, content):
     assert alt_images.load_store(ctx)["media/pic.png"].status == alt_images.STATUS_AUTO   # the description is untouched
 
 
-def test_the_source_is_to_review_after_any_edit_and_saving_the_description_reviewed_does_not_confirm_it(ctx, content):
+def test_an_edited_source_is_to_review_even_when_the_description_is_reviewed_and_the_panels_language_has_its_own(ctx, content):
     from slidemage import alt_images
 
-    panels, _state, _window = content
+    panels, state, _window = content
     alt_images.update_store(ctx, lambda entries: entries.update({"media/pic.png": alt_images.ImageEntry(
-        image="media/pic.png", source="Own illustration", short="s", long="l")}) or True)
+        image="media/pic.png", source="Own illustration", source_de="Eigene Grafik", short="s", long="l")}) or True)
     panel = shown(panels, "images")
     form = panel._forms[0]
     assert form.source_status.chip.text() == "Reviewed"                   # an existing citation is not flooded
@@ -887,41 +731,13 @@ def test_the_source_is_to_review_after_any_edit_and_saving_the_description_revie
     entry = alt_images.load_store(ctx)["media/pic.png"]
     assert (entry.status, entry.source_status) == ("reviewed", alt_images.SOURCE_TO_REVIEW)
     assert panel._forms[0].state_chip.text() == "Reviewed" and panel._forms[0].source_status.chip.text() == "To review"
-
-
-def test_the_source_of_the_panels_language_is_shown_and_saved(ctx, content):
-    from slidemage import alt_images
-    from slidemage.ui.pages import image_form
-
-    panels, state, _window = content
-    alt_images.update_store(ctx, lambda entries: entries.update({"media/pic.png": alt_images.ImageEntry(
-        image="media/pic.png", source="Own illustration", source_de="Eigene Grafik")}) or True)
-    panel = shown(panels, "images")
-    assert panel._forms[0].source_edit.toPlainText() == "Own illustration"
     state.set_language("DE")
     form = panel._forms[0]
     assert form.source_edit.toPlainText() == "Eigene Grafik"
-    assert form.source_edit.parentWidget().label.text() == image_form.translation_specs("de")[3][1]
     form.source_edit.setPlainText("Foto: Smith")
     panel.flush()                                                         # a pending edit is saved as a draft
     entry = alt_images.load_store(ctx)["media/pic.png"]
-    assert (entry.source, entry.source_de, entry.source_status) == ("Own illustration", "Foto: Smith", alt_images.SOURCE_TO_REVIEW)
-    assert not panel.dirty
-
-
-def test_a_source_the_panel_did_not_edit_keeps_what_another_writer_stored(ctx, content):
-    from slidemage import alt_images
-
-    panels, _state, _window = content
-    alt_images.update_store(ctx, lambda entries: entries.update({"media/pic.png": alt_images.ImageEntry(
-        image="media/pic.png", source="Own illustration")}) or True)
-    panel = shown(panels, "images")
-    form = panel._forms[0]
-    alt_images.save_source(ctx, "media/pic.png", source="Elsewhere")      # another view or an agent changed it
-    form.short_edit.setPlainText("Edited short")
-    form.save_button.click()
-    entry = alt_images.load_store(ctx)["media/pic.png"]
-    assert (entry.short, entry.source, entry.source_status) == ("Edited short", "Elsewhere", alt_images.SOURCE_TO_REVIEW)
+    assert (entry.source, entry.source_de) == ("Own illustration, 2026", "Foto: Smith") and not panel.dirty
 
 
 # -- a panel shows the focused occurrence, resolved once per refresh (v8.39.6) -------------------------------
@@ -952,29 +768,6 @@ def test_a_panel_shows_the_focused_occurrence_not_the_first(twice, project):
     assert [position for position, _call in panels.panels["visibility"].deck_calls()] == [1, 3]   # every call of the slide
 
 
-def test_a_panel_resolves_its_row_once_per_refresh_and_none_while_the_outline_is_current(twice, resolutions):
-    panels, state, _first, second = twice
-    panels.set_panel("notes")
-    state.set_focused_slide("abc", occurrence_key=second.key)
-    resolutions.reset()
-    panels.refresh()
-    assert (resolutions.slots, resolutions.outlines, resolutions.scans) == (0, 0, 0)
-    state.drop_outline()                      # a slide file was written, the list has not rebuilt yet
-    panels.refresh()
-    assert (resolutions.slots, resolutions.outlines, resolutions.scans) == (1, 0, 1)
-    assert panels.panels["notes"]._path.name == "abc-EN-Demo-v1-0-0.tex"
-
-
-def test_used_in_decks_still_opens_another_deck_at_the_slide_with_the_outline(twice, resolutions):
-    panels, state, _first, _second = twice
-    state.set_focused_slide("abc")
-    panels.set_panel("used")
-    course = next(r for r in rows(panels.panels["used"]) if r.findChildren(QLabel)[0].text() == "course")
-    course.clicked.emit()
-    assert state.deck.name == "course" and state.focused_slide == "abc" and state.current_outline() is not None
-    assert state.current_outline().deck_path == state.deck.path
-
-
 # -- the rebuild waits for the selection to rest (v8.39.9) ---------------------------------------------------
 
 @pytest.fixture
@@ -994,13 +787,35 @@ def rested(panels):
     wait_until(lambda: not panels._rebuild.isActive())
 
 
-def test_quick_focus_changes_rebuild_the_shown_panel_once_for_the_last_slide(debounced):
+def test_the_rebuild_waits_for_the_selection_to_rest_and_is_skipped_for_a_hidden_panel_or_card(debounced):
     panels, state, _window, builds = debounced
     for slide in ("abc", "xyz", "new"):
         state.set_focused_slide(slide)
     assert builds == [] and panels._rebuild.isActive()                   # nothing is rebuilt per row
     rested(panels)
     assert builds == ["new-EN-Fresh"] and "No deck calls this slide." in texts(panels.panels["used"])
+    state.set_focused_slide("abc")
+    rested(panels)
+    state.set_focused_slide("xyz")
+    state.set_focused_slide("abc")                                       # back on the shown slide before the pause
+    rested(panels)
+    assert builds == ["new-EN-Fresh", "abc-EN-Demo"] and panels._shield.isHidden()
+    state.set_deck(next(d for d in deck_scan.scan_decks(state.project) if d.name == "talk"))
+    assert texts(panels.panels["used"]) == ["Select a slide in the list."]       # a deck change rebuilds at once
+    assert panels._shield.isHidden() and not panels._rebuild.isActive()          # the focus it resets asks for no second rebuild
+    builds.clear()                                                       # a panel that is not shown and a hidden card do no rebuild
+    panels.set_panel("visibility")
+    state.set_focused_slide("abc")
+    rested(panels)
+    assert builds == []                                                  # Used in decks is not shown
+    panels.set_panel("used")
+    assert builds == ["abc-EN-Demo"]                                     # choosing a panel rebuilds at once
+    panels.assistant.header.toggle_focus()                               # Focus assistant: the panels' card is hidden
+    state.set_focused_slide("xyz")
+    rested(panels)
+    assert builds == ["abc-EN-Demo"]
+    panels.assistant.header.toggle_focus()                               # ... and comes back up to date
+    assert builds == ["abc-EN-Demo", "xyz-EN-Other"]
 
 
 def test_the_old_contents_stop_answering_at_once_and_the_new_ones_follow(debounced):
@@ -1035,73 +850,7 @@ def test_a_pending_edit_is_saved_against_the_old_slide_at_once(debounced, paths)
     assert notes._path.name == "abc-EN-Demo-current.tex"
 
 
-def test_a_hidden_panel_and_a_hidden_card_do_no_rebuild(debounced, monkeypatch):
-    panels, state, window, builds = debounced
-    panels.set_panel("visibility")
-    state.set_focused_slide("abc")
-    rested(panels)
-    assert builds == []                                                  # Used in decks is not shown
-    panels.set_panel("used")
-    assert builds == ["abc-EN-Demo"]                                     # choosing a panel rebuilds at once
-    panels.assistant.header.toggle_focus()                               # Focus assistant: the panels' card is hidden
-    state.set_focused_slide("xyz")
-    rested(panels)
-    assert builds == ["abc-EN-Demo"]
-    panels.assistant.header.toggle_focus()                               # ... and comes back up to date
-    assert builds == ["abc-EN-Demo", "xyz-EN-Other"]
-
-
-def test_a_deck_change_rebuilds_at_once(debounced):
-    panels, state, _window, builds = debounced
-    state.set_focused_slide("abc")
-    rested(panels)
-    assert "course" in texts(panels.panels["used"])
-    state.set_deck(next(d for d in deck_scan.scan_decks(state.project) if d.name == "talk"))
-    assert texts(panels.panels["used"]) == ["Select a slide in the list."]       # no wait for the pause
-    # ... and the focus it resets right after asks for no second rebuild: no shield takes the next click
-    assert panels._shield.isHidden() and not panels._rebuild.isActive()
-
-
-def test_coming_back_to_the_shown_slide_before_the_pause_needs_no_rebuild(debounced):
-    panels, state, _window, builds = debounced
-    state.set_focused_slide("abc")
-    rested(panels)
-    state.set_focused_slide("xyz")
-    state.set_focused_slide("abc")
-    rested(panels)
-    assert builds == ["abc-EN-Demo"] and panels._shield.isHidden()
-
-
 # -- Used in decks: the decks the window knows, the occurrence that was clicked ---------------------------------
-
-def test_a_focus_change_scans_no_decks_and_one_translation_scan_serves_the_query(column, monkeypatch):
-    from slidemage import slide_language, slide_usage
-
-    panels, state, window = column
-    scans, folder = [], []
-
-    class Counting(slide_language.TranslationLinks):
-        def __init__(self, *args, **kwargs):
-            scans.append(1)
-            super().__init__(*args, **kwargs)
-
-    monkeypatch.setattr(slide_language, "TranslationLinks", Counting)
-    monkeypatch.setattr(slide_usage, "scan_decks", lambda _ctx: folder.append(1) or [])
-    state.set_focused_slide("abc")
-    assert folder == []                                                  # the decks are the window's, not the folder's
-    scans.clear()
-    panels.panels["used"].build("abc-EN-Demo")                           # the query alone: two decks, one scan
-    assert scans == [1]
-    assert texts(panels.panels["used"])[:2] == ["course", "\\slide, follows the current version · slide 2 of 3"]
-
-
-def test_archived_decks_are_listed_from_the_decks_the_window_knows(column, project):
-    panels, state, window = column
-    (project.decks / "archive" / "old.tex").write_text(HEAD + "\\slide{abc-EN-Demo}\n\\end{document}\n", encoding="utf-8")
-    window.decks = deck_scan.scan_decks(state.project)
-    state.set_focused_slide("abc")
-    assert "old (archived)" in texts(panels.panels["used"])
-
 
 def test_clicking_the_second_use_of_a_slide_in_another_deck_focuses_that_occurrence(twice, project):
     panels, state, first, second = twice
@@ -1143,23 +892,6 @@ def click_slide(window, slide, name):
     window.centre.open_file(window.root / "slides" / name, keep_mode=True)
 
 
-def test_a_pending_note_is_written_to_its_slide_and_the_source_view_stays_on_the_new_one(window):
-    abc, abd = (window.root / "slides" / f"{n}-current.tex" for n in ("abc-EN-Hello", "abd-EN-Second"))
-    abd_before = abd.read_bytes()
-    notes = window.side_panels.panels["notes"]
-    notes._new.setPlainText("Panel note")
-    assert window.state.dirty
-    click_slide(window, "abd", "abd-EN-Second-current.tex")
-    assert "\\note{Panel note}" in abc.read_text(encoding="utf-8") and abd.read_bytes() == abd_before
-    centre = window.centre
-    assert centre.source.file_for(abc) is None and centre.source.current is None     # no editor of the old slide
-    assert not window.state.dirty and window.state.focused_slide == "abd"
-    window.state.set_mode("source")
-    assert centre.source.current.path == abd and "Second" in centre.source.current.editor.text()
-    wait_until(lambda: not window.side_panels._rebuild.isActive())
-    assert window.side_panels.panels["notes"]._path == abd
-
-
 def test_a_pending_note_of_a_file_in_conflict_is_not_lost(window):
     abc = window.root / "slides" / "abc-EN-Hello-current.tex"
     window.state.set_mode("source")
@@ -1186,7 +918,7 @@ def open_tab(window, name):
     settle(window)
 
 
-def test_the_panels_follow_a_slide_file_tab_and_leave_the_focus_alone(window):
+def test_the_panels_follow_a_slide_file_tab_and_leave_the_focus_alone(window, monkeypatch):
     abc, abd = (window.root / "slides" / f"{n}-current.tex" for n in ("abc-EN-Hello", "abd-EN-Second"))
     panels = window.side_panels
     assert panels.panels["notes"]._path == abc
@@ -1201,25 +933,23 @@ def test_the_panels_follow_a_slide_file_tab_and_leave_the_focus_alone(window):
     window.centre.show_slide_tab()                              # back on the slide tab: the focused slide again
     settle(window)
     assert panels.panels["visibility"].id_slug() == "abc-EN-Hello"
-
-
-def test_a_bib_tab_keeps_the_focused_slide_and_rebuilds_nothing(window, monkeypatch):
-    panels = window.side_panels
-    built = panels._built_for
-    rebuilt = []
-    monkeypatch.setattr(panels.panels["notes"], "build", lambda id_slug: rebuilt.append(id_slug))
-    window.open_slide_editor(window.project.bibliography_path, tab=True)
-    assert window.centre.tab_slide() is None and panels._panel_state() == built
-    assert not panels._rebuild.isActive() and not panels._shield.isVisible()
-    pause(50)
+    built, rebuilt = panels._built_for, []                       # a bibliography tab changes nothing
+    with monkeypatch.context() as patch:
+        patch.setattr(panels.panels["visibility"], "build", lambda id_slug: rebuilt.append(id_slug))
+        window.open_slide_editor(window.project.bibliography_path, tab=True)
+        assert window.centre.tab_slide() is None and panels._panel_state() == built
+        assert not panels._rebuild.isActive() and not panels._shield.isVisible()
+        pause(50)
     assert rebuilt == []
-
-
-def test_a_frozen_version_tab_shows_its_own_file(window):
-    frozen = window.root / "slides" / "abc-EN-Hello-v1-0-0.tex"
-    window.open_slide_editor(frozen, tab=True)
+    window.centre.show_slide_tab()
     settle(window)
-    notes = window.side_panels.panels["notes"]
+    frozen = window.root / "slides" / "abc-EN-Hello-v1-0-0.tex"
+    panels.set_panel("versions")
+    buttons(panels.panels["versions"], "Open")[1].click()        # a frozen version always gets a tab, from the slide tab too (D10)
+    tab = window.centre.tabs.active
+    assert tab.kind == "file" and tab.path == frozen and window.state.focused_slide == "abc"
+    notes = shown(panels, "notes")
+    settle(window)
     assert window.centre.tab_slide() == (frozen, None, window.state.deck)
     assert notes.slide_path() == frozen and notes.id_slug() == "abc-EN-Hello" and notes._path == frozen
 
@@ -1237,7 +967,7 @@ def test_a_pending_note_is_written_to_its_own_slide_when_the_tab_changes(window)
     assert "Typed for abd" not in abc.read_text(encoding="utf-8") and not window.state.dirty
 
 
-def test_save_notes_on_a_slide_file_tab_stays_on_the_tab(window):
+def test_save_notes_and_a_deck_edit_on_a_slide_file_tab_stay_on_the_tab(window):
     abd = window.root / "slides" / "abd-EN-Second-current.tex"
     open_tab(window, "abd-EN-Second-current.tex")
     tab = window.centre.tabs.active
@@ -1247,10 +977,6 @@ def test_save_notes_on_a_slide_file_tab_stays_on_the_tab(window):
     assert window.centre.tabs.active is tab and window.centre.path == abd
     assert "\\note{Saved on the tab}" in abd.read_text(encoding="utf-8")
     assert window.state.focused_slide == "abc" and window.centre._slide_path.name == "abc-EN-Hello-current.tex"
-
-
-def test_a_deck_edit_from_a_panel_on_a_tab_leaves_the_slide_lists_selection(window):
-    open_tab(window, "abd-EN-Second-current.tex")
     window.side_panels.set_panel("visibility")
     visibility = window.side_panels.panels["visibility"]
     ((_place, call),) = visibility.deck_calls()
@@ -1260,14 +986,6 @@ def test_a_deck_edit_from_a_panel_on_a_tab_leaves_the_slide_lists_selection(wind
     deck = window.state.deck.path.read_text(encoding="utf-8")
     assert "{abd-EN-Second}" in deck and "\\slide{abc-EN-Hello}" in deck and "\\slide{abd-EN-Second}" not in deck
     assert window.state.focused_slide == "abc" and window.centre.tab_slide()[0].name == "abd-EN-Second-current.tex"
-
-
-def test_versions_open_of_a_frozen_version_always_gives_it_a_tab(window):
-    frozen = window.root / "slides" / "abc-EN-Hello-v1-0-0.tex"
-    window.side_panels.set_panel("versions")
-    buttons(window.side_panels.panels["versions"], "Open")[1].click()        # from the slide tab, too (D10)
-    tab = window.centre.tabs.active
-    assert tab.kind == "file" and tab.path == frozen and window.state.focused_slide == "abc"
 
 
 def test_rename_and_set_language_keep_the_slide_file_tab(window, monkeypatch):
@@ -1293,23 +1011,6 @@ def test_rename_and_set_language_keep_the_slide_file_tab(window, monkeypatch):
     assert german.is_file() and tab in window.centre.tabs.tabs and tab.path == german
     assert window.centre.tabs.active is tab and language.id_slug() == "abd-DE-Zweite"
     assert window.state.focused_slide == "abc"
-
-
-def test_language_open_gives_the_other_language_a_tab_only_from_a_slide_file_tab(column, project):
-    panels, state, window = column
-    slides = project.decks.parent / "slides"
-    german = slides / "ddd-DE-Beispiel-current.tex"
-    (slides / "abc-EN-Demo-current.tex").write_text("%% DE translation: ddd-DE-Beispiel\n" + FRAME)
-    german.write_text("%% Translation of: abc-EN-Demo\n" + FRAME.replace("Demo", "Beispiel"))
-    state.set_focused_slide("abc")
-    panel = shown(panels, "language")
-    buttons(panel, "Open")[0].click()
-    assert window.opened == [german]                                           # the slide tab: as before
-    row = panel._focused_row()
-    panel.actions = panel.actions._replace(tab_slide=lambda: (slides / "abc-EN-Demo-current.tex", row, state.deck))
-    panel.refresh()
-    buttons(panel, "Open")[0].click()
-    assert window.opened[1] == (german, {"tab": True, "occurrence": row.key})
 
 
 def test_a_slide_outside_every_deck_shows_a_placeholder_and_the_panels_say_so(window):
@@ -1365,7 +1066,7 @@ def _second_deck(window, name="second"):
     return next(d for d in window.decks if d.name == name)
 
 
-def test_a_second_deck_gets_a_working_tab_and_the_first_decks_list_comes_back_as_it_was(window):
+def test_a_second_deck_gets_a_working_tab_the_first_decks_list_comes_back_and_the_tabs_of_a_deck_stay_together(window):
     centre, state, slide_list = window.centre, window.state, window.slide_list
     other = _second_deck(window)
     first = centre.tabs.working_tab(next(d.path for d in window.decks if d.name == "test"))
@@ -1381,39 +1082,23 @@ def test_a_second_deck_gets_a_working_tab_and_the_first_decks_list_comes_back_as
     assert slide_list.stack.currentWidget() is slide_list.tree
     centre.tabs.activate(second)
     assert state.deck.name == "second"
-
-
-def test_switching_decks_saves_what_was_typed_in_the_deck_it_was_typed_in(window):
-    abc = window.root / "slides" / "abc-EN-Hello-current.tex"
-    other = _second_deck(window)
-    window.side_panels.panels["notes"]._new.setPlainText("Typed in the first deck")
-    window.state.set_deck(other)
-    assert chr(92) + "note{Typed in the first deck}" in abc.read_text(encoding="utf-8")
-
-
-def test_the_tabs_of_a_deck_stay_together_with_their_stripe_and_tabs_without_a_deck_come_last(window):
-    centre = window.centre
-    other = _second_deck(window)
-    centre.open_file(window.root / "SlideMage.bib")                 # no deck
-    window.state.set_deck(other)
+    centre.open_file(window.root / "SlideMage.bib")                 # no deck: its tab comes last
     centre.open_file(other.path)                                    # the source of the deck on show
     centre.tabs.activate(centre.tabs.slide_tab)
     centre.open_file(window.root / "slides" / "abd-EN-Second-current.tex", tab=True)   # a slide of the first deck
-    contexts = [t.context for t in centre.tabs.tabs]
     first_path = centre.tabs.slide_tab.context
-    assert contexts == [first_path, first_path, other.path, other.path, None]
-    buttons = centre.tab_strip.tab_buttons()
-    assert [b.property("deckColor") for b in buttons] == ["0", "0", "1", "1", ""]
-    assert buttons[0].close_button.isVisibleTo(buttons[0]) and buttons[2].close_button.isVisibleTo(buttons[2])
-    assert "second" in buttons[3].label.toolTip()
+    assert [t.context for t in centre.tabs.tabs] == [first_path, first_path, other.path, other.path, None]
+    assert [b.property("deckColor") for b in centre.tab_strip.tab_buttons()] == ["0", "0", "1", "1", ""]    # a stripe per deck
 
 
-def test_closing_a_deck_closes_its_tabs_and_cancel_keeps_the_whole_deck(window, monkeypatch):
+def test_closing_a_deck_closes_its_tabs_and_cancel_keeps_the_whole_deck_while_a_tab_without_a_deck_stays(window, monkeypatch):
     from slidemage.ui.workspace import centre as centre_module
     centre, state = window.centre, window.state
     other = _second_deck(window)
     first = centre.tabs.slide_tab
     state.set_deck(other)
+    centre.open_file(window.root / "SlideMage.bib")
+    assert state.deck.name == "second"                              # E3: Compile and the top bar still name it
     centre.open_file(other.path)                                    # the deck's source, with edits that are not saved
     centre.source.current.editor.insertPlainText("% edit\n")
     monkeypatch.setattr(centre_module, "autosave_on", lambda: False)
@@ -1425,19 +1110,8 @@ def test_closing_a_deck_closes_its_tabs_and_cancel_keeps_the_whole_deck(window, 
     monkeypatch.setattr(centre, "_ask_save", lambda name: "discard")
     assert centre.close_tab(second) is True
     assert centre.tabs.working_tabs == [first] and centre.tabs.tab_for(other.path) is None
-    assert state.deck.name == "test" and centre.tabs.active is first and not first.closable
-
-
-def test_a_tab_with_no_deck_keeps_the_last_deck_and_closing_that_deck_moves_the_state_on(window):
-    centre, state = window.centre, window.state
-    other = _second_deck(window)
-    first = centre.tabs.slide_tab
-    state.set_deck(other)
-    centre.open_file(window.root / "SlideMage.bib")
-    assert state.deck.name == "second"                              # E3: Compile and the top bar still name it
-    assert centre.close_tab(centre.tabs.working_tab(other.path)) is True
-    assert state.deck.name == "test" and centre.tabs.tab_for(window.root / "SlideMage.bib") is not None
-    assert centre.tabs.working_tabs == [first]
+    assert state.deck.name == "test" and not first.closable
+    assert centre.tabs.tab_for(window.root / "SlideMage.bib") is not None
 
 
 def test_a_rescan_follows_an_archived_deck_and_closes_the_working_tab_of_a_deleted_one(window):

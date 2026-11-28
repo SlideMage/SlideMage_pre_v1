@@ -165,7 +165,7 @@ class DetailsPane(Surface):
             rename = Button("Rename…", "secondary", compact=True)
             rename.setToolTip("Change the slide's descriptive slug (the id and the language stay). "
                               "Rewrites every deck reference to match.")
-            rename.clicked.connect(self._rename)
+            rename.clicked.connect(lambda _checked=False: self._rename())
             grid.addWidget(rename, 4, 2)
         grid.setColumnStretch(1, 1)
         layout.addLayout(grid)
@@ -227,7 +227,7 @@ class DetailsPane(Surface):
         delete = Button("Delete slide…", "secondary")
         delete.setToolTip("Permanently delete the slide's file and its frozen versions, after checking "
                           "which decks still reference it.")
-        delete.clicked.connect(self._delete)
+        delete.clicked.connect(lambda _checked=False: self._delete())
         row.addWidget(duplicate)
         row.addWidget(delete)
         row.addStretch(1)
@@ -235,10 +235,11 @@ class DetailsPane(Surface):
 
     # -- actions on the slide's file -----------------------------------------------------
 
-    def _guard(self, title: str) -> bool:
+    def _guard(self, title: str, id_slug: Optional[str] = None) -> bool:
         """Whether the slide's file may be moved: not while the Source view
         holds edits of it that could not be saved."""
-        if self._is_dirty(self.current_path):
+        path = self.app.project.slides_dir / slide_language.current_name(id_slug) if id_slug else self.current_path
+        if self._is_dirty(path):
             QMessageBox.warning(self, title, SAVE_FIRST)
             return False
         return True
@@ -257,10 +258,18 @@ class DetailsPane(Surface):
         if warnings:
             QMessageBox.warning(self, title, "\n\n".join(warnings))
 
-    def _rename(self) -> None:
-        old = self._id_slug
+    def rename_slide(self, id_slug: str) -> None:
+        """Rename the slide `id_slug` (the Slide menu): the dialogs of the Rename button, for a slide not shown here."""
+        self._rename(id_slug)
+
+    def delete_slide(self, id_slug: str) -> None:
+        """Delete the slide `id_slug` (the Slide menu): the dialogs of the Delete slide button."""
+        self._delete(id_slug)
+
+    def _rename(self, id_slug: Optional[str] = None) -> None:
+        old = id_slug or self._id_slug
         _, _, current_slug = slide_rename.parse_id_slug(old, languages.project_languages(self.app.project).codes)
-        if not self._guard("Rename slide"):
+        if not self._guard("Rename slide", old):
             return
         slug, ok = QInputDialog.getText(
             self, "Rename slide",
@@ -302,9 +311,9 @@ class DetailsPane(Surface):
     def _duplicate(self) -> None:
         self.duplicate_requested.emit(self._id_slug)
 
-    def _delete(self) -> None:
-        id_slug = self._id_slug
-        if not self._guard("Delete slide"):
+    def _delete(self, id_slug: Optional[str] = None) -> None:
+        id_slug = id_slug or self._id_slug
+        if not self._guard("Delete slide", id_slug):
             return
         try:
             touched = slide_rename.paths_changed_by_delete(self.app.project, id_slug)

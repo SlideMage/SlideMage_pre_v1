@@ -5,8 +5,5 @@ from slidemage.ai.providers import parse_json_object
 
 
 def test_parse_json_object_tolerates_fences_think_blocks_and_prose():
-    assert parse_json_object('```json\n{"a": 1}\n```') == {"a": 1}
-    assert parse_json_object('<think>x</think>{"a": 1}') == {"a": 1}
-    assert parse_json_object('Sure! {"a": 1} done') == {"a": 1}
+    assert parse_json_object('<think>x</think>Sure!\n```json\n{"a": 1}\n```') == {"a": 1}
     assert parse_json_object("[1]") is None and parse_json_object("") is None
-

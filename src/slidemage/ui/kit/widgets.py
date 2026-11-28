@@ -29,6 +29,7 @@ except ImportError:
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QColorDialog,
     QDialog,
     QFrame,
     QGraphicsDropShadowEffect,
@@ -166,6 +167,20 @@ def show_problem(label: QLabel, text: str) -> None:
     label.setVisible(bool(text))
 
 
+class CurrentPageStack(QStackedWidget):
+    """A QStackedWidget whose size hints are those of the page on show only. Qt's own take the largest of all the pages,
+    hidden ones too, so one wide page (a theme form) kept a splitter around the stack from being dragged narrower for
+    as long as that page was open."""
+
+    def minimumSizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.minimumSizeHint().expandedTo(page.minimumSize()) if page is not None else super().minimumSizeHint()
+
+    def sizeHint(self) -> QSize:
+        page = self.currentWidget()
+        return page.sizeHint() if page is not None else super().sizeHint()
+
+
 class ResetSplitterHandle(QSplitterHandle):
     """Ask the owning splitter to restore its default sizes through its `reset_requested` signal."""
 
@@ -241,6 +256,13 @@ class _EnterPresses:
             self.click()
         else:
             super().keyPressEvent(event)
+
+
+def choose_color(parent, current: str | None = None, title: str = "Choose a color") -> QColor | None:
+    """The one color picker of the app (the theme form's swatches, the Color menu's "Custom color..."): Qt's dialog,
+    starting at `current` (any QColor name; white when None). None when cancelled."""
+    chosen = QColorDialog.getColor(QColor(current or "#ffffff"), parent, title)
+    return chosen if chosen.isValid() else None
 
 
 class ColorSwatchButton(QPushButton):
@@ -1137,17 +1159,17 @@ class PopoverMenu(Popover):
         self._flyout_watch.timeout.connect(self._watch_flyout)
 
     def add_item(self, key: str, text: str, *, meta: str = "", icon: str = "",
-                 tone: str = "", enabled: bool = True, swatch: str = "", detail: str = "") -> None:
+                 tone: str = "", enabled: bool = True, swatch: str = "", detail: str = "", tip: str = "") -> None:
         """tone "danger" colors the text as an error; `swatch` is a color ("#rrggbb")
-        shown as a small square before the text; `detail` is a muted second line."""
-        self._entries.append(("item", key, text, meta, icon, tone, enabled, swatch, detail))
+        shown as a small square before the text; `detail` is a muted second line; `tip` the row's hover text."""
+        self._entries.append(("item", key, text, meta, icon, tone, enabled, swatch, detail, tip))
 
     def add_submenu(self, key: str, text: str, build: Callable[[PopoverMenu], PopoverMenu], *,
-                    enabled: bool = True) -> None:
+                    enabled: bool = True, tip: str = "") -> None:
         """A row with a trailing ▸ that shows the flyout `build(this menu)` returns, filled with its items and
         titled `text`; `key` only tells the rows apart."""
         self._submenus[key] = (text, build)
-        self.add_item(key, text, meta="▸", enabled=enabled)
+        self.add_item(key, text, meta="▸", enabled=enabled, tip=tip)
 
     def add_header(self, text: str) -> None:
         self._entries.append(("header", text))
@@ -1179,7 +1201,7 @@ class PopoverMenu(Popover):
         index = next((i for i, e in enumerate(self._entries) if e[0] == "item" and e[1] == key), None)
         if index is None:
             return
-        self._entries[index:index + 1] = [("item", k, text, "", "", "", enabled, "", "")
+        self._entries[index:index + 1] = [("item", k, text, "", "", "", enabled, "", "", "")
                                           for k, text, enabled in items]
         if self.isVisible():
             current = self._rows[self._current].key if 0 <= self._current < len(self._rows) else ""
@@ -1243,8 +1265,10 @@ class PopoverMenu(Popover):
                 target.addWidget(sep)
                 target.addSpacing(5)
             else:
-                _, key, text, meta, icon, tone, enabled, swatch, detail = entry
+                _, key, text, meta, icon, tone, enabled, swatch, detail, tip = entry
                 row = MenuRow(key, text, meta, icon, tone, slot, swatch, detail, q.MENU_INDENT if under_heading else 0)
+                if tip:
+                    row.setToolTip(tip)
                 row.setEnabled(enabled)
                 row.setProperty("off", not enabled)
                 row.activated.connect(self._on_activated)

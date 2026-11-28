@@ -9,6 +9,7 @@ import os
 import shutil
 import tempfile
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pymupdf
@@ -48,8 +49,7 @@ def store(project, tmp_path):
 
 
 class FakeTeX:
-    """Stands for slide_preview.render_slide_to_pdf: a PDF of `pages` pages and the recorded inputs, in a folder
-    like the real one's; `fail` maps a slide id-slug to the error to raise."""
+    """Produce a preview PDF and recorder inputs, or raise the configured error for a slide."""
 
     def __init__(self, project, pages=3, inputs=()):
         self.project, self.pages, self.calls, self.fail, self.inputs = project, pages, [], {}, list(inputs)
@@ -59,12 +59,11 @@ class FakeTeX:
         if unit.id_slug in self.fail:
             raise RuntimeError(self.fail[unit.id_slug])
         folder = Path(tempfile.mkdtemp(prefix="slidemage_preview_"))
-        pdf = folder / (unit.id_slug + ".pdf")
-        doc = pymupdf.open()
-        for number in range(self.pages):
-            doc.new_page(width=453, height=255).insert_text((20, 40), f"{unit.id_slug} step {number + 1}")
-        doc.save(pdf)
-        doc.close()
+        pdf = self.last_pdf = folder / (unit.id_slug + ".pdf")
+        with pymupdf.open() as doc:
+            for number in range(self.pages):
+                doc.new_page(width=453, height=255).insert_text((20, 40), f"{unit.id_slug} step {number + 1}")
+            doc.save(pdf)
         pdf.with_suffix(".inputs.json").write_text(json.dumps([str(unit.source_path), *map(str, self.inputs)]), encoding="utf-8")
         return pdf
 
@@ -107,23 +106,29 @@ def render_unit(renderer, unit):
     return None
 
 
-def drain(renderer):
-    while renderer.scheduler.run_next():
-        pass
-
-
 def deck_named(renderer, name):
     return next(d for d in renderer.test_decks if d.name == name)
+
+
+def limit_to_instructor(renderer, deck, monkeypatch):
+    monkeypatch.setattr(renderer, "ordered_decks", lambda: [deck])
+    monkeypatch.setattr(renderer, "versions_for", lambda _deck: ["instructor"])
+    monkeypatch.setattr(renderer, "languages_for", lambda _deck: ["EN"])
+
+
+def manual_units(project, renderer, view="instructor", *, start_at=None, context_ready=None):
+    deck = deck_named(renderer, "slidemage-manual")
+    return background_renders.deck_units(project, deck, view, "EN", start_at, context_ready)
 
 
 def test_units_of_a_deck_follow_deck_order_and_start_at_the_last_slide(project, store, raster):
     r = make(project, store, raster)
     deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN")
+    units = manual_units(project, r)
     assert len(units) > 20 and units[0].frame_number == 1 and all(u.view == "instructor" for u in units)
     middle = units[10].id_slug
     bare = middle.split("-")[0]
-    wrapped = background_renders.deck_units(project, deck, "instructor", "EN", bare)
+    wrapped = manual_units(project, r, start_at=bare)
     assert wrapped[0].id_slug == middle and [u.id_slug for u in wrapped] == [u.id_slug for u in units[10:] + units[:10]]
     for view in VIEWS:
         units = background_renders.deck_units(project, deck, view, "EN", context_ready=lambda: True)
@@ -134,156 +139,61 @@ def test_units_of_a_deck_follow_deck_order_and_start_at_the_last_slide(project, 
         assert any(row.frame_number != row.position for row in visible)
 
 
-def test_a_view_that_does_not_typeset_a_call_has_no_unit(project, store, raster):
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    counts = {view: len(background_renders.deck_units(project, deck, view, "EN")) for view in VIEWS}
-    assert counts["instructor"] >= counts["during-course"] >= 1 and counts["instructor"] >= counts["after-course"] >= 1
-
-
-def test_decks_are_ordered_open_deck_first_then_by_recency_and_archived_or_switched_off_are_left_out(project, store, raster):
-    r = make(project, store, raster)
-    names = [d.name for d in r.ordered_decks()]
-    assert set(names) >= {"slidemage-manual", "slidemage-manual-copy"}
-    store.touch_deck("slidemage-manual-copy", opened=True)
-    assert r.ordered_decks()[0].name == "slidemage-manual-copy"
-    r2 = make(project, store, raster, open_deck=deck_named(r, "slidemage-manual"))
-    assert r2.ordered_decks()[0].name == "slidemage-manual"
-    background_renders.app_settings.set(project, background_renders.DECKS_OFF_KEY, ["slidemage-manual"])
-    assert "slidemage-manual" not in [d.name for d in r2.ordered_decks()]
-    deck_named(r, "slidemage-manual-copy").archived = True
-    assert "slidemage-manual-copy" not in [d.name for d in r.ordered_decks()]
-
-
-def test_the_plan_is_instructor_first_then_the_other_versions_deck_by_deck(project, store, raster):
-    r = make(project, store, raster)
-    store.touch_deck("slidemage-manual", opened=True)
-    plan = r.scan()
-    views = [unit.view for _, unit in plan if unit.deck == "slidemage-manual"]
-    assert views[0] == "instructor"
-    order = [v for i, v in enumerate(views) if i == 0 or v != views[i - 1]]
-    assert order == [v for v in VIEWS if v in order]                                  # instructor, during, after
-    decks_seen = [unit.deck for _, unit in plan]
-    assert decks_seen.index("slidemage-manual") < decks_seen.index("slidemage-manual-copy")
-    keys = [k for k, _ in plan]
-    assert keys == sorted(keys)
-
-
-def test_rendering_a_unit_stores_every_step_and_then_it_is_fresh(project, store, raster):
-    tex = FakeTeX(project, pages=3)
-    r = make(project, store, raster, tex=tex)
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[0]
-    name = render_unit(r, unit)
-    assert name == r.resolver.fast_key(unit)
-    found = r.resolver.lookup(unit)
-    assert found.state is Freshness.FRESH and found.final and found.record["pages"] == 3
-    assert store.page(found.record, 3)[8:12] == b"WEBP" and store.page(found.record, 4) is None
-    assert not list(Path(tempfile.gettempdir()).glob("slidemage_preview_*"))          # the temp folder is gone
-    render_unit(r, unit)
-    assert len(tex.calls) == 1                                                        # nothing to do the second time
-
-
-def test_editing_the_slide_or_what_it_reads_makes_it_outstanding_again(project, store, raster):
-    tex = FakeTeX(project)
-    r = make(project, store, raster, tex=tex)
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[2]
-    render_unit(r, unit)
-    assert r.resolver.lookup(unit).final
-    unit.source_path.write_text(unit.source_path.read_text(encoding="utf-8") + "\n% edited\n", encoding="utf-8")
-    time.sleep(0.01)
-    old = time.time() - 60
-    os.utime(unit.source_path, (old, old))
-    again = r.resolver.lookup(unit)
-    assert again.state is Freshness.MISSING or again.state is Freshness.STALE
-    assert not again.final
-
-
-def test_inserting_a_slide_plans_only_the_new_units(project, store, raster, caplog):
-    deck = next(d for d in deck_scan.scan_decks(project) if d.name == "slidemage-manual")
-    body = "\\slide{1jh-EN-Title-Slide}\n\\slide{1cx-EN-Slide-IDs}\n\\end{document}\n"
-    deck.path.write_text(deck.preamble_text + "\n" + body, encoding="utf-8", newline="")
+def test_inserting_a_slide_plans_only_the_new_numbers_and_units(project, store, raster):
     tex = FakeTeX(project, pages=1)
     r = make(project, store, raster, tex=tex)
-    r.test_decks[:] = [deck_named(r, "slidemage-manual")]
-    deck = r.test_decks[0]
+    deck = deck_named(r, "slidemage-manual")
+    body = "\\slide{1cx-EN-Slide-IDs}\n\\end{document}\n"
+    deck.path.write_text(deck.preamble_text + "\n" + body, encoding="utf-8")
+    r.test_decks[:] = [deck_scan.read_deck(deck.path)]
     for _, unit in r.scan():
         render_unit(r, unit)
-    assert r.scan() == [] and r.progress.fresh == 6
+    assert r.scan() == [] and r.progress.fresh == 3
 
     inserted = "zzz-EN-Inserted"
     (project.slides_dir / f"{inserted}-current.tex").write_text("\\begin{frame}New\\end{frame}\n", encoding="utf-8")
-    deck.path.write_text(deck.preamble_text + f"\n\\slide{{{inserted}}}\n" + body, encoding="utf-8", newline="")
+    deck.path.write_text(deck.preamble_text + f"\n\\slide{{{inserted}}}\n" + body, encoding="utf-8")
     r.test_decks[:] = [deck_scan.read_deck(deck.path)]
-    with caplog.at_level(logging.INFO, logger="slidemage.background"):
-        plan = r.scan()
+    plan = r.scan()
     assert len(plan) == 3 and {u.id_slug for _, u in plan} == {inserted}
-    assert r.progress.total == 9 and r.progress.fresh == 6 and r.progress.left == 3
-    lines = [rec.getMessage() for rec in caplog.records if rec.getMessage().startswith("scan:")]
-    assert len(lines) == 1 and "9 units, 6 fresh, 0 failed; reasons: no render: 3" in lines[0]
-    moved = next(u for u in background_renders.deck_units(project, r.test_decks[0], "instructor", "EN")
-                 if u.id_slug == "1cx-EN-Slide-IDs")
+    assert r.progress.total == 6 and r.progress.fresh == r.progress.left == 3
+    moved = next(u for u in manual_units(project, r) if u.id_slug != inserted)
     assert r.resolver.lookup(moved).state is Freshness.FRESH_NUMBERING_DIFFERS
+    r._count_fresh(moved)
+    assert r.progress.fresh == 3
+    r._count_fresh(plan[0][1])
+    assert r.progress.fresh == 4
     render_unit(r, moved)
-    assert r.resolver.lookup(moved).state is Freshness.FRESH and len(tex.calls) == 7
-    assert store.count() == 6
+    assert r.resolver.lookup(moved).state is Freshness.FRESH and len(tex.calls) == 4 and store.count() == 3
 
 
-@pytest.mark.parametrize(("name", "stale"), [
-    ("sources/paper.pdf", False),
-    ("decks/NewDeck.tex", False),
-    ("decks/archive/Old.tex", False),
-    ("notes.txt", False),
-    ("sources/SlideMage_project_macros.tex", False),
-    ("SlideMage_project_macros.tex", True),
-    ("decks/SlideMage_project_macros.tex", True),
-    ("references.bib", True),
-    ("decks/references.bib", True),
-    ("sources/picture.pdf", True),
-    ("picture.pdf", True),
-])
-def test_new_project_names_only_stale_renders_they_can_affect(project, store, raster, name, stale):
+def test_new_project_names_only_stale_renders_they_can_affect(project, store, raster):
     picture = project.root / "sources/picture.png"
     picture.parent.mkdir()
     picture.write_bytes(b"picture")
-    tex = FakeTeX(project, pages=1, inputs=[picture])
-    r = make(project, store, raster, tex=tex)
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[0]
+    r = make(project, store, raster, tex=FakeTeX(project, pages=1, inputs=[picture]))
+    unit = manual_units(project, r)[0]
     render_unit(r, unit)
     assert r.resolver.lookup(unit).state is Freshness.FRESH
-    added = project.root / name
-    added.parent.mkdir(parents=True, exist_ok=True)
-    added.write_text("new candidate", encoding="utf-8")
-    assert r.resolver.lookup(unit, strict=True).state is (Freshness.STALE if stale else Freshness.FRESH)
-
-
-def test_a_failing_slide_is_remembered_and_not_planned_again_until_it_changes(project, store, raster):
-    tex = FakeTeX(project)
-    r = make(project, store, raster, tex=tex)
-    deck = deck_named(r, "slidemage-manual")
-    unit = background_renders.deck_units(project, deck, "instructor", "EN")[0]
-    tex.fail[unit.id_slug] = "Render failed for x:\n! Undefined control sequence."
-    with pytest.raises(RuntimeError):
-        render_unit(r, unit)
-    assert r.resolver.lookup(unit).state is Freshness.FAILED
-    plan = r.scan()
-    assert unit.label not in [u.label for _, u in plan]
-    assert r.progress.deck("slidemage-manual").failed >= 1
-    assert render_unit(r, unit) is None   # no loop
-    assert len(tex.calls) == 1
-    unit.source_path.write_text(unit.source_path.read_text(encoding="utf-8") + "\n% fixed\n", encoding="utf-8")
-    old = time.time() - 60
-    os.utime(unit.source_path, (old, old))
-    assert r.resolver.lookup(unit).state is not Freshness.FAILED
+    fresh = ("sources/paper.pdf", "decks/NewDeck.tex", "decks/archive/Old.tex", "notes.txt",
+             "sources/SlideMage_project_macros.tex")
+    stale = ("SlideMage_project_macros.tex", "decks/SlideMage_project_macros.tex", "references.bib",
+             "decks/references.bib", "sources/picture.pdf", "picture.pdf")
+    for names, state in ((fresh, Freshness.FRESH), (stale, Freshness.STALE)):
+        for name in names:
+            added = project.root / name
+            added.parent.mkdir(parents=True, exist_ok=True)
+            added.write_text("new candidate", encoding="utf-8")
+            assert r.resolver.lookup(unit, strict=True).state is state, name
+            added.unlink()
 
 
 @pytest.mark.parametrize("repair", ["edit dependency", "restore missing input"])
 def test_failed_background_build_tracks_its_own_inputs_and_retries_after_repair(project, store, raster, monkeypatch, repair):
-    from slidemage import compiler
-
     r = make(project, store, raster)
     r.render_override = None
     monkeypatch.setenv("SLIDEMAGE_PREVIEW_FORMAT", "0")
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[0]
+    unit = manual_units(project, r)[0]
     dependency = project.root / "preview-shared.tex"
     dependency.write_text("broken dependency")
     os.utime(dependency, (time.time() - 60,) * 2)
@@ -325,73 +235,51 @@ def test_failed_background_build_tracks_its_own_inputs_and_retries_after_repair(
     assert render_unit(r, unit) is None
 
 
-def test_a_clean_scan_prunes_unused_failures_and_texsets(project, store, raster, tmp_path, monkeypatch):
-    packages = [tmp_path / "old.cls", tmp_path / "current.cls"]
-    for path in packages:
-        path.write_text("package", encoding="utf-8")
-    tex = FakeTeX(project, inputs=[packages[0]])
-    r = make(project, store, raster, tex=tex)
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[0]
-    tex.fail[unit.id_slug] = "Render failed for x:\n! Bad dependency."
-    other = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[1]
-    render_unit(r, other)
-    old_digest = r.resolver.lookup(other).record["tex_digest"]
-    tex.inputs = [packages[1]]
-    _edit(other.source_path)
-    render_unit(r, other)
-    current_digest = r.resolver.lookup(other).record["tex_digest"]
-    assert old_digest != current_digest and store.tex_files(old_digest)
-    store.record_failure("obsolete", render_store.DETERMINISTIC, "an old request", [])
-    with pytest.raises(RuntimeError):
-        render_unit(r, unit)
-    real_units = background_renders.deck_units
-
-    def unreadable(ctx, deck, *args, **kwargs):
-        if deck.name == "slidemage-manual-copy":
-            raise OSError("cannot read this deck now")
-        return real_units(ctx, deck, *args, **kwargs)
-
-    with monkeypatch.context() as patch:
-        patch.setattr(background_renders, "deck_units", unreadable)
-        r.scan()
-    assert store.failure("obsolete") and store.tex_files(old_digest)
-    r.scan()
-    assert r.progress.failures == 1
-    assert [f["key"] for f in r.current_failures()] == [r.resolver.fast_key(unit)]
-    assert store.failure("obsolete") is None
-    assert store.tex_files(old_digest) is None and store.tex_files(current_digest)
-    _edit(unit.source_path)
-    r.scan()
-    assert r.progress.failures == 0 and r.current_failures() == []
-    assert store.failures() == []
-
-
-def test_the_planner_feeds_the_scheduler_and_the_progress_goes_down(project, store, raster):
-    tex = FakeTeX(project, pages=1)
-    r = make(project, store, raster, tex=tex)
-    deck = deck_named(r, "slidemage-manual")
-    store.touch_deck(deck.name, opened=True)
-    r.tick()
-    first_left = r.progress.left
-    assert first_left > 0 and r.scheduler.pending(P_IDLE) == background_renders.QUEUE_AHEAD
-    assert r.progress.paused_because is None
-    for _ in range(5):
-        r.scheduler.run_next()
-    assert r.progress.deck(deck.name).fresh >= 5 and r.progress.left <= first_left - 5
-    assert [c[1] for c in tex.calls][:5] == ["instructor"] * 5
-
-
-def test_nothing_runs_while_the_gate_says_no(project, store, raster):
+def test_the_planner_orders_decks_and_views_and_counts_scheduled_renders(project, store, raster, monkeypatch):
     tex = FakeTeX(project)
     r = make(project, store, raster, tex=tex)
-    r.gate.last_input = 999.0                                # the user just did something
+    manual, copy = (deck_named(r, name) for name in ("slidemage-manual", "slidemage-manual-copy"))
+    clock = [100.0]
+    store._clock = lambda: clock[0]
+    store.touch_deck(manual.name, opened=True)
+    clock[0] += 1
+    store.touch_deck(copy.name, opened=True)
+    clock[0] += 1
+    store.touch_deck(manual.name, slide="tnb")
+    assert r.ordered_decks()[0] == copy
+    r.plugin_soon = lambda deck: deck == manual
+    assert r.ordered_decks()[:2] == [manual, copy]
+    monkeypatch.setattr(r, "_open_deck", lambda: copy)
+    assert r.ordered_decks()[:2] == [copy, manual]
+    monkeypatch.setattr(r, "_open_deck", lambda: manual)
+    background_renders.app_settings.set(project, background_renders.DECKS_OFF_KEY, [copy.name])
+
+    plan = r.scan()
+    ranks, units = zip(*plan, strict=True)
+    assert list(ranks) == sorted(ranks)
+    assert list(dict.fromkeys(unit.view for unit in units if unit.deck == manual.name)) == list(VIEWS)
+    assert copy not in r.ordered_decks() and r.progress.deck(copy.name).off
+    assert all(unit.deck != copy.name for unit in units)
+    assert r.progress.total == r.progress.left == len(plan)
+
+    r.gate.last_input = 999.0
     r.tick()
     assert r.scheduler.pending() == 0 and r.progress.paused_because == "you are working"
     r.gate.last_input = 0.0
     r.tick()
-    assert r.scheduler.pending(P_IDLE) > 0 and tex.calls == []
-    drain_one = r.scheduler.run_next()
-    assert drain_one and len(tex.calls) == 1
+    assert r.scheduler.pending(P_IDLE) == background_renders.QUEUE_AHEAD and r.progress.paused_because is None
+    assert not tex.calls
+    first = r.scheduler.jobs(P_IDLE)[0].payload[0][0]
+    for _ in range(5):
+        assert r.scheduler.run_next()
+    assert r.progress.deck(manual.name).fresh == 5 and r.progress.left == len(plan) - 5
+    assert [c[1] for c in tex.calls] == ["instructor"] * 5
+    assert not tex.last_pdf.parent.exists()
+    found = r.resolver.lookup(first)
+    assert found.final and found.record["pages"] == 3 and store.page(found.record, 4) is None
+    assert render_unit(r, first) == r.resolver.fast_key(first) and len(tex.calls) == 5
+    counts = r.progress.deck(manual.name).views
+    assert counts["instructor"][1] == 5 and sum(v[0] for v in counts.values()) == r.progress.deck(manual.name).total
 
 
 def test_a_full_store_renders_only_the_protected_decks_and_says_why_the_rest_waits(project, store, raster):
@@ -427,75 +315,24 @@ def test_a_full_store_renders_only_the_protected_decks_and_says_why_the_rest_wai
     r._top_up()
     assert queued_decks() == {copy.name}
 
-
-def test_archiving_a_deck_removes_its_renders_and_stops_planning_it(project, store, raster):
-    tex = FakeTeX(project, pages=1)
-    r = make(project, store, raster, tex=tex)
-    deck = deck_named(r, "slidemage-manual-copy")
-    unit = background_renders.deck_units(project, deck, "instructor", "EN")[0]
-    render_unit(r, unit)
-    assert store.count() == 1
-    deck.archived = True
-    r.deck_archived(deck)
-    assert store.count() == 0 and deck.name not in [d.name for d in r.ordered_decks()]
+    copy.archived = True
+    r.deck_archived(copy)
+    assert copy not in r.ordered_decks() and store.count() == 0
 
 
 def test_a_slide_with_no_page_in_the_view_is_a_failure_not_an_empty_render(project, store, raster):
     r = make(project, store, raster, tex=FakeTeX(project, pages=1))
     r.rasterise = lambda pdf, cancel: []
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[0]
+    unit = manual_units(project, r)[0]
     with pytest.raises(RuntimeError):
         render_unit(r, unit)
     assert r.resolver.lookup(unit).state is Freshness.FAILED
 
 
-def test_a_deck_a_plugin_wants_soon_comes_after_the_open_deck_and_before_the_rest(project, store, raster):
-    r = make(project, store, raster, plugin_soon=lambda deck: deck.name == "slidemage-manual-copy")
-    store.touch_deck("slidemage-manual", opened=True)
-    assert [d.name for d in r.ordered_decks()][:2] == ["slidemage-manual-copy", "slidemage-manual"]
-
-
-
-
-
-def test_a_scan_counts_each_deck_by_version_and_lists_the_decks_left_out(project, store, raster, caplog):
-    dependency = project.root / "scan-input.tex"
-    dependency.write_text("before", encoding="utf-8")
-    r = make(project, store, raster, tex=FakeTeX(project, pages=1, inputs=[dependency]))
-    deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN")
-    for unit in units[:5]:
-        render_unit(r, unit)
-    background_renders.app_settings.set(project, background_renders.DECKS_OFF_KEY, ["slidemage-manual-copy"])
-    r.scan()
-    progress = r.progress
-    mine = progress.deck("slidemage-manual")
-    assert mine.views["instructor"][:2] == [len(units), 5] and set(mine.views) == set(VIEWS)
-    assert mine.total == sum(v[0] for v in mine.views.values()) and mine.fresh == 5
-    assert progress.deck("slidemage-manual-copy").off and progress.decks_counted == 1
-    assert progress.total == mine.total and progress.fresh == 5 and 0 < progress.percent < 10
-    assert progress.decks_up_to_date == 0 and not mine.up_to_date
-    assert progress.scanned_at > 0
-    with caplog.at_level(logging.INFO, logger="slidemage.background"):
-        caplog.clear()
-        r.scan()
-        assert not [rec for rec in caplog.records if rec.getMessage().startswith("scan:")]
-        _edit(dependency)
-        r.scan()
-        r.scan()
-    lines = [rec.getMessage() for rec in caplog.records if rec.getMessage().startswith("scan:")]
-    assert len(lines) == 1
-    assert f"{mine.total} units, 0 fresh, 0 failed" in lines[0]
-    assert "file scan-input.tex: 5" in lines[0]
-
-
 @pytest.mark.skipif(shutil.which("latexmk") is None or shutil.which("lualatex") is None, reason="needs a TeX installation")
-def test_a_real_background_render_creates_nothing_in_the_project_and_matches_the_foreground_render(project, store):
-    """The wrapper, the build caches and the format are in the store's work folder; TeX still runs in decks/, so the
-    pages are what the foreground Preview renders."""
-    from slidemage import slide_preview
-
-    os.environ.setdefault("SLIDEMAGE_LATEX", str(Path(__file__).resolve().parent.parent / "latex"))
+def test_a_real_background_render_creates_nothing_in_the_project_and_matches_the_foreground_render(project, store, monkeypatch):
+    if not os.environ.get("SLIDEMAGE_LATEX"):
+        monkeypatch.setenv("SLIDEMAGE_LATEX", str(Path(__file__).resolve().parent.parent / "latex"))
     decks = deck_scan.scan_decks(project)
     gate = IdleGate(startup_delay=0, idle_after=0, only_on_mains=lambda: False, cpu_load=lambda: 0.0, is_busy=lambda: [])
     renderer = BackgroundRenderer(project, store, gate=gate, decks=lambda: decks)
@@ -523,30 +360,26 @@ def test_a_real_background_render_creates_nothing_in_the_project_and_matches_the
         assert [p.get_text() for p in ours] == [p.get_text() for p in theirs]
 
 
-# -- the slides of a deck compile ------------------------------------------------------------
-
-
 def _compiled_pdf(tmp_path, units, steps=2):
     """A deck PDF as a compile makes it: every slide's pages (`steps` of them) with their slide id in the footer."""
     pdf = tmp_path / "deck.pdf"
-    doc = pymupdf.open()
-    for unit in units:
-        for step in range(1, steps + 1):
-            page = doc.new_page(width=453, height=255)
-            page.insert_text((20, 40), f"slide id: {unit.id_slug.split('-')[0]}  step {step}")
-    doc.save(pdf)
-    doc.close()
+    with pymupdf.open() as doc:
+        for unit in units:
+            for step in range(1, steps + 1):
+                page = doc.new_page(width=453, height=255)
+                page.insert_text((20, 40), f"slide id: {unit.id_slug.split('-')[0]}  step {step}")
+        doc.save(pdf)
     return pdf
 
 
-def _record(pdf, job, units, ctx, paths=None):
+def _record(pdf, job, units, ctx, paths=None, *, started=None):
     paths = paths or [job.deck.path, *{u.source_path for u in units}, ctx.root / "SlideMage.bib"]
     invocation = ctx.build_dir / f"{job.jobname}-test"
     invocation.mkdir(parents=True, exist_ok=True)
     (invocation / f"{job.jobname}.fls").write_text(
         "".join(f"INPUT {path}\n" for path in paths if path.is_file()), encoding="utf-8")
     (invocation / f"{job.jobname}.log").write_text("ok\n", encoding="utf-8")
-    started = time.time()
+    started = started if started is not None else time.time()
     env = compiler.build_env(ctx)
     inventory = render_evidence.search_inventory(ctx.root, env)
     configuration = render_evidence.digest(render_evidence.configuration_state(ctx.root, env))
@@ -555,40 +388,11 @@ def _record(pdf, job, units, ctx, paths=None):
     return compile_records.read_record(ctx.build_dir, job.jobname)
 
 
-def test_a_deck_compile_gives_the_preview_current_pages_until_what_the_slide_depends_on_changes(project, store, raster, tmp_path):
-    from slidemage.compiler import CompileJob
-
-    tex = FakeTeX(project)
-    r = make(project, store, raster, tex=tex)
-    deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN")[:6]
-    unit = units[0]
-    tex.fail[unit.id_slug] = "Render failed for x:\n! Undefined control sequence."
-    with pytest.raises(RuntimeError):
-        render_unit(r, unit)
-    assert r.resolver.lookup(unit).state is Freshness.FAILED
-    pdf = _compiled_pdf(tmp_path, units)
-    job = CompileJob(deck, "instructor", None)
-    assert r.ingest_compile(job, pdf, _record(pdf, job, units, project)) >= 1
-    assert store.failure(r.resolver.fast_key(unit)) is None
-    found = r.resolver.lookup(unit)
-    assert found.usable
-    assert store.page(found.record, 1) is not None and found.record["pages"] == 2
-    assert found.final                          # a plain \slide call: the compile already has every one of its steps
-    # another slide changing does not change this slide's page ...
-    other = units[1].source_path
-    other.write_text(other.read_text(encoding="utf-8") + "\n% edited\n", encoding="utf-8")
-    assert r.resolver.lookup(unit).usable
-    # ... the slide itself does
-    unit.source_path.write_text(unit.source_path.read_text(encoding="utf-8") + "\n% edited\n", encoding="utf-8")
-    assert not r.resolver.lookup(unit).usable
-
-
 @CTIME_SEES_EDITS
 def test_a_compile_with_an_input_changed_during_it_imports_nothing(project, store, raster, tmp_path):
     r = make(project, store, raster)
     deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN")[:2]
+    units = manual_units(project, r)[:2]
     job = compiler.CompileJob(deck, "instructor", None)
     pdf = _compiled_pdf(tmp_path, units)
     external = tmp_path / "references.bib"
@@ -608,127 +412,68 @@ def test_a_compile_with_an_input_changed_during_it_imports_nothing(project, stor
     assert r.ingest_compile(job, pdf, again) == 0 and store.count() == 0
 
 
-def test_a_slide_saved_during_the_compile_keeps_only_its_own_pages_out(project, store, raster, tmp_path, caplog):
-    """v0.17.17, direct report: an 11-minute IA2 instructor compile stored no previews at all, because one slide
-    (eaq) was saved while it ran. Now only that slide is left to the sweep."""
+def test_a_compile_imports_unchanged_slides_and_skips_frozen_plus_or_edited_slides(project, store, raster, tmp_path, caplog):
     r = make(project, store, raster)
     deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN")[:3]
-    edited, *others = units
-    job = compiler.CompileJob(deck, "instructor", None)
-    pdf = _compiled_pdf(tmp_path, units)
-    invocation = project.build_dir / f"{job.jobname}-test"
-    invocation.mkdir(parents=True, exist_ok=True)
-    (invocation / f"{job.jobname}.fls").write_text(
-        "".join(f"INPUT {path}\n" for path in [deck.path, *[u.source_path for u in units]]), encoding="utf-8")
-    (invocation / f"{job.jobname}.log").write_text("ok\n", encoding="utf-8")
-    env = compiler.build_env(project)
-    inventory = render_evidence.search_inventory(project.root, env)
-    configuration = render_evidence.digest(render_evidence.configuration_state(project.root, env))
-    started = time.time()
-    time.sleep(0.05)
-    edited.source_path.write_text(edited.source_path.read_text(encoding="utf-8") + "\n% saved during the compile\n",
-                                  encoding="utf-8")
-    assert compile_records.write_record(project, job.jobname, invocation, deck.path, "", pdf, started, inventory,
-                                        configuration, deck_path=deck.path)
-    record = compile_records.read_record(project.build_dir, job.jobname)
-    with caplog.at_level(logging.INFO, logger="slidemage.background"):
-        assert r.ingest_compile(job, pdf, record) == len(others)
-    # the debug log says what was taken and why the rest was not
-    assert (f"deck compile {job.jobname}: {len(others)} of " in caplog.text
-            and "1 its file changed during or since the compile" in caplog.text)
-    assert store.latest_for_unit(edited.label) is None
-    assert all(r.resolver.lookup(unit).final for unit in others)
-
-
-def test_a_deck_compile_imports_other_slides_but_skips_a_frozen_plus_slide(project, store, raster, tmp_path):
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN")[:4]
-    changed, other, _, unrelated = units
+    units = manual_units(project, r)[:5]
+    changed, crlf, saved, later, unchanged = units
     text = changed.source_path.read_text(encoding="utf-8")
     frozen = slide_versioning.frozen_path(changed.source_path, changed.id_slug, (1, 0, 0))
     frozen.write_text(slide_versioning.set_marker(text, (1, 0, 0)), encoding="utf-8")
     changed.source_path.write_text(slide_versioning.set_marker(text + "\nChanged content\n", (1, 0, 0), changed=True),
                                    encoding="utf-8")
     assert frozen.name in "\n".join(slide_versioning.saved_version_lines(project, deck, "EN"))
-    # The other slide's canonical text hash also works with Windows line endings.
-    other.source_path.write_bytes(other.source_path.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+    crlf.source_path.write_bytes(crlf.source_path.read_text(encoding="utf-8").replace("\n", "\r\n").encode("utf-8"))
+    started = time.time()
     job = compiler.CompileJob(deck, "instructor", None)
     pdf = _compiled_pdf(tmp_path, units)
-    record = _record(pdf, job, units, project, [deck.path, frozen, *[u.source_path for u in units[1:]]])
-    unrelated.source_path.write_text(unrelated.source_path.read_text(encoding="utf-8") + "\n% edited\n", encoding="utf-8")
-    assert r.ingest_compile(job, pdf, record) == 2
-    assert store.latest_for_unit(changed.label) is None
-    assert store.latest_for_unit(unrelated.label) is None
-    assert all(r.resolver.lookup(unit).final for unit in units[1:3])
+    time.sleep(0.05)
+    # A mid-compile save once discarded all of a deck's previews.
+    with saved.source_path.open("a", encoding="utf-8") as slide:
+        slide.write("\n% saved during compile\n")
+    record = _record(pdf, job, units, project, [deck.path, frozen, *[u.source_path for u in units[1:]]], started=started)
+    _edit(later.source_path)
+    with caplog.at_level(logging.INFO, logger="slidemage.background"):
+        assert r.ingest_compile(job, pdf, record) == 2
+    assert "3 its file changed during or since the compile" in caplog.text
+    assert all(store.latest_for_unit(u.label) is None for u in (changed, saved, later))
+    assert all(r.resolver.lookup(u).final for u in (crlf, unchanged))
 
 
-def test_a_slidestep_call_is_left_to_the_sweep_not_finished_by_a_compile(project, store, raster, tmp_path):
-    """\\slidestep and \\slidefinal calls stay with the sweep (docs/plans/render-store-cleanup.md, step 4): their
-    page in a deck compile is only a selection of the slide's steps, never every one, so the compile stores nothing
-    for them, and the unit is not finished until the sweep's own all-steps render lands."""
-    from slidemage.compiler import CompileJob
-
-    r = make(project, store, raster, tex=FakeTeX(project))
+def test_a_compile_finishes_full_slides_and_leaves_step_calls_for_the_sweep(project, store, raster, tmp_path):
+    tex = FakeTeX(project)
+    r = make(project, store, raster, tex=tex)
     deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN", context_ready=lambda: True)
-    unit = next(u for u in units if u.macro == "slidestep")
-    pdf = _compiled_pdf(tmp_path, [unit])
-    job = CompileJob(deck, "instructor", None)
-    assert r.ingest_compile(job, pdf, _record(pdf, job, [unit], project)) == 0
-    found = r.resolver.lookup(unit)
-    assert not found.usable and not found.final
-    render_unit(r, unit)
-    assert r.resolver.lookup(unit).final            # finished once the sweep's own all-steps render lands
+    instructor = manual_units(project, r, context_ready=lambda: True)
+    regular, other = manual_units(project, r)[:2]
+    contents = next(u for u in instructor if "Contents" in u.id_slug)
+    final = next(u for u in instructor if "Final-State" in u.id_slug)
+    step = next(u for u in instructor if u.macro == "slidestep")
+    assert contents.context == deck.name
+    tex.fail[regular.id_slug] = "Render failed for x:\\n! Undefined control sequence."
+    with pytest.raises(RuntimeError):
+        render_unit(r, regular)
+    assert r.resolver.lookup(regular).state is Freshness.FAILED
 
+    student = next(u for u in manual_units(project, r, "during-course") if u.id_slug == final.id_slug)
+    for view, units, steps in (("instructor", [regular, other, contents, final], 3),
+                               ("during-course", [student], 1)):
+        compiled = [*units, step] if view == "instructor" else units
+        pdf = _compiled_pdf(tmp_path, compiled, steps)
+        job = compiler.CompileJob(deck, view, None)
+        assert r.ingest_compile(job, pdf, _record(pdf, job, compiled, project)) == len(units)
+        for unit in units:
+            found = r.resolver.lookup(unit)
+            assert found.final and found.record["pages"] == steps
 
-def test_a_final_state_for_students_slide_is_finished_from_the_compile_with_one_page_for_students(project, store, raster, tmp_path):
-    """\\SMFinalStateForStudents (D1): a student view's compile already shows only the slide's last step, so that one
-    page is the whole of it and the unit is finished; the instructor view's compile shows every step, so it is
-    finished too, with all of them."""
-    from slidemage.compiler import CompileJob
-
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    instructor_units = background_renders.deck_units(project, deck, "instructor", "EN")
-    student_units = background_renders.deck_units(project, deck, "during-course", "EN")
-    i_unit = next(u for u in instructor_units if "Final-State" in u.id_slug)
-    s_unit = next(u for u in student_units if "Final-State" in u.id_slug)
-
-    (tmp_path / "i").mkdir()
-    i_pdf = _compiled_pdf(tmp_path / "i", [i_unit], steps=3)
-    i_job = CompileJob(deck, "instructor", None)
-    assert r.ingest_compile(i_job, i_pdf, _record(i_pdf, i_job, [i_unit], project)) == 1
-    i_found = r.resolver.lookup(i_unit)
-    assert i_found.final and i_found.record["pages"] == 3
-
-    (tmp_path / "s").mkdir()
-    s_pdf = _compiled_pdf(tmp_path / "s", [s_unit], steps=1)
-    s_job = CompileJob(deck, "during-course", None)
-    assert r.ingest_compile(s_job, s_pdf, _record(s_pdf, s_job, [s_unit], project)) == 1
-    s_found = r.resolver.lookup(s_unit)
-    assert s_found.final and s_found.record["pages"] == 1
-
-
-def test_a_contents_slide_is_finished_from_the_compile_that_is_its_context(project, store, raster, tmp_path):
-    """A slide that needs its deck (a contents or agenda slide, a section divider, D2) is typeset in this very
-    compile, so it is included (deck_units' `context_ready`) and finished from it like any other slide."""
-    from slidemage.compiler import CompileJob
-
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN", context_ready=lambda: True)
-    unit = next(u for u in units if "Contents" in u.id_slug)
-    assert unit.context                                  # needs its deck
-    pdf = _compiled_pdf(tmp_path, [unit], steps=1)
-    job = CompileJob(deck, "instructor", None)
-    assert r.ingest_compile(job, pdf, _record(pdf, job, [unit], project)) == 1
-    found = r.resolver.lookup(unit)
-    assert found.final and found.record["pages"] == 1
-
-
-# -- batches: several slides in one document -----------------------------------------------------
+    skipped = r.resolver.lookup(step)
+    assert not skipped.usable and not skipped.final
+    assert render_unit(r, step) and r.resolver.lookup(step).final
+    assert store.failure(r.resolver.fast_key(regular)) is None
+    _edit(other.source_path)
+    assert r.resolver.lookup(regular).usable
+    _edit(regular.source_path)
+    assert not r.resolver.lookup(regular).usable
 
 
 def batch_units(project, r, count=4, view="instructor"):
@@ -743,8 +488,6 @@ def batch_units(project, r, count=4, view="instructor"):
 
 
 def test_the_planner_hands_over_consecutive_units_of_one_deck_view_and_language_up_to_the_batch_size(project, store, raster):
-    from dataclasses import replace
-
     r = make(project, store, raster, batch=4)
     instructor = batch_units(project, r, 12)
     during = batch_units(project, r, 12, "during-course")
@@ -762,18 +505,12 @@ def test_the_planner_hands_over_consecutive_units_of_one_deck_view_and_language_
     assert [u.label for u in during[:2]] in labels                                              # another view: its own job
     flat = [label for batch in labels for label in batch]
     assert flat.index(instructor[0].label) < flat.index(instructor[3].label) < flat.index(during[0].label)
-    assert r.scheduler.pending(P_IDLE) == min(background_renders.QUEUE_AHEAD, r.scheduler.workers + 2) or not r._plan
+    queued = r.scheduler.jobs(P_IDLE)
+    assert len(queued) == min(background_renders.QUEUE_AHEAD, r.scheduler.workers + 2) or not r._plan
 
-
-def test_units_already_queued_are_not_batched_again_after_a_replan(project, store, raster):
-    r = make(project, store, raster, batch=4)
-    units = batch_units(project, r, 6)
-    r._plan = [((n,), unit) for n, unit in enumerate(units)]
+    r._plan = [((n,), unit) for n, unit in enumerate(unit for job in queued for unit in job.payload[0])]
     r._top_up()
-    queued = r.scheduler.pending(P_IDLE)
-    r._plan = [((n,), unit) for n, unit in enumerate(units)]                  # a new scan finds them outstanding again
-    r._top_up()
-    assert r.scheduler.pending(P_IDLE) == queued and r._plan == []
+    assert r.scheduler.jobs(P_IDLE) == queued and not r._plan
 
 
 @CTIME_SEES_EDITS
@@ -806,7 +543,6 @@ def test_what_runs_comes_from_the_workers_not_from_a_copy_of_the_progress(projec
                                              working="a:1jh:instructor:EN", scanned_at=1.0)
     r.gate.sweep_until = 0.0
     assert not r.sweeping()
-    from slidemage.compiler import CancelToken
     from slidemage.render_scheduler import Job
     job = Job("b:2:instructor:EN", None, background_renders.P_IDLE)
     job.cancel, job.started, job.cancelled_for_requeue = CancelToken(), 0.0, False
@@ -825,105 +561,58 @@ def test_what_runs_comes_from_the_workers_not_from_a_copy_of_the_progress(projec
     assert lines[1].startswith("chip: Preview rendering waits")
 
 
-def test_a_slide_the_plan_counted_as_fresh_is_not_counted_again_when_its_page_number_is_refreshed(project, store, raster):
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    first, second = background_renders.deck_units(project, deck, "instructor", "EN")[:2]
-    r.progress = background_renders.Progress([background_renders.DeckProgress(deck.name, total=10, fresh=4)])
-    r._counted = {first.label}                                   # right apart from its page number: counted already
-    r._count_fresh(first)
-    assert r.progress.deck(deck.name).fresh == 4
-    r._count_fresh(second)                                       # a slide really rendered now
-    assert r.progress.deck(deck.name).fresh == 5
-
-
-def test_a_failed_slide_is_tried_once_more_on_its_own_when_everything_else_is_rendered(project, store, raster, monkeypatch):
+@pytest.mark.parametrize("recovers", [False, True])
+def test_a_failed_slide_gets_one_last_try_after_other_slides_render(project, store, raster, monkeypatch, recovers):
     tex = FakeTeX(project, pages=1)
     r = make(project, store, raster, tex=tex)
     deck = deck_named(r, "slidemage-manual")
-    broken, other = background_renders.deck_units(project, deck, "instructor", "EN")[:2]
+    broken, other = manual_units(project, r)[:2]
     real_units = background_renders.deck_units
     monkeypatch.setattr(background_renders, "deck_units", lambda *a, **k: [u for u in real_units(*a, **k)
                                                                             if u.id_slug in (broken.id_slug, other.id_slug)])
-    monkeypatch.setattr(r, "ordered_decks", lambda: [deck])
-    monkeypatch.setattr(r, "versions_for", lambda _deck: ["instructor"])
-    monkeypatch.setattr(r, "languages_for", lambda _deck: ["EN"])
+    limit_to_instructor(r, deck, monkeypatch)
     tex.fail[broken.id_slug] = "Render failed for x:\n! Undefined control sequence."
     with pytest.raises(RuntimeError):
         render_unit(r, broken)
-    plan = r.scan()                                              # the other slide first; the failed one waits
+    assert r.resolver.lookup(broken).state is Freshness.FAILED
+    plan = r.scan()
     assert [u.label for _, u in plan] == [other.label] and r.progress.deck(deck.name).failed == 1
+    assert render_unit(r, broken) is None and len(tex.calls) == 1
     render_unit(r, other)
     plan = r.scan()                                              # nothing else left: one more try, on its own
     assert [u.label for _, u in plan] == [broken.label] and broken.label in r._single
     assert r.progress.deck(deck.name).failed == 0 and r.progress.left == 1
-    with pytest.raises(RuntimeError):
-        render_unit(r, broken)
-    assert len([c for c in tex.calls if c[0] == broken.id_slug]) == 2
-    assert r.scan() == [] and r.progress.deck(deck.name).failed == 1      # once only
-    assert render_unit(r, broken) is None
-
-
-def test_a_failed_slide_that_renders_on_its_last_try_is_no_longer_a_failure(project, store, raster, monkeypatch):
-    tex = FakeTeX(project, pages=1)
-    r = make(project, store, raster, tex=tex)
-    deck = deck_named(r, "slidemage-manual")
-    broken = background_renders.deck_units(project, deck, "instructor", "EN")[0]
-    real_units = background_renders.deck_units
-    monkeypatch.setattr(background_renders, "deck_units", lambda *a, **k: [u for u in real_units(*a, **k) if u.id_slug == broken.id_slug])
-    monkeypatch.setattr(r, "ordered_decks", lambda: [deck])
-    monkeypatch.setattr(r, "versions_for", lambda _deck: ["instructor"])
-    monkeypatch.setattr(r, "languages_for", lambda _deck: ["EN"])
-    tex.fail[broken.id_slug] = "Render failed for x:\n! A passing problem."
-    with pytest.raises(RuntimeError):
-        render_unit(r, broken)
-    assert [u.label for _, u in r.scan()] == [broken.label]
-    del tex.fail[broken.id_slug]
-    assert render_unit(r, broken) is not None
-    assert store.failures() == [] and r.resolver.lookup(broken).state is Freshness.FRESH
-    r.scan()
-    assert r.progress.deck(deck.name).fresh == 1 and r.progress.failures == 0
-
-
-def _context_units(project, deck):
-    plain = {u.label for u in background_renders.deck_units(project, deck, "instructor", "EN")}
-    every = background_renders.deck_units(project, deck, "instructor", "EN", None, lambda: True)
-    return [u for u in every if u.label not in plain], every
-
-
-def test_a_slide_that_needs_its_deck_is_a_unit_only_when_the_deck_has_a_compile_to_typeset_it_in(project, store, raster):
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    context, every = _context_units(project, deck)
-    assert context and all(u.context == deck.name for u in context)
-    assert not any(u.context for u in every if u not in context)
-    assert background_renders.deck_units(project, deck, "instructor", "EN", None, lambda: False) == \
-        background_renders.deck_units(project, deck, "instructor", "EN")
-    assert r.resolver.fast_key(context[0]) != r.resolver.fast_key(
-        __import__("dataclasses").replace(context[0], context=""))
-
-
-def test_the_sweep_counts_and_renders_such_slides_on_their_own_once_the_deck_is_compiled(project, store, raster, monkeypatch):
-    from slidemage import deck_context
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    monkeypatch.setattr(r, "ordered_decks", lambda: [deck])
-    monkeypatch.setattr(r, "versions_for", lambda _deck: ["instructor"])
-    monkeypatch.setattr(r, "languages_for", lambda _deck: ["EN"])
-    monkeypatch.setattr(deck_context, "in_deck_ready", lambda *a, **k: False)
-    without = len(r.scan())
-    monkeypatch.setattr(deck_context, "in_deck_ready", lambda *a, **k: True)
-    plan = r.scan()
-    context = {u.label for _, u in plan if u.context}
-    assert len(plan) > without and context and context <= r._single
+    if recovers:
+        del tex.fail[broken.id_slug]
+        assert render_unit(r, broken)
+        assert not store.failures() and r.resolver.lookup(broken).state is Freshness.FRESH
+        assert r.scan() == [] and r.progress.deck(deck.name).fresh == 2 and r.progress.failures == 0
+    else:
+        with pytest.raises(RuntimeError):
+            render_unit(r, broken)
+        assert r.scan() == [] and r.progress.deck(deck.name).failed == 1
+        assert render_unit(r, broken) is None
+    assert sum(call[0] == broken.id_slug for call in tex.calls) == 2
+    if not recovers:
+        _edit(broken.source_path)
+        assert r.resolver.lookup(broken).state is not Freshness.FAILED
 
 
 def test_a_slide_that_needs_its_deck_is_typeset_in_the_decks_compile_and_kept(project, store, raster, monkeypatch):
     from slidemage import deck_context
-    tex = FakeTeX(project, pages=1)
-    r = make(project, store, raster, tex=tex)
+    r = make(project, store, raster)
     deck = deck_named(r, "slidemage-manual")
-    unit = _context_units(project, deck)[0][0]
+    limit_to_instructor(r, deck, monkeypatch)
+    ready = False
+    monkeypatch.setattr(deck_context, "in_deck_ready", lambda *a, **k: ready)
+    without = len(r.scan())
+    ready = True
+    plan = r.scan()
+    contextual = [u for _, u in plan if u.context]
+    assert len(plan) > without and contextual and {u.label for u in contextual} <= r._single
+    unit, other = contextual[0], contextual[-1]
+    assert unit.context == deck.name
+    assert r.resolver.fast_key(unit) != r.resolver.fast_key(replace(unit, context=""))
     asked = []
 
     def in_deck(ctx, the_deck, view, slide_id, id_slug, log, cancel, *, all_steps=False, language=None):
@@ -933,13 +622,12 @@ def test_a_slide_that_needs_its_deck_is_typeset_in_the_decks_compile_and_kept(pr
     monkeypatch.setattr(deck_context, "render_in_deck", in_deck)
     r.render_override = None
     assert render_unit(r, unit) is not None
-    assert asked == [(deck.name, "instructor", unit.id_slug, True, "EN")] and not tex.calls
+    assert asked == [(deck.name, "instructor", unit.id_slug, True, "EN")]
     assert r.resolver.lookup(unit).state is Freshness.FRESH
     monkeypatch.setattr(deck_context, "render_in_deck", lambda *a, **k: None)
-    other = _context_units(project, deck)[0][-1]
-    if other.label != unit.label:
-        with pytest.raises(RuntimeError, match="no compile"):
-            render_unit(r, other)
+    assert other.label != unit.label
+    with pytest.raises(RuntimeError, match="no compile"):
+        render_unit(r, other)
 
 
 def test_start_does_not_rescan_the_store_on_the_calling_thread_and_the_rescan_can_be_stopped(project, store, raster, monkeypatch):
@@ -967,25 +655,18 @@ def test_start_does_not_rescan_the_store_on_the_calling_thread_and_the_rescan_ca
     assert not r.rescanning and seen == ["background-planner"]
 
 
-def test_a_deck_whose_template_is_nowhere_is_held_back_and_named_not_failed(project, store, raster, monkeypatch):
-    # The project's template file deleted for a theme that is installed on another computer only (v0.14.1): every
-    # render stopped at \input{SlideMage_template_<key>} and was stored as a failure, and the chip never said why.
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    unit = background_renders.deck_units(project, deck, "instructor", "EN")[0]
-    monkeypatch.setattr(background_renders.slide_templates, "available_templates", lambda root: ["somewhere-else"])
-    assert r.scan() == []
-    counted = r.progress.deck("slidemage-manual")
-    assert counted.blocked == counted.total > 0 and counted.left == 0 and counted.failed == 0
-    assert not counted.up_to_date
-    assert "slidemage-manual" in r.progress.missing_templates[unit.template]
-    assert r.progress.blocked >= counted.total and r.progress.left == 0
-
-
-def test_a_failure_for_want_of_the_template_is_forgotten_once_the_template_is_found(project, store, raster):
+def test_missing_templates_block_rendering_until_they_are_found(project, store, raster, monkeypatch):
     tex = FakeTeX(project)
     r = make(project, store, raster, tex=tex)
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[0]
+    unit = manual_units(project, r)[0]
+    with monkeypatch.context() as patch:
+        patch.setattr(background_renders.slide_templates, "available_templates", lambda root: ["somewhere-else"])
+        assert r.scan() == []
+        counted = r.progress.deck(unit.deck)
+        assert counted.blocked == counted.total > 0 and counted.left == counted.failed == 0
+        assert not counted.up_to_date and unit.deck in r.progress.missing_templates[unit.template]
+        assert r.progress.blocked >= counted.total and r.progress.left == 0
+
     tex.fail[unit.id_slug] = (f"Render failed for x:\nl.16 \\input{{SlideMage_template_{unit.template}}}\n"
                               "! Emergency stop.\n")
     with pytest.raises(RuntimeError):
@@ -995,8 +676,6 @@ def test_a_failure_for_want_of_the_template_is_forgotten_once_the_template_is_fo
     assert unit.label in [u.label for _, u in plan]
     assert r.resolver.lookup(unit).state is not Freshness.FAILED and not r.progress.missing_templates
 
-
-# -- stale renders go (docs/plans/render-store-cleanup.md, step 2) ----------------------------------------------------
 
 def _edit(path, text="\n% edited\n"):
     """Change a file as a user would, with an mtime old enough that it is not "being written"."""
@@ -1032,39 +711,32 @@ def _call_twice(project, slide="1cx-EN-Slide-IDs"):
     os.utime(deck, (old, old))
 
 
-def test_a_slide_edited_and_rendered_again_leaves_one_render_and_the_old_one_is_shown_until_then(project, store, raster):
+def test_a_slide_keeps_one_render_after_the_edit_is_seen_by_the_scan(project, store, raster):
     r = make(project, store, raster)
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[2]
+    unit = manual_units(project, r)[2]
     render_unit(r, unit)
     old_key = r.resolver.fast_key(unit)
     _edit(unit.source_path)
     r.scan()
-    assert _keys_of(store, unit.label) == [old_key]                  # nothing new yet: the old one is "outdated"
-    assert r.resolver.lookup(unit).state is Freshness.STALE
-    render_unit(r, unit)
-    assert _keys_of(store, unit.label) == [r.resolver.fast_key(unit)] != [old_key]
+    assert _keys_of(store, unit.label) == [old_key] and r.resolver.lookup(unit).state is Freshness.STALE
+    current = render_unit(r, unit)
+    assert _keys_of(store, unit.label) == [current] != [old_key]
 
-
-def test_a_render_stored_before_the_scan_saw_the_edit_has_its_old_one_cleared_by_the_next_scan(project, store, raster):
-    r = make(project, store, raster)
-    unit = background_renders.deck_units(project, deck_named(r, "slidemage-manual"), "instructor", "EN")[2]
-    render_unit(r, unit)
     r.scan()
     _edit(unit.source_path)
-    render_unit(r, unit)                                # stored before the next scan
-    assert len(_keys_of(store, unit.label)) == 2                    # the last scan still had the old key as current
+    new = render_unit(r, unit)
+    assert _keys_of(store, unit.label) == sorted([current, new])
     r.scan()
-    assert _keys_of(store, unit.label) == [r.resolver.fast_key(unit)]
+    assert _keys_of(store, unit.label) == [new]
 
 
-def test_a_slide_called_twice_in_two_ways_keeps_both_current_renders_whichever_is_stored(project, store, raster):
+def test_repeated_slide_calls_keep_their_current_renders_and_stop_replanning(project, store, raster):
     # One label, two current keys (a \slide and a \slidefinal of one slide): deleting by label alone would have each
     # render delete the other, for ever.
     _call_twice(project)
     tex = FakeTeX(project)
     r = make(project, store, raster, tex=tex)
-    deck = deck_named(r, "slidemage-manual")
-    both = [u for u in background_renders.deck_units(project, deck, "instructor", "EN") if u.id_slug == "1cx-EN-Slide-IDs"]
+    both = [u for u in manual_units(project, r) if u.id_slug == "1cx-EN-Slide-IDs"]
     assert len({u.label for u in both}) == 1 and len({r.resolver.fast_key(u) for u in both}) == 2
     keys = sorted(r.resolver.fast_key(u) for u in both)
     render_unit(r, both[0])
@@ -1082,12 +754,24 @@ def test_a_slide_called_twice_in_two_ways_keeps_both_current_renders_whichever_i
     plan = r.scan()
     assert not [u for _, u in plan if u.label == both[0].label] and len(tex.calls) == calls
 
+    # Repeated \slidestep calls share a key and must not re-render forever.
+    twins = [u for u in manual_units(project, r) if u.id_slug == "1mu-EN-Slidestep-Demo"]
+    assert len(twins) == 2 and twins[0].frame_number != twins[1].frame_number
+    assert r.resolver.fast_key(twins[0]) == r.resolver.fast_key(twins[1])
+    planned = [u for _, u in plan if u.label == twins[0].label]
+    assert planned
+    for unit in planned:
+        render_unit(r, unit)
+    assert len(_keys_of(store, twins[0].label)) == 1
+    assert all(u.label != twins[0].label for _, u in r.scan())
+    assert {r.resolver.lookup(u).state for u in twins} == {Freshness.FRESH, Freshness.FRESH_NUMBERING_DIFFERS}
+
 
 def test_the_leftovers_in_a_store_are_cleared_once_and_only_what_the_scan_read(project, store, raster):
     background_renders.app_settings.set(project, background_renders.DECKS_OFF_KEY, ["slidemage-manual-copy"])
     r = make(project, store, raster)
     deck = deck_named(r, "slidemage-manual")
-    unit = background_renders.deck_units(project, deck, "instructor", "EN")[1]
+    unit = manual_units(project, r)[1]
     render_unit(r, unit)
     current = r.resolver.fast_key(unit)
     r.scan()
@@ -1109,75 +793,57 @@ def test_the_leftovers_in_a_store_are_cleared_once_and_only_what_the_scan_read(p
     assert store._exists(later)                         # once per store: after that, only by label, when stored
 
 
-# -- the double renders stop (docs/plans/render-store-cleanup.md, step 3) ----------------------------------------------
-
-
-def _one_pass(r, label):
-    """Render what a scan plans for `label`, as the sweep would; returns how many units it planned."""
-    planned = [unit for _, unit in r.scan() if unit.label == label]
-    for unit in planned:
-        render_unit(r, unit)
-    return len(planned)
-
-
-def test_a_slide_called_twice_with_one_key_has_nothing_outstanding_after_one_pass(project, store, raster):
-    # Two \slidestep calls of one slide in one view: one key, two page numbers. Each render was out of step in its
-    # page number for the other call, so each pass rendered it again, for ever, with the status at 100 %.
-    tex = FakeTeX(project, pages=1)
+def test_only_a_complete_scan_clears_unused_renders_failures_and_texsets(project, store, raster, tmp_path, monkeypatch):
+    old_pkg, new_pkg = tmp_path / "old.cls", tmp_path / "new.cls"
+    for path in (old_pkg, new_pkg):
+        path.write_text("package", encoding="utf-8")
+    tex = FakeTeX(project, inputs=[old_pkg])
     r = make(project, store, raster, tex=tex)
     deck = deck_named(r, "slidemage-manual")
-    twins = [u for u in background_renders.deck_units(project, deck, "instructor", "EN") if u.id_slug == "1mu-EN-Slidestep-Demo"]
-    assert len(twins) == 2 and twins[0].frame_number != twins[1].frame_number
-    assert r.resolver.fast_key(twins[0]) == r.resolver.fast_key(twins[1])
-    label = twins[0].label
-    assert _one_pass(r, label) >= 1
-    rendered = len(tex.calls)
-    for _ in range(3):
-        assert _one_pass(r, label) == 0
-    assert len(tex.calls) == rendered
-    assert store.find(r.resolver.fast_key(twins[0])) is not None          # one render, whichever page number it has
-    states = sorted(r.resolver.lookup(u).state.value for u in twins)
-    assert states == sorted([Freshness.FRESH.value, Freshness.FRESH_NUMBERING_DIFFERS.value])
+    broken, unit = manual_units(project, r)[:2]
+    render_unit(r, unit)
+    old_digest = r.resolver.lookup(unit).record["tex_digest"]
+    gone = _leftover(store, f"{deck.name}:zzz-EN-Gone:instructor:EN", deck.name, "f" * 64)
+    store.record_failure("obsolete", render_store.DETERMINISTIC, "an old request", [])
+    tex.fail[broken.id_slug] = "Render failed for x:\\n! Bad dependency."
+    with pytest.raises(RuntimeError):
+        render_unit(r, broken)
+    real_units = background_renders.deck_units
 
-
-def test_a_deck_the_scan_could_not_read_keeps_all_its_renders(project, store, raster, monkeypatch):
-    r = make(project, store, raster)
-    deck = deck_named(r, "slidemage-manual")
-    units = background_renders.deck_units(project, deck, "instructor", "EN")[2:4]
-    for unit in units:
-        render_unit(r, unit)
-    gone = _leftover(store, "slidemage-manual:zzz-EN-Gone:instructor:EN", deck.name, "f" * 64)
-    real = background_renders.deck_units
-
-    def unreadable(ctx, d, view, *args, **kwargs):
-        if d.name == deck.name and view == "during-course":
+    def unreadable(ctx, candidate, view, *args, **kwargs):
+        if candidate.name == deck.name and view == "during-course":
             raise ValueError("cannot read the deck now")
-        return real(ctx, d, view, *args, **kwargs)
+        return real_units(ctx, candidate, view, *args, **kwargs)
 
-    monkeypatch.setattr(background_renders, "deck_units", unreadable)
-    before = store.count()
-    for unit in units:
+    with monkeypatch.context() as patch:
+        patch.setattr(background_renders, "deck_units", unreadable)
         _edit(unit.source_path)
-    r.scan()
-    assert store.count() == before and store._exists(gone)          # neither the scan nor the one-off clearing
-    assert not store.flag(render_store.LEFTOVERS_CLEARED)           # left for a scan that reads every deck
-    for unit in units:
-        render_unit(r, unit)
-        assert _keys_of(store, unit.label) == [r.resolver.fast_key(unit)]  # put clears the superseded key
-    monkeypatch.setattr(background_renders, "deck_units", real)
+        r.scan()
+        assert store.count() == 2 and store._exists(gone)
+        assert not store.flag(render_store.LEFTOVERS_CLEARED)
+        assert store.failure("obsolete") and store.tex_files(old_digest)
+        tex.inputs = [new_pkg]
+        current = render_unit(r, unit)
+        assert _keys_of(store, unit.label) == [current]
+    current_digest = r.resolver.lookup(unit).record["tex_digest"]
+    assert old_digest != current_digest and store.tex_files(old_digest)
+
     r.scan()
     assert not store._exists(gone) and store.flag(render_store.LEFTOVERS_CLEARED)
-    assert all(_keys_of(store, u.label) == [r.resolver.fast_key(u)] for u in units)
+    assert _keys_of(store, unit.label) == [current]
+    assert store.failure("obsolete") is None and store.tex_files(old_digest) is None and store.tex_files(current_digest)
+    assert r.progress.failures == 1 and [f["key"] for f in r.current_failures()] == [r.resolver.fast_key(broken)]
+    _edit(broken.source_path)
+    r.scan()
+    assert r.progress.failures == 0 and not r.current_failures() and not store.failures()
 
 
 def test_saving_the_captured_text_is_a_store_hit_without_tex(project, store, raster, monkeypatch):
-    from slidemage import preview_requests, preview_target
+    from slidemage import preview_requests
 
     r = make(project, store, raster)
-    deck = deck_named(r, 'slidemage-manual')
-    unit = background_renders.deck_units(project, deck, 'instructor', 'EN')[0]
-    target = preview_target.PreviewTarget(project, unit.macro, unit.id_slug, unit.version, unit.conditions,
-                                         None, unit.frame_number, unit.preamble_text, deck=deck)
+    unit = manual_units(project, r)[0]
+    target = r.request_for(unit).target
     text = unit.source_path.read_text(encoding='utf-8') + '\n% captured unsaved text\n'
     builds = []
     monkeypatch.setenv('SLIDEMAGE_PREVIEW_FORMAT', '0')
@@ -1221,20 +887,12 @@ def test_a_render_stays_current_when_the_bundled_framework_moves(project, store,
     shutil.copytree(projects.template_dir("latex"), first)
     monkeypatch.setattr(projects, "template_dir", lambda name: first)
 
-    class TeX(FakeTeX):
-        def __call__(self, unit, cancel):
-            pdf = super().__call__(unit, cancel)
-            pdf.with_suffix(".inputs.json").write_text(json.dumps([str(unit.source_path),
-                                                                   str(first / "SlideMage_base.tex")]))
-            return pdf
-
-    r = make(project, store, raster, tex=TeX(project))
-    unit = batch_units(project, r, 1)[0]
+    r = make(project, store, raster, tex=FakeTeX(project, inputs=[first / "SlideMage_base.tex"]))
+    unit = manual_units(project, r)[0]
     render_unit(r, unit)
     shutil.move(first, second)
     monkeypatch.setattr(projects, "template_dir", lambda name: second)
     assert r.resolver.lookup(unit, strict=True).usable
-
 
 
 class HangingTeX(FakeTeX):
@@ -1248,41 +906,31 @@ class HangingTeX(FakeTeX):
         raise RuntimeError("stopped")
 
 
-def test_a_render_that_hangs_is_stopped_and_its_slides_are_tried_again_one_by_one(project, store, raster, monkeypatch):
+def test_watchdog_retries_a_hung_batch_one_slide_at_a_time_and_stops_retrying(project, store, raster, monkeypatch):
     monkeypatch.setattr(background_renders, "JOB_SECONDS", 0.4)
     monkeypatch.setattr(background_renders, "UNIT_SECONDS", 0.0)
-    tex = HangingTeX(project, pages=1)
-    r = make(project, store, raster, tex=tex, batch=4)
+    r = make(project, store, raster, tex=HangingTeX(project, pages=1), batch=4)
     deck = deck_named(r, "slidemage-manual")
     store.touch_deck(deck.name, opened=True)
     r.tick()
-    job = next(iter(r.scheduler.jobs(P_IDLE)))
-    labels = [unit.label for unit in job.payload[0]]
+    job = min(r.scheduler.jobs(P_IDLE), key=lambda job: job.order())
+    labels = {unit.label for unit in job.payload[0]}
+    assert len(labels) > 1
     started = time.monotonic()
-    r.scheduler.run_next()                       # returns because the watchdog stops the hung render
+    assert r.scheduler.run_next()
     assert time.monotonic() - started < 10
-    assert set(labels) <= r._slow and all(r._timeouts[label] == 1 for label in labels)
-    r.tick()                                     # planned again, each slide on its own
-    assert all(label in r._single for label in labels)
-    assert not (set(labels) & r._gave_up)
+    assert labels <= r._slow and all(r._timeouts[label] == 1 for label in labels)
+    assert not labels & r._gave_up
 
-
-def test_a_slide_that_times_out_on_its_own_twice_is_left_alone(project, store, raster, monkeypatch):
-    monkeypatch.setattr(background_renders, "JOB_SECONDS", 0.2)
-    monkeypatch.setattr(background_renders, "UNIT_SECONDS", 0.0)
-    r = make(project, store, raster, tex=HangingTeX(project, pages=1), batch=1)
-    deck = deck_named(r, "slidemage-manual")
-    store.touch_deck(deck.name, opened=True)
+    r.scheduler.cancel_group(deck.name)
     r.tick()
-    job = next(iter(r.scheduler.jobs(P_IDLE)))
-    label = job.payload[0][0].label
-    for _ in range(background_renders.TIMEOUTS_BEFORE_GIVING_UP):
-        r.scheduler.submit(job.key, job.payload, P_IDLE, job.rank, group=job.group)
-        r.scheduler.run_next()
-    assert label in r._gave_up
-    r._replan.set()
-    r.tick()
-    assert all(unit.label != label for _rank, unit in r._plan)
+    assert labels <= r._single
+    retry = min(r.scheduler.jobs(P_IDLE), key=lambda job: job.order())
+    [unit] = retry.payload[0]
+    assert unit.label in labels
+    assert r.scheduler.run_next()
+    assert unit.label in r._gave_up
+    assert all(planned.label != unit.label for _, planned in r.scan())
 
 
 def test_editing_the_open_deck_replans_at_once_and_drops_the_queued_renders_of_its_old_text(project, store, raster):

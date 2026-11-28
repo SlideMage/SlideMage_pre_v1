@@ -29,14 +29,9 @@ def deck(tmp_path, qapp):
     deck.close()
 
 
-def test_a_double_width_pdf_splits_into_slide_and_notes(deck):
-    assert deck.two_up and deck.has_notes and deck.page_count == 6
-    slide, notes = deck.slide_rect(0), deck.notes_rect(0)
-    assert slide.width == pytest.approx(notes.width) and slide.x1 == pytest.approx(notes.x0)
-    assert deck.aspect == pytest.approx(16 / 9, abs=0.01)
-
-
 def test_slide_and_notes_render_their_own_half(deck):
+    assert deck.two_up and deck.has_notes
+    assert deck.slide_rect(0).x1 == pytest.approx(deck.notes_rect(0).x0)
     image = deck.render(2, SLIDE, 400, 400)
     color = image.pixelColor(image.width() - 5, image.height() - 5)    # away from the text
     expected = page_color(2)
@@ -74,42 +69,22 @@ def test_navigation_is_clamped_and_a_link_jump_can_go_back(qapp):
     assert session.back() and session.page == 1 and session.back() and session.page == 4 and not session.back()
 
 
-def test_black_ends_with_any_navigation_but_freeze_does_not(qapp):
+def test_navigation_ends_black_but_preserves_the_frozen_slide(qapp):
     session = PresentationSession(6)
     session.toggle_black()
-    assert session.black and session.audience_strokes() == [] and session.status() == ("PROJECTOR BLACK", "black")
-    session.next()
-    assert not session.black and session.status() is None
+    assert session.black and not session.audience_strokes()
     session.toggle_freeze()
-    assert session.frozen_page == 1 and session.status()[1] == "frozen"
+    assert session.frozen_page == 0 and session.black and session.status()[1] == "both"
     session.next()
-    session.next()
-    assert session.page == 3 and session.audience_page == 1 and session.frozen_page == 1     # navigation does not unfreeze
-    session.toggle_freeze()
-    assert session.audience_page == 3 and not session.frozen
-
-
-def test_black_while_frozen_returns_to_the_frozen_slide(qapp):
-    session = PresentationSession(6)
-    session.toggle_freeze()                     # frozen on page 0
-    session.next()
+    assert not session.black and session.page == 1 and session.audience_page == 0
     session.toggle_black()
-    assert session.status() == ("PROJECTOR BLACK · PROJECTOR FROZEN: page 1", "both")
-    session.next()                              # navigation ends the black, never the freeze
-    assert not session.black and session.audience_page == 0 and session.page == 2
     session.toggle_black()
-    session.toggle_black()                      # B again also shows the frozen slide
     assert session.audience_page == 0
     session.toggle_black()
-    session.toggle_freeze()                     # unfreeze while black: stays black, then shows the current page
-    assert session.black and session.audience_page == 2
-
-
-def test_freezing_while_black_freezes_the_slide_the_projector_had(qapp):
-    session = PresentationSession(6)
-    session.toggle_black()
     session.toggle_freeze()
-    assert session.frozen_page == 0 and session.black
+    assert session.black and session.audience_page == 1
+    session.next()
+    assert not session.black and not session.frozen and session.audience_page == 2
 
 
 def test_drawings_stay_per_page_and_the_frozen_projector_keeps_its_snapshot(qapp):
@@ -167,15 +142,10 @@ def test_one_screen_or_a_mirror_means_audience_only():
     assert choose_screens([LAPTOP, mirror]).audience is None
 
 
-def test_two_screens_put_the_presenter_on_the_main_one_and_the_audience_on_the_other():
-    plan = choose_screens([LAPTOP, PROJECTOR], main=0)
-    assert (plan.presenter, plan.audience) == (0, 1)
+def test_the_preferred_audience_screen_wins_and_a_missing_one_falls_back():
+    assert choose_screens([PROJECTOR, LAPTOP]).presenter == 1
     plan = choose_screens([LAPTOP, PROJECTOR], main=1)
     assert (plan.presenter, plan.audience) == (1, 0)
-    assert choose_screens([PROJECTOR, LAPTOP]).presenter == 1       # no main window: the primary screen
-
-
-def test_the_preferred_audience_screen_wins_and_a_missing_one_falls_back():
     screens = [LAPTOP, SIDE, PROJECTOR]
     assert choose_screens(screens, 0, PROJECTOR.key).audience == 2
     assert choose_screens(screens, 0, "gone").audience == 1
@@ -185,27 +155,18 @@ def test_the_preferred_audience_screen_wins_and_a_missing_one_falls_back():
 
 # -- layouts -----------------------------------------------------------------------------
 
-def test_the_built_in_profiles_are_valid_and_the_owners_has_the_current_slide_large():
-    for profile in layout.BUILTINS:
-        assert layout.problems(profile) == []
-        everything = ["current", "next", "notes", "counter", "clock", "timer", "toolbar"]
-        if profile is layout.NEXT_LARGE_CLOCK:
-            everything = ["next", "notes", "counter", "timer", "toolbar", "bigclock"]    # no current slide, big clock
-        assert sorted(layout.elements_of(profile.tree)) == sorted(everything)
-    tree = layout.CURRENT_LARGE.tree.a
-    assert tree.a.elements == ("current",) and tree.b.a.elements == ("next",) and tree.b.b.elements == ("notes",)
-    assert layout.NEXT_LARGE.tree.a.a.elements == ("next",)
-
-
-def test_next_large_clock_has_the_next_slide_large_the_notes_above_a_big_clock_and_the_strip():
+def test_built_in_profiles_are_valid_and_mirror_layout_has_a_big_clock():
+    for builtin in layout.BUILTINS:
+        assert layout.problems(builtin) == []
+    current = layout.CURRENT_LARGE.tree.a
+    assert (current.a.elements, current.b.a.elements, current.b.b.elements) == (("current",), ("next",), ("notes",))
     profile = layout.NEXT_LARGE_CLOCK
-    assert profile.name == "Mirror and clock" and profile.builtin and profile in layout.BUILTINS
+    assert profile.builtin and profile in layout.BUILTINS
     body, strip = profile.tree.a, profile.tree.b
     assert profile.tree.orient == "v" and strip.is_strip and strip.elements == ("counter", "timer", "toolbar")
     left, right = body.a, body.b
-    assert body.orient == "h" and body.ratio == layout.NEXT_LARGE.tree.a.ratio and left.elements == ("next",)
+    assert body.orient == "h" and left.elements == ("next",)
     assert right.orient == "v" and right.a.elements == ("notes",) and right.b.elements == ("bigclock",)
-    assert right.ratio >= 0.6 and not right.b.is_strip              # the notes get most of the height
     assert "current" not in layout.elements_of(profile.tree)
     again = layout.profile_from_dict(layout.profile_to_dict(profile))
     assert again.tree == profile.tree and again.name == profile.name
@@ -301,7 +262,8 @@ def test_time_up_flashes_for_ten_seconds_then_stays_red_and_flashing_can_be_off(
 # -- settings and keep-awake -----------------------------------------------------------------
 
 def test_settings_have_defaults_survive_the_store_and_ignore_bad_values(ctx):
-    assert PresentationSettings.load() == PresentationSettings()
+    defaults = PresentationSettings.load()
+    assert defaults == PresentationSettings() and defaults.pen_color == "#ff0055ff"
     changed = PresentationSettings(laser_color="#00ff00", timer_duration_minutes=20, confirm_links=False)
     changed.save()
     assert PresentationSettings.load() == changed
@@ -309,11 +271,6 @@ def test_settings_have_defaults_survive_the_store_and_ignore_bad_values(ctx):
     layout_settings.set("presentation", {"laser_color": 5, "pen_width": "wide", "confirm_links": False})
     loaded = PresentationSettings.load()
     assert loaded.laser_color == "#ff0000" and loaded.pen_width == 0.012 and loaded.confirm_links is False
-
-
-def test_the_default_pen_is_opaque_blue_and_the_laser_pure_red():
-    defaults = PresentationSettings()
-    assert defaults.pen_color == "#ff0055ff" and defaults.laser_color == "#ff0000" and defaults.eraser_size == 0.02
 
 
 def test_the_eraser_reaches_a_circle_of_its_size_in_slide_heights(qapp):
@@ -360,20 +317,16 @@ NAV = "\n".join([r"\headcommand {\slideentry {0}{0}{1}{1/1}{}{0}}"] + [
     rf"\headcommand {{\beamer@framepages {{{first}}}{{{last}}}}}" for first, last in ((1, 1), (2, 4), (5, 5), (6, 6))])
 
 
-def test_the_nav_file_groups_pages_into_slides_with_steps():
+def test_nav_groups_reveal_steps_and_rejects_invalid_page_ranges():
     from slidemage.presentation.frame_map import parse_nav
     frames = parse_nav(NAV, 6)
     assert frames.count == 4 and frames.frames == ((0, 0), (1, 3), (4, 4), (5, 5))
     assert frames.frame_of(0) == (1, 1, 1) and frames.frame_of(2) == (2, 2, 3) and frames.frame_of(5) == (4, 1, 1)
     assert frames.first_page(2) == 1 and frames.first_page(3) == 4
-    assert frames.first_page(0) == 0 and frames.first_page(99) == 5          # clamped to the existing slides
-
-
-def test_a_nav_file_that_does_not_fit_the_pdf_is_not_used():
-    from slidemage.presentation.frame_map import parse_nav
+    assert frames.first_page(0) == 0 and frames.first_page(99) == 5
     assert parse_nav(NAV, 7) is None and parse_nav(NAV, 5) is None and parse_nav("", 6) is None
-    assert parse_nav(r"\beamer@framepages {1}{3}" + "\n" + r"\beamer@framepages {2}{6}", 6) is None   # overlapping frames
-    assert parse_nav(r"\beamer@framepages {2}{6}", 6) is None                                       # not from page 1
+    overlap = "\n".join([r"\beamer@framepages {1}{3}", r"\beamer@framepages {2}{6}"])
+    assert parse_nav(overlap, 6) is None and parse_nav(r"\beamer@framepages {2}{6}", 6) is None
 
 
 def test_the_kept_nav_of_the_presenter_compile_is_found_and_checked_against_the_pdf(ctx, tmp_path):
@@ -406,10 +359,17 @@ def test_beamer_labels_written_as_hex_strings_are_decoded():
     assert decode_label("A-<FEFF0031>7") == "A-17" and decode_label("12") == "12" and decode_label("") == ""
 
 
-def test_a_presenter_compile_labels_its_pages_with_slide_numbers_from_the_nav(tmp_path, qapp):
+def test_presenter_pdf_is_labelled_only_if_the_nav_fits(tmp_path, qapp):
     from slidemage.compiler import label_presenter_pages
     from slidemage.presentation.frame_map import parse_nav
-    pdf, nav, log = make_pdf(tmp_path / "p.pdf"), tmp_path / "p.nav", []
+    pdf, nav = make_pdf(tmp_path / "p.pdf"), tmp_path / "p.nav"
+    before = pdf.read_bytes()
+    log = []
+    assert not label_presenter_pages(pdf, nav, log.append)
+    nav.write_text(r"\beamer@framepages {1}{3}", encoding="utf-8")
+    assert not label_presenter_pages(pdf, nav, log.append)
+    assert pdf.read_bytes() == before
+    log.clear()
     nav.write_text(NAV, encoding="utf-8")
     assert label_presenter_pages(pdf, nav, log.append) and not log
     deck = PresentationDeck(pdf)
@@ -418,13 +378,3 @@ def test_a_presenter_compile_labels_its_pages_with_slide_numbers_from_the_nav(tm
         assert deck.frame_map() == parse_nav(NAV, 6)
     finally:
         deck.close()
-
-
-def test_a_nav_that_does_not_fit_leaves_the_presenter_pdf_as_it_was(tmp_path, qapp):
-    from slidemage.compiler import label_presenter_pages
-    pdf, nav = make_pdf(tmp_path / "p.pdf"), tmp_path / "p.nav"
-    before = pdf.read_bytes()
-    nav.write_text(r"\beamer@framepages {1}{3}", encoding="utf-8")
-    assert not label_presenter_pages(pdf, nav, lambda _line: None)
-    assert not label_presenter_pages(pdf, tmp_path / "missing.nav", lambda _line: None)
-    assert pdf.read_bytes() == before

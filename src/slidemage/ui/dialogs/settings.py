@@ -4,7 +4,7 @@
 
 * General: dark mode, the Source editor's tab width, live rendering after an autosave, whether leaving a changed slide asks
   about Update Version, the template single slides render with, when single-slide renders are deleted, how updates are
-  handled and the GitHub token for them.
+  handled, and the GitHub token for themes from private repositories (SlideMage's own updates need none).
 * AI (ui/dialogs/settings_ai.py; only when an AI route is registered): the glossary, the
   project's Local | Cloud setting and which cloud route, the model of each task, the prompts
   (settings_prompts.py), then one section per AI service: Ollama (address, installed models:
@@ -224,13 +224,14 @@ class GeneralTab(Page):
 
         self.token_edit = QLineEdit(updater.saved_token())
         self.token_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.token_edit.setPlaceholderText("ghp_… (only needed while the repository is private)")
+        self.token_edit.setPlaceholderText("github_pat_… (only for themes from private repositories)")
         self.token_edit.editingFinished.connect(self._on_token)
         self.token_show = QCheckBox("Show")
         self.token_show.toggled.connect(lambda shown: self.token_edit.setEchoMode(
             QLineEdit.EchoMode.Normal if shown else QLineEdit.EchoMode.Password))
-        layout.addWidget(Field("GitHub token for update checks", row(self.token_edit, self.token_show)))
-        note = f"Read access to {updater.REPO} is enough. Stored for your user account only, not in the project folder."
+        layout.addWidget(Field("GitHub token for private themes", row(self.token_edit, self.token_show)))
+        note = ("Installs and updates themes from private GitHub repositories; Contents: Read-only on them is enough. "
+                "SlideMage's own updates need no token. Stored for your user account only, not in the project folder.")
         if os.environ.get(updater.TOKEN_ENV_VAR):
             note += f" {updater.TOKEN_ENV_VAR} is set and takes precedence."
         layout.addWidget(caption(note))

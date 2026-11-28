@@ -1,10 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Safe file writes and tolerant JSON reads with no SlideMage dependencies: every store and record SlideMage
+"""Safe file writes and tolerant JSON reads: every store and record SlideMage
 keeps is written complete beside its target and renamed into place, so a crash or a second process never
 sees half a file."""
 
 import copy
+import errno
 import hashlib
 import json
 import logging
@@ -38,6 +39,39 @@ class StaleFileError(RuntimeError):
     """The file on disk no longer matches the text an edit was based on."""
 
 
+Edits = dict[Path, tuple[str | None, str]]
+_write_lock = threading.Lock()
+_write_stamp = 0
+
+
+def writer_stamp() -> int:
+    """The generation of the last guarded publication, including writes later rolled back. Read without the write
+    lock: a write holds it while it touches the disk (seconds on a network or Dropbox drive), and a caller on the GUI
+    thread must not wait for that. A plain int read is atomic; write_texts(expected_stamp=...) compares again under
+    the lock, so a stamp read just before a publication is refused there, not trusted."""
+    return _write_stamp
+
+
+class PartialWriteError(OSError):
+    """A write failed after publishing files. Restored paths are in rollback order."""
+
+    def __init__(self, cause: Exception, written: list[Path], restored: list[Path]) -> None:
+        self.written = tuple(written)
+        self.restored = tuple(restored)
+        kept = [str(path) for path in written if path not in restored]
+        detail = "Kept: " + ", ".join(kept) if kept else "Restored all files already written."
+        super().__init__(f"Write failed: {cause}. {detail}")
+
+
+def _require_text(path: Path, expected: str) -> None:
+    try:
+        if read_text_exact(path) == expected:
+            return
+    except (FileNotFoundError, UnicodeDecodeError):
+        pass
+    raise StaleFileError(f"{path.name} changed on disk -- reload and retry.")
+
+
 def replace_with_retry(source: Path, target: Path, attempts: int = 40, delay: float = 0.25,
                        *, expected_text: str | None = None) -> None:
     """os.replace(), retried for a while: on Windows a virus scanner or the
@@ -45,8 +79,8 @@ def replace_with_retry(source: Path, target: Path, attempts: int = 40, delay: fl
     rename of a freshly written file or snapshot folder then fails with "access
     denied" although nothing is wrong."""
     for attempt in range(attempts):
-        if expected_text is not None and read_text_exact(target) != expected_text:
-            raise StaleFileError(f"{target.name} changed on disk -- reload and retry.")
+        if expected_text is not None:
+            _require_text(target, expected_text)
         try:
             os.replace(source, target)
             return
@@ -77,24 +111,56 @@ def swap_into_place(staging: Path, final: Path, old_dir: Path) -> None:
         raise
 
 
-def atomic_write(path: Path, data: str | bytes, *, expected_text: str | None = None, mode: int | None = None) -> None:
+# os.link failing for these reasons means the volume has no hard links (FAT, exFAT, some network shares).
+_NO_HARD_LINKS = {errno.EPERM, errno.ENOTSUP, errno.EMLINK}
+_NO_HARD_LINKS_WINERROR = {1, 50}      # ERROR_INVALID_FUNCTION, ERROR_NOT_SUPPORTED
+
+
+def _create_exclusive(path: Path, payload: bytes) -> None:
+    """Create `path` with `payload`; an existing file raises FileExistsError and is never touched."""
+    with open(path, "xb") as handle:
+        try:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        except BaseException:
+            path.unlink(missing_ok=True)
+            raise
+
+
+def atomic_write(path: Path, data: str | bytes, *, expected_text: str | None = None, mode: int | None = None,
+                 exclusive: bool = False) -> None:
     """Write `data` (text is encoded as UTF-8; its line endings are kept as given, nothing is converted) to a
     temporary file beside `path`, flush it to disk, then replace `path` with it. Missing folders are created. An expected_text mismatch
     immediately before replacement raises StaleFileError and leaves the current file untouched. `mode` sets the
-    new file's permission bits (default: the private ones of a temporary file)."""
+    new file's permission bits (default: the private ones of a temporary file). With exclusive=True,
+    publish with a hard link that requires an absent target (an exclusive create where hard links are unsupported)."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload = data.encode("utf-8") if isinstance(data, str) else data
     fd, temporary_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
     temporary = Path(temporary_name)
     try:
         with os.fdopen(fd, "wb") as handle:
-            handle.write(data.encode("utf-8") if isinstance(data, str) else data)
+            handle.write(payload)
             handle.flush()
             os.fsync(handle.fileno())
         if mode is not None:
             os.chmod(temporary, mode)
-        replace_with_retry(temporary, path, attempts=8, expected_text=expected_text)
+        if exclusive:
+            try:
+                os.link(temporary, path)
+            except OSError as error:
+                if error.errno not in _NO_HARD_LINKS and getattr(error, "winerror", 0) not in _NO_HARD_LINKS_WINERROR:
+                    raise
+                _create_exclusive(path, payload)
+        else:
+            replace_with_retry(temporary, path, attempts=8, expected_text=expected_text)
     finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            # A published hard link is already committed even if the staging name cannot be removed.
+            _log.warning("Could not remove staging file %s", temporary, exc_info=True)
 
 
 def read_text_exact(path: Path) -> str:
@@ -115,45 +181,60 @@ def write_text_exact(path: Path, text: str, *, expected_text: str | None = None)
     atomic_write(path, text, expected_text=expected_text, mode=mode)
 
 
-def write_texts(edits: dict[Path, tuple[str | None, str]]) -> None:
-    """Validate all snapshots, then write in order; restore earlier writes on failure.
+def write_texts(edits: Edits, *, expected_stamp: int | None = None,
+                unused_slide_ids: tuple[Path, set[str]] | None = None) -> None:
+    """Check every snapshot, then publish in order. None requires a new file.
 
-    None means a new file, created exclusively. Callers order blocks before decks.
+    If given, the case-folded unused slide IDs must also be absent from the slide filenames.
     """
-    for path, (before, _after) in edits.items():
-        if (path.exists() if before is None else read_text_exact(path) != before):
-            raise StaleFileError(f"{path.name} changed on disk -- reload and retry.")
-    written = []
-    try:
-        for path, (before, after) in edits.items():
-            if before == after:
-                continue
+    global _write_stamp
+    with _write_lock:
+        if expected_stamp is not None and expected_stamp != _write_stamp:
+            raise StaleFileError("Files changed since the project was checked.")
+        if unused_slide_ids is not None:
+            from .slide_ids import ids_on_disk
+
+            directory, ids = unused_slide_ids
+            collisions = ids & {i.casefold() for i in ids_on_disk(directory)}
+            if collisions:
+                raise StaleFileError(f"Slide ID already in use: {', '.join(sorted(collisions))} -- reload and retry.")
+        for path, (before, _) in edits.items():
             if before is None:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with path.open("x", encoding="utf-8", newline="") as stream:
-                    written.append(path)
-                    stream.write(after)
-                    stream.flush()
-                    os.fsync(stream.fileno())
+                if os.path.lexists(path):
+                    raise StaleFileError(f"{path.name} already exists -- reload and retry.")
             else:
-                write_text_exact(path, after, expected_text=before)
-                written.append(path)
-    except (OSError, StaleFileError) as exc:
-        failures = []
-        for path in reversed(written):
-            before, after = edits[path]
-            try:
+                _require_text(path, before)
+        written = []
+        try:
+            for path, (before, after) in edits.items():
+                if before == after:
+                    continue
                 if before is None:
-                    path.unlink()
+                    atomic_write(path, after, exclusive=True)
                 else:
-                    write_text_exact(path, before, expected_text=after)
-            except (OSError, StaleFileError) as recovery:
-                failures.append(f"{path}: {recovery}")
-        if written:
-            detail = ("Could not restore: " + "; ".join(failures) if failures
-                      else "Restored all files already written.")
-            raise OSError(f"Write failed: {exc}. {detail}") from exc
-        raise
+                    write_text_exact(path, after, expected_text=before)
+                written.append(path)
+        except (OSError, UnicodeEncodeError, StaleFileError) as cause:
+            if not written:
+                raise
+            restored = []
+            for path in reversed(written):
+                before, after = edits[path]
+                try:
+                    if before is None:
+                        _require_text(path, after)
+                        path.unlink()
+                    else:
+                        write_text_exact(path, before, expected_text=after)
+                except (OSError, StaleFileError):
+                    break
+                restored.append(path)
+            error = PartialWriteError(cause, written, restored)
+            _log.error("%s Written: %s. Restored: %s", error, written, restored)
+            raise error from cause
+        finally:
+            if written:
+                _write_stamp += 1
 
 
 def read_json(path: Path, kind: type = dict) -> Any:

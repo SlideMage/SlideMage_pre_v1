@@ -11,7 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from PySide6.QtWidgets import QLabel, QMessageBox, QWidget
+from PySide6.QtWidgets import QMessageBox, QWidget
 
 from conftest import build_window, qapp as qapp
 from slidemage import open_path, slide_templates, themes
@@ -46,35 +46,19 @@ def template(root: Path, key: str, header: str = "") -> Path:
     return path
 
 
-@pytest.fixture
-def project_dir(tmp_path):
-    root = tmp_path / "project"
-    root.mkdir()
-    return root
-
-
 # -- the list
 
-def test_the_projects_templates_are_its_personal_themes(project_dir):
-    template(project_dir, "uni-graz", "% SlideMage template name: Uni Graz\n")
-    template(project_dir, "my-look")
+def test_project_templates_are_discovered_and_report_what_they_override(project_dir, installed_sample):
+    path = template(project_dir, "uni-graz", "% SlideMage template name: Uni Graz\n")
     (project_dir / "notes.tex").write_text("x")
-    found = slide_templates.personal_themes(project_dir)
-    assert [(t.key, t.name, t.replaces) for t in found] == [
-        ("my-look", "My Look", ""), ("uni-graz", "Uni Graz", "")]
-    assert found[0].path == project_dir / "SlideMage_template_my-look.tex"
-    assert {t.key for t in found} <= set(slide_templates.available_templates(project_dir))   # what the deck settings offer
-
-
-def test_a_personal_theme_says_what_it_wins_over(project_dir, installed_sample):
     template(project_dir, "sample-theme")
     template(project_dir, "grayscale")
-    replaced = {t.key: t.replaces for t in slide_templates.personal_themes(project_dir)}
-    assert replaced == {"grayscale": "the shipped template", "sample-theme": "an installed theme"}
-
-
-def test_no_personal_theme_without_a_template_file(project_dir):
-    assert slide_templates.personal_themes(project_dir) == []
+    found = {t.key: t for t in slide_templates.personal_themes(project_dir)}
+    assert {key: theme.replaces for key, theme in found.items()} == {
+        "grayscale": "the shipped template", "sample-theme": "an installed theme", "uni-graz": "",
+    }
+    assert (found["uni-graz"].name, found["uni-graz"].path) == ("Uni Graz", path)
+    assert found.keys() <= set(slide_templates.available_templates(project_dir))
 
 
 # -- Settings → Extensions
@@ -94,43 +78,30 @@ class FakeApp(QWidget):
         self.copied.append(key)
 
 
-def test_extensions_lists_personal_themes_marked_with_file_and_reveal(qapp, project_dir, monkeypatch):
+def test_extensions_lists_personal_themes_and_defers_editing(qapp, project_dir, monkeypatch, installed_sample):
     path = template(project_dir, "my-look", "% SlideMage template name: My Look\n")
-    tab = PluginsTab(FakeApp(project_dir))
+    app, later = FakeApp(project_dir), []
+    tab = PluginsTab(app, later.append)
     assert list(tab.personal_rows) == ["my-look"]
     row = tab.personal_rows["my-look"]
     assert isinstance(row, PersonalThemeRow) and row.location_label.text() == str(path)
-    texts = [label.text() for label in row.findChildren(QLabel)]
-    assert "Personal (project folder)" in texts and "My Look" in texts
-    assert row.reveal_button.text() == open_path.REVEAL_TEXT
-    assert tab.theme_rows == {}                                  # not an installed package: no remove or update controls
+    assert list(tab.theme_rows) == ["sample-theme"]
+    tab.theme_rows["sample-theme"].copy_button.click()
+    assert not app.copied and len(later) == 1
+    later.pop()()
+    assert app.copied == ["sample-theme"]
     revealed = []
     monkeypatch.setattr(open_path, "reveal_in_file_manager", revealed.append)
     row.reveal_button.click()
     assert revealed == [path]
-
-
-def test_edit_closes_the_sheet_then_opens_the_theme(qapp, project_dir):
-    path = template(project_dir, "my-look")
-    app = FakeApp(project_dir)
-    later = []
-    tab = PluginsTab(app, later.append)
-    tab.personal_rows["my-look"].edit_button.click()
+    row.edit_button.click()
     assert app.opened == [] and len(later) == 1          # after the modal sheet is gone
-    later[0]()
+    later.pop()()
     assert app.opened == [path]
 
-
-def test_no_personal_theme_is_a_caption(qapp, project_dir):
-    tab = PluginsTab(FakeApp(project_dir))
-    assert tab.personal_rows == {}
-
-
-def test_an_installed_theme_can_be_copied_to_the_project(qapp, project_dir, installed_sample):
-    app = FakeApp(project_dir)
-    tab = PluginsTab(app)
-    tab.theme_rows["sample-theme"].copy_button.click()
-    assert app.copied == ["sample-theme"]
+    standalone = PluginsTab(app)
+    standalone.theme_rows["sample-theme"].copy_button.click()
+    assert app.copied == ["sample-theme", "sample-theme"] and later == []
 
 
 # -- copying an installed theme
@@ -145,12 +116,6 @@ def test_copy_to_project_takes_template_and_scheme_and_keeps_what_is_there(proje
     assert [t.key for t in slide_templates.personal_themes(project_dir)] == ["sample-theme"]
 
 
-def test_copy_to_project_of_a_theme_that_is_not_installed(project_dir):
-    with pytest.raises(themes.ThemeError, match="not installed"):
-        themes.copy_to_project("nope", project_dir)
-    assert list(project_dir.iterdir()) == []
-
-
 # -- the window
 
 def test_edit_opens_a_source_tab(tmp_path):
@@ -161,23 +126,17 @@ def test_edit_opens_a_source_tab(tmp_path):
     assert opened == [(path, {"tab": True})]
 
 
-def test_copying_opens_the_copy_and_a_missing_theme_only_warns(tmp_path, monkeypatch):
+def test_copying_opens_the_copy_and_a_missing_theme_only_warns(project_dir, monkeypatch, installed_sample):
     warned, steps = [], []
     monkeypatch.setattr(QMessageBox, "warning", staticmethod(lambda *a, **k: warned.append(a[2])))
-    fake = SimpleNamespace(project=SimpleNamespace(root=tmp_path), log=steps.append,
+    fake = SimpleNamespace(project=SimpleNamespace(root=project_dir), log=lambda line: steps.append("log"),
                            open_theme_editor=lambda p: steps.append(("open", p)),
                            reload_decks=lambda: steps.append("reload"))
     WorkspaceWindow.copy_theme_to_project(fake, "nope")
     assert len(warned) == 1 and "not installed" in warned[0] and steps == []
-
-
-def test_copying_an_installed_theme_opens_the_copy(tmp_path, installed_sample, monkeypatch):
-    steps = []
-    fake = SimpleNamespace(project=SimpleNamespace(root=tmp_path), log=lambda line: steps.append("log"),
-                           open_theme_editor=lambda p: steps.append(("open", p)),
-                           reload_decks=lambda: steps.append("reload"))
+    assert list(project_dir.iterdir()) == []
     WorkspaceWindow.copy_theme_to_project(fake, "sample-theme")
-    assert steps == ["log", ("open", tmp_path / "SlideMage_template_sample-theme.tex"), "reload"]
+    assert steps == ["log", ("open", project_dir / "SlideMage_template_sample-theme.tex"), "reload"]
 
 
 def test_saving_a_theme_renders_what_uses_it_after_a_pause(qapp, monkeypatch):

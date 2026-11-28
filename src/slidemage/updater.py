@@ -60,12 +60,13 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import diagnostics, fileio, release_signing, tls_trust
-from .project import config_dir
+from .project import MARKER, config_dir
 from .version import to_zero_x
 
 REPO = "SlideMage/SlideMage"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases"
-# A private repo's releases are only visible with a token that can read it.
+# SlideMage's releases are public. The token is for themes from private repositories (package_sources.py);
+# _open_own() drops it for SlideMage's own releases once GitHub refuses it.
 # The environment variable wins over the token saved in Settings, which
 # lives in the per-user config folder -- never the project's .slidemage/,
 # which travels with the (often cloud-synced) project folder.
@@ -287,6 +288,8 @@ def saved_token() -> str:
 
 def save_token(token: str) -> None:
     """Save `token` readable only by this user; an empty one removes it."""
+    global _token_refused
+    _token_refused = False
     path = _token_file()
     token = token.strip()
     if not token:
@@ -304,34 +307,45 @@ def active_token() -> str:
     return os.environ.get(TOKEN_ENV_VAR, "").strip() or saved_token()
 
 
-def _request(url: str, accept: str) -> urllib.request.Request:
+def _request(url: str, accept: str, *, token: bool = True) -> urllib.request.Request:
     headers = {"Accept": accept, "User-Agent": "SlideMage-updater"}
-    token = active_token()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
+    value = active_token() if token else ""
+    if value:
+        headers["Authorization"] = f"Bearer {value}"
     return urllib.request.Request(url, headers=headers)
+
+
+# SlideMage's own releases are public: the token is for themes from private repositories (package_sources.py). Once
+# GitHub refuses it here (expired, revoked, not approved), this run asks for SlideMage's releases without it, so a
+# bad token never blocks the app's update. Saving a token in Settings clears the flag.
+_token_refused = False
+
+
+def _open_own(url: str, accept: str, timeout: float):
+    """urlopen() for SlideMage's own releases: with the token, and without it again when GitHub refuses it."""
+    global _token_refused
+    with_token = bool(active_token()) and not _token_refused
+    try:
+        return urllib.request.urlopen(_request(url, accept, token=with_token), timeout=timeout)
+    except urllib.error.HTTPError as exc:
+        if not with_token or exc.code not in (401, 403):
+            raise
+        _log.warning("GitHub refused the saved token (%s %s) for %s; asking without it. Themes from private "
+                     "repositories need a new one under Settings → General.", exc.code, exc.reason, REPO)
+        _token_refused = True
+        return urllib.request.urlopen(_request(url, accept, token=False), timeout=timeout)
 
 
 def _get_json(url: str, timeout: float):
     try:
-        with diagnostics.timed(_log, "GET", url=url) as info, urllib.request.urlopen(
-            _request(url, "application/vnd.github+json"), timeout=timeout,
+        with diagnostics.timed(_log, "GET", url=url) as info, _open_own(
+            url, "application/vnd.github+json", timeout,
         ) as response:
             info["status"] = getattr(response, "status", None)
             return json.load(response)
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
-            raise UpdateError(
-                f"No published release found for {REPO}. If the repository is "
-                "private, add a GitHub token that can read it under "
-                f"Settings → General (or set {TOKEN_ENV_VAR})."
-            ) from exc
-        if exc.code in (401, 403) and active_token():
-            raise UpdateError(
-                f"GitHub refused the saved token ({exc.code} {exc.reason}). It may have "
-                f"expired, or lack read access to {REPO}'s releases -- a fine-grained "
-                "token needs Repository permissions → Contents: Read-only."
-            ) from exc
+            raise UpdateError(f"No published release found for {REPO}.") from exc
         raise UpdateError(f"GitHub answered {exc.code} {exc.reason}.") from exc
     except (urllib.error.URLError, OSError, ValueError) as exc:
         raise UpdateError(tls_trust.certificate_message(exc, url) or f"Couldn't reach GitHub: {exc}") from exc
@@ -384,7 +398,7 @@ def _fetch_signature(release: Release, timeout: float) -> str:
     if release.signature_url is None:
         raise _refusal(release, f"Release {release.tag} has no signature for this download, so it can't be checked.")
     try:
-        with urllib.request.urlopen(_request(release.signature_url, "application/octet-stream"), timeout=timeout) as response:
+        with _open_own(release.signature_url, "application/octet-stream", timeout) as response:
             return response.read(4096).decode("ascii", "replace")
     except urllib.error.HTTPError as exc:
         raise UpdateError(f"Download failed: {exc.code} {exc.reason}.") from exc
@@ -412,8 +426,8 @@ def download(
     done = 0
     total = 0
     try:
-        with diagnostics.timed(_log, "download", url=release.asset_url), urllib.request.urlopen(
-            _request(release.asset_url, "application/octet-stream"), timeout=timeout,
+        with diagnostics.timed(_log, "download", url=release.asset_url), _open_own(
+            release.asset_url, "application/octet-stream", timeout,
         ) as response, open(dest, "wb") as out:
             total = int(response.headers.get("Content-Length") or release.asset_size or 0)
             while chunk := response.read(256 * 1024):
@@ -528,9 +542,31 @@ def _sibling(folder: Path, suffix: str) -> Path:
     return folder.with_name(folder.name + suffix)
 
 
+def projects_in(folder: Path) -> list[Path]:
+    """The SlideMage projects (folders with slide_ids.csv) in or below `folder`. A folder build's own `_internal`
+    is skipped: it holds the bundled example project."""
+    found = []
+    for root, dirs, files in os.walk(folder):
+        if MARKER in files:
+            found.append(Path(root))
+            dirs.clear()
+        elif "_internal" in dirs:
+            dirs.remove("_internal")
+    return sorted(found)
+
+
 def stage_folder_update(zip_path: Path, install_dir: Path, binary_name: str) -> Path:
     """Unpack the folder zip into "<install_dir>.update" and return it. The zip holds one folder (or its content
-    directly); a path that would leave the staging folder is refused. Nothing in `install_dir` is touched."""
+    directly); a path that would leave the staging folder is refused. Nothing in `install_dir` is touched.
+
+    Refused while a project lies in `install_dir` or in the "<install_dir>.old" an earlier update left: the swap
+    moves the one and deletes the other (issue #85)."""
+    held = projects_in(install_dir) + projects_in(_sibling(install_dir, OLD_SUFFIX))
+    if held:
+        listed = "\n".join(f"  {path}" for path in held)
+        raise UpdateError(f"These projects lie inside the program folder {install_dir} or the folder an earlier "
+                          f"update left next to it:\n{listed}\n\nAn update replaces those folders. Move the "
+                          "projects somewhere else, open them from there, then update again.")
     staging = _sibling(install_dir, UPDATE_SUFFIX)
     try:
         shutil.rmtree(staging, ignore_errors=True)
@@ -637,6 +673,46 @@ def start_helper(script: Path) -> subprocess.Popen:
     return subprocess.Popen(["/bin/sh", str(script)], start_new_session=True, **quiet)
 
 
-def remove_leftover_folder(install_dir: Path) -> None:
-    """Delete the "<folder>.old" a previous folder update left behind."""
-    shutil.rmtree(_sibling(install_dir, OLD_SUFFIX), ignore_errors=True)
+# The uninstall entry SlideMage-Setup.exe writes (packaging/slidemage.iss, AppId; Inno Setup appends "_is1").
+SETUP_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F2B8C41-3D7A-4E59-9B1C-5A0E7D2F4C83}_is1"
+
+
+def sync_setup_version(install_dir: Path, version: str) -> bool:
+    """Windows, a folder installed by SlideMage-Setup.exe: write `version` (VERSION_NUMBER, without its "v") as the
+    version "Installed apps" shows, which the setup wrote for the version it installed and a self-update would
+    otherwise leave behind. Only for the entry whose InstallLocation is `install_dir`. True when it was changed."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, SETUP_UNINSTALL_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+            location, _kind = winreg.QueryValueEx(key, "InstallLocation")
+            if Path(str(location)).resolve() != Path(install_dir).resolve():
+                return False
+            shown = version.removeprefix("v")
+            try:
+                current, _kind = winreg.QueryValueEx(key, "DisplayVersion")
+            except OSError:
+                current = None
+            if current == shown:
+                return False
+            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, shown)
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "SlideMage")
+            return True
+    except OSError:
+        return False
+
+
+def remove_leftover_folder(install_dir: Path) -> list[Path]:
+    """Delete the "<folder>.old" a previous folder update left behind, unless it holds projects (an update by a
+    SlideMage without the check in stage_folder_update moved them there, issue #85): then it is kept, and the
+    projects are returned so the user can be told where they are."""
+    old = _sibling(install_dir, OLD_SUFFIX)
+    held = projects_in(old)
+    if held:
+        _log.warning("Kept %s: it holds the projects %s", old, ", ".join(map(str, held)))
+    else:
+        shutil.rmtree(old, ignore_errors=True)
+    return held

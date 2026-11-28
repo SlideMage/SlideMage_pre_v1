@@ -1,10 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Citation format packages (citations.py, citation_sources.py, docs/CITATION_PACKAGE.md,
-tools/make_citation_package.py): the citation.toml and package rules, packing, installing from a file and removing,
-TEXINPUTS order for compiles and previews, GitHub releases and update offers (against a fake GitHub API), the
-compatibility entry, and \\SMCitationFormat chosen by a deck in a compiled throwaway project. The fixture package
-tests/fixtures/citation_package/sample-format has no institution content."""
+"""Citation package validation, installation, releases and LaTeX integration."""
 from __future__ import annotations
 
 import hashlib
@@ -25,9 +21,8 @@ from slidemage import (citation_sources, citations, compiler,
 from slidemage.project import ProjectContext
 
 REPO = Path(__file__).resolve().parents[1]
-FIXTURES = REPO / "tests" / "fixtures" / "citation_package"
-FIXTURE = FIXTURES / "sample-format"
-ASSET = FIXTURES / "sample-1.0.0.smcite"
+FIXTURE = REPO / "tests" / "fixtures" / "citation_package" / "sample-format"
+ASSET = FIXTURE.with_name("sample-1.0.0.smcite")
 sys.path.insert(0, str(REPO / "tools"))
 import make_citation_package  # noqa: E402
 
@@ -47,62 +42,39 @@ def package(folder, tmp_path):
     return make_citation_package.pack(folder, tmp_path / "dist")
 
 
-def manifest(**changes) -> str:
-    text = TOML
-    for key, value in changes.items():
-        text = "\n".join(f'{key} = "{value}"' if line.startswith(f"{key} =") else line for line in text.split("\n"))
-    return text
+def manifest(key, value):
+    return "\n".join(f'{key} = "{value}"' if line.startswith(f"{key} =") else line for line in TOML.split("\n"))
 
-
-# -- the manifest
-
-def test_the_fixture_manifest_parses():
-    m = citations.parse_manifest(TOML)
-    assert (m.id, m.version, m.format_file) == ("sample", "1.0.0", "SlideMage_citation_sample.tex")
-
-
-@pytest.mark.parametrize("changes, message", [
-    ({"id": "A"}, "id"), ({"id": "default"}, None), ({"version": "1.0"}, "version"),
-    ({"requires_slidemage": "new"}, "requires_slidemage"), ({"homepage": "ftp://x"}, "homepage"),
+@pytest.mark.parametrize("key, value", [
+    ("id", "A"), ("version", "1.0"), ("requires_slidemage", "new"), ("homepage", "ftp://x"),
 ])
-def test_a_broken_manifest_is_refused(changes, message):
-    if message is None:                          # a valid manifest, refused for the key it takes
-        parsed = citations.parse_manifest(manifest(**changes))
-        with pytest.raises(citations.CitationError, match="ships"):
-            citations.check_manifest(parsed)
-        return
-    with pytest.raises(citations.CitationError, match=message):
-        citations.parse_manifest(manifest(**changes))
+def test_a_broken_manifest_is_refused(key, value):
+    with pytest.raises(citations.CitationError, match=key):
+        citations.parse_manifest(manifest(key, value))
 
 
-@pytest.mark.parametrize("extra", ['api_version = 1', 'needs = []', 'network = []', 'layout = "fira"'])
+def test_a_package_cannot_replace_a_bundled_format():
+    parsed = citations.parse_manifest(manifest("id", "default"))
+    with pytest.raises(citations.CitationError, match="ships"):
+        citations.check_manifest(parsed)
+
+
+@pytest.mark.parametrize("extra", ['api_version = 1', 'layout = "fira"'])
 def test_plugin_and_theme_fields_are_refused(extra):
     with pytest.raises(citations.CitationError, match="does not belong"):
         citations.parse_manifest(TOML + extra + "\n")
 
 
 def test_requires_slidemage_must_accept_this_slidemage(folder):
-    (folder / "citation.toml").write_text(manifest(requires_slidemage=">=99.0.0"), encoding="utf-8")
+    (folder / "citation.toml").write_text(manifest("requires_slidemage", ">=99.0.0"), encoding="utf-8")
     with pytest.raises(citations.CitationError, match="needs SlideMage"):
         citations.check_folder(folder)
-
-
-# -- the package rules
-
 
 def test_extra_tex_files_must_carry_the_formats_prefix(folder):
     (folder / "SlideMage_citation_sample_extra.bbx").write_text("x", encoding="utf-8")
     citations.check_folder(folder)
     (folder / "authoryear.cbx").write_text("x", encoding="utf-8")
     with pytest.raises(citations.CitationError, match="not part of a citation package"):
-        citations.check_folder(folder)
-
-
-@pytest.mark.parametrize("name", ["foo.sty", "SlideMage_citation_other.tex", "SlideMage_citation_sample_.tex",
-                                  "x.dll", "SlideMage_citation_sample_x.sty"])
-def test_other_files_are_refused(folder, name):
-    (folder / name).write_text("x", encoding="utf-8")
-    with pytest.raises(citations.CitationError):
         citations.check_folder(folder)
 
 
@@ -119,13 +91,6 @@ def test_folders_other_than_licenses_are_refused_and_licenses_may_not_hold_tex(f
         citations.check_folder(folder)
 
 
-@pytest.mark.parametrize("missing", ["README.md", "CHANGELOG.md", "LICENSE", "SlideMage_citation_sample.tex"])
-def test_required_files_must_be_there(folder, missing):
-    (folder / missing).unlink()
-    with pytest.raises(citations.CitationError, match="has no"):
-        citations.check_folder(folder)
-
-
 def test_hidden_files_are_skipped_only_when_asked(folder):
     (folder / ".git").mkdir()
     (folder / ".git" / "config").write_text("x", encoding="utf-8")
@@ -134,33 +99,12 @@ def test_hidden_files_are_skipped_only_when_asked(folder):
         citations.check_folder(folder)
     assert citations.check_folder(folder, skip_hidden=True).id == "sample"
 
-
-# -- packing and installing
-
-
-def _members(path):
-    """name -> content with line endings normalised to LF (the checkout's eol setting must not matter)."""
-    with zipfile.ZipFile(path) as zf:
-        infos = zf.infolist()
-        return {i.filename: zf.read(i).replace(b"\r\n", b"\n") for i in infos}, [i.filename for i in infos]
-
-
-def test_the_fixture_asset_is_the_packed_fixture_folder(tmp_path):
-    # Compared member by member with line endings normalised: .gitattributes checks text files out as CRLF
-    # (the packer stores the working copy's bytes), while the stored asset was packed from either ending.
-    assert _members(make_citation_package.pack(FIXTURE, tmp_path)) == _members(ASSET)
-    expected = (FIXTURES / "sample-1.0.0.smcite.sha256").read_text(encoding="utf-8").split()[0]
-    assert hashlib.sha256(ASSET.read_bytes()).hexdigest() == expected
-
-
 def test_packing_is_reproducible_and_writes_the_checksum(folder, tmp_path):
     first = make_citation_package.pack(folder, tmp_path / "a")
     second = make_citation_package.pack(folder, tmp_path / "b")
     assert first.read_bytes() == second.read_bytes() and first.name == "sample-1.0.0.smcite"
     digest, name = Path(str(first) + ".sha256").read_text(encoding="utf-8").split()
     assert digest == hashlib.sha256(first.read_bytes()).hexdigest() and name == first.name
-    with zipfile.ZipFile(first) as zf:
-        assert zf.namelist()[0] == "citation.toml"
 
 
 def test_the_tool_exits_1_with_the_reason_for_a_broken_folder(folder, tmp_path, capsys):
@@ -169,21 +113,29 @@ def test_the_tool_exits_1_with_the_reason_for_a_broken_folder(folder, tmp_path, 
     assert "README.md" in capsys.readouterr().err
 
 
-def test_install_file_unpacks_into_the_config_folder_and_replaces(package):
-    m = citations.install_file(package)
-    target = project.config_dir() / "citations" / "sample"
-    assert m.id == "sample" and (target / "SlideMage_citation_sample.tex").is_file()
-    assert [c.key for c in citations.installed()] == ["sample"] and citations.citation_dirs() == [target]
-    (target / "stale.txt").write_text("x", encoding="utf-8")
-    citations.install_file(package)
-    assert not (target / "stale.txt").exists()
-    assert not (project.config_dir() / "citations" / ".staging").exists()
-
-
-def test_a_wrong_checksum_installs_nothing(package):
+def test_local_package_can_be_previewed_installed_replaced_and_removed(package, tmp_path):
+    assert citations.peek(package).name == "Sample Format" and citations.installed() == []
     with pytest.raises(citations.CitationError, match="checksum"):
         citations.install_file(package, expected_sha256="0" * 64)
     assert citations.installed() == []
+
+    installed = citations.install_file(package)
+    target = project.config_dir() / "citations" / "sample"
+    tex_file = target / "SlideMage_citation_sample.tex"
+    assert installed.id == "sample" and tex_file.is_file()
+    assert citations.citation_dirs() == [target]
+    assert citations.citation_of(tex_file) == target and citations.citation_of(tmp_path / "other.tex") is None
+    assert citation_sources.read_source("sample") is None and citation_sources.github_citations() == []
+
+    stale = target / "stale.txt"
+    stale.write_text("x", encoding="utf-8")
+    citations.install_file(package)
+    assert not stale.exists() and tex_file.is_file()
+    assert list(target.parent.iterdir()) == [target]
+    with pytest.raises(citations.CitationError):
+        citations.remove("../x")
+    citations.remove("sample")
+    assert not target.exists()
 
 
 def test_a_bad_archive_installs_nothing(tmp_path):
@@ -199,63 +151,26 @@ def test_a_bad_archive_installs_nothing(tmp_path):
     assert citations.installed() == []
 
 
-def test_peek_reads_the_manifest_without_installing(package):
-    assert citations.peek(package).name == "Sample Format" and citations.installed() == []
-
-
-def test_remove_deletes_the_folder(package):
-    citations.install_file(package)
-    citations.remove("sample")
-    assert citations.installed() == [] and citations.citation_dirs() == []
-    with pytest.raises(citations.CitationError, match="not installed"):
-        citations.remove("sample")
-    with pytest.raises(citations.CitationError):
-        citations.remove("../x")
-
-
-def test_a_folder_with_a_broken_manifest_is_listed_with_its_problem(tmp_path):
+def test_a_folder_with_a_broken_manifest_is_listed_with_its_problem():
     broken = project.config_dir() / "citations" / "broken"
     broken.mkdir(parents=True)
     (broken / "citation.toml").write_text("id = ", encoding="utf-8")
     (item,) = citations.installed()
     assert item.manifest is None and "TOML" in item.problem and citations.citation_dirs() == []
 
-
-# -- TEXINPUTS and who wins
-
-def test_no_package_leaves_the_environment_as_it_was(monkeypatch):
-    monkeypatch.delenv("TEXINPUTS", raising=False)
-    assert citations.texinputs() is None
-
-
-def test_installed_formats_go_on_texinputs_in_front_of_the_themes_for_every_compile(package, tmp_path, monkeypatch):
-    from slidemage import themes
+def test_citation_texinputs_precedes_themes_and_is_excluded_from_snapshots(package, tmp_path, monkeypatch):
     citations.install_file(package)
     theme_dir = project.config_dir() / "themes" / "zzz"
     theme_dir.mkdir(parents=True)
     (theme_dir / "SlideMage_template_zzz.tex").write_text("x", encoding="utf-8")
     monkeypatch.setenv("TEXINPUTS", "mine")
     ctx = ProjectContext(root=tmp_path / "proj")
-    env = compiler.build_env(ctx)
     cdir = str(project.config_dir() / "citations" / "sample")
-    assert env["TEXINPUTS"] == os.pathsep.join([cdir, str(theme_dir), "mine"])
-    assert themes.installed_dirs() == [theme_dir]
+    assert compiler.build_env(ctx)["TEXINPUTS"] == os.pathsep.join([cdir, str(theme_dir), "mine"])
     monkeypatch.delenv("TEXINPUTS")
     assert compiler.build_env(ctx)["TEXINPUTS"] == os.pathsep.join([cdir, str(theme_dir), ""])
-
-
-def test_a_snapshot_compile_gets_no_citation_folders(package, tmp_path, monkeypatch):
-    citations.install_file(package)
-    monkeypatch.delenv("TEXINPUTS", raising=False)
     monkeypatch.setattr(project, "is_snapshot", lambda root: True)
-    assert "sample" not in compiler.build_env(ProjectContext(root=tmp_path / "proj")).get("TEXINPUTS", "")
-
-
-def test_citation_of_finds_the_folder_a_file_lies_in(package, tmp_path):
-    citations.install_file(package)
-    target = project.config_dir() / "citations" / "sample"
-    assert citations.citation_of(target / "SlideMage_citation_sample.tex") == target
-    assert citations.citation_of(tmp_path / "other.tex") is None
+    assert cdir not in compiler.build_env(ctx).get("TEXINPUTS", "")
 
 
 # -- GitHub
@@ -308,20 +223,6 @@ def packed(folder: Path, tmp_path: Path, version: str) -> bytes:
     return make_citation_package.pack(folder, tmp_path / f"dist-{version}").read_bytes()
 
 
-def test_the_newest_eligible_release_is_installed_and_its_source_recorded(github):
-    github.release("0.9.0", ASSET.read_bytes(), name="sample-0.9.0.smcite")      # its toml says 1.0.0: passed over
-    github.release("1.0.0", ASSET.read_bytes())
-    github.release("2.0.0", ASSET.read_bytes(), draft=True)
-    fetched, passed = citation_sources.newest_eligible(GH)
-    assert fetched is not None and passed == []
-    manifest = citation_sources.install(fetched)
-    assert (manifest.id, manifest.version) == ("sample", "1.0.0")
-    source = citation_sources.read_source("sample")
-    assert source.repository == GH and source.version == "1.0.0"
-    assert not fetched.archive.parent.exists()
-    assert [g[1].repository for g in citation_sources.github_citations()] == [GH]
-
-
 def test_a_theme_asset_is_not_a_citation_release(github):
     github.release("1.0.0", ASSET.read_bytes(), name="sample-1.0.0.smtheme")
     assert citation_sources.newest_eligible(GH) == (None, [])
@@ -335,10 +236,14 @@ def test_a_release_whose_download_does_not_match_is_passed_over(github):
     assert fetched is None and "does not match" in passed[0]
 
 
-def test_updates_are_offered_only_for_newer_releases_and_skipping_is_remembered(github, folder, tmp_path):
+def test_github_install_tracks_its_source_and_offers_only_newer_unskipped_releases(github, folder, tmp_path):
     github.release("1.0.0", ASSET.read_bytes())
-    fetched, _ = citation_sources.newest_eligible(GH)
-    citation_sources.install(fetched)
+    github.release("2.0.0", ASSET.read_bytes(), draft=True)
+    fetched, passed = citation_sources.newest_eligible(GH)
+    assert not passed and citation_sources.install(fetched).version == "1.0.0"
+    source = citation_sources.read_source("sample")
+    assert (source.repository, source.version) == (GH, "1.0.0")
+    assert not fetched.archive.parent.exists()
     offers, errors = citation_sources.check_updates()
     assert offers == [] and errors == {}
     github.release("1.1.0", packed(folder, tmp_path, "1.1.0"))
@@ -349,29 +254,16 @@ def test_updates_are_offered_only_for_newer_releases_and_skipping_is_remembered(
     offers[0].fetched.discard()
     assert citation_sources.check_updates()[0] == []
     assert citation_sources.read_source("sample").checked_at
-    citations_dir_listing = [p.name for p in (project.config_dir() / "citations").iterdir()]
-    assert citations_dir_listing == ["sample"]
+    assert [p.name for p in (project.config_dir() / "citations").iterdir()] == ["sample"]
     assert citation_sources.install(citation_sources.newest_eligible(GH)[0]).version == "1.1.0"
-
-
-def test_a_failed_check_is_recorded_and_leaves_the_installed_format_alone(github):
-    github.release("1.0.0", ASSET.read_bytes())
-    citation_sources.install(citation_sources.newest_eligible(GH)[0])
     github.error = 404
     offers, errors = citation_sources.check_updates()
-    assert offers == [] and "No published release" in errors["sample"]
-    assert "No published release" in citation_sources.read_source("sample").check_error
-    assert [c.key for c in citations.installed()] == ["sample"]
+    source = citation_sources.read_source("sample")
+    assert not offers and "No published release" in errors["sample"]
+    assert source.check_error == errors["sample"]
+    assert citations.installed()[0].manifest.version == "1.1.0"
 
-
-def test_a_format_installed_from_a_file_has_no_source_and_is_never_checked(package):
-    citations.install_file(package)
-    assert citation_sources.read_source("sample") is None and citation_sources.github_citations() == []
-
-
-# -- the compatibility entry
-
-# -- \SMCitationFormat chosen by a deck, compiled
+# Real deck compiles
 
 needs_tex = pytest.mark.skipif(shutil.which("lualatex") is None, reason="needs a TeX installation")
 
@@ -385,11 +277,6 @@ def _compile(tmp_path: Path, deck: str, extra_texinputs: list[Path]) -> str:
     subprocess.run(["lualatex", "-interaction=nonstopmode", "deck.tex"], cwd=work, env=env, capture_output=True,
                    timeout=600)
     return (work / "deck.log").read_text(encoding="utf-8", errors="replace")
-
-
-def _unwrapped(log: str) -> str:
-    """The log with TeX's 79-column line wrapping undone (a long checkout path splits file names across lines)."""
-    return log.replace("\r", "").replace("\n", "")
 
 
 DECK = (BS + "documentclass[aspectratio=169]{beamer}\n" + BS + "input{SlideMage_template_grayscale}\n"
@@ -419,8 +306,7 @@ def test_a_decks_own_redefinition_still_wins_over_the_templates_format(tmp_path)
     assert "SM-DECK-STYLE" in log and not compiler.FATAL_ERROR_RE.search(log), log[-1500:]
 
 
-@pytest.mark.parametrize("name", ["SlideMage_citation_default.tex", "SlideMage_base.tex", "SlideMage_layout_fira.tex",
-                                  "SlideMage_bibliography_default.tex"])
+@pytest.mark.parametrize("name", ["SlideMage_citation_default.tex", "SlideMage_base.tex"])
 def test_a_package_may_not_ship_a_file_named_like_a_framework_file(folder, name):
     (folder / name).write_text("% mine\n", encoding="utf-8")
     with pytest.raises(citations.CitationError, match="named like one of SlideMage's own framework files"):

@@ -27,12 +27,15 @@ def service(qapp, tmp_path):
 
 def test_a_short_command_reports_output_and_exit(service, tmp_path):
     out, codes = [], []
-    session = service.start(["sh", "-c", "echo hello; pwd; exit 3"], with_widget=False,
-                            on_output=out.append, on_exit=codes.append)
+    other = tmp_path / "other"
+    other.mkdir()
+    session = service.start(["sh", "-c", "echo $FIXTURE_VAR; pwd; exit 3"],
+                            {"FIXTURE_VAR": "hello", "PATH": "/usr/bin:/bin"}, other,
+                            with_widget=False, on_output=out.append, on_exit=codes.append)
     wait_until(lambda: codes)
     assert codes == [3]
     text = b"".join(out).decode()
-    assert "hello" in text and str(tmp_path.resolve()) in text
+    assert "hello" in text and str(other.resolve()) in text
     assert not session.running and session.widget is None
     session.stop()
     session.stop()          # twice is fine
@@ -49,18 +52,6 @@ def test_input_reaches_the_program_and_stop_ends_it(service):
     QCoreApplication.processEvents()
     assert not session.running
     assert codes == []      # a stopped program's late exit is not reported
-
-
-def test_env_and_cwd_are_used(service, tmp_path):
-    other = tmp_path / "other"
-    other.mkdir()
-    out = []
-    codes = []
-    service.start(["sh", "-c", "echo $FIXTURE_VAR; pwd"], {"FIXTURE_VAR": "yes", "PATH": "/usr/bin:/bin"}, other,
-                  with_widget=False, on_output=out.append, on_exit=codes.append)
-    wait_until(lambda: codes)
-    text = b"".join(out).decode()
-    assert "yes" in text and str(other.resolve()) in text
 
 
 def test_a_program_that_cannot_start_raises(service):
@@ -101,18 +92,14 @@ def host(tmp_path, monkeypatch):
     return PluginHost(read_manifest(FIXTURES / "hello"), ctx)
 
 
-def test_the_host_needs_a_window_for_the_terminal(host):
+def test_the_host_hands_out_the_service_when_it_has_a_window(host):
     with pytest.raises(RuntimeError, match="no window"):
         host.terminal()
 
+    from types import SimpleNamespace
+    from slidemage.ui.kit.tokens import tokens_for
 
-def test_the_host_hands_out_the_service(host, tmp_path):
-    class Ui:
-        def terminal_tokens(self):
-            from slidemage.ui.kit.tokens import tokens_for
-            return tokens_for(True)
-
-    host.ui = Ui()
+    host.ui = SimpleNamespace(terminal_tokens=lambda: tokens_for(True))
     service = host.terminal()
     assert isinstance(service, TerminalService) and service.root == host.ctx.root
 

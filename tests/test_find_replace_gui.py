@@ -1,11 +1,9 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Find and Replace behavior in the shared source editor."""
 from __future__ import annotations
 
 import pytest
 from PySide6.QtCore import Qt
-from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QPushButton
 
@@ -77,16 +75,29 @@ def test_empty_and_absent_queries_leave_text_unchanged(qapp):
     assert editor.text() == "alpha beta"
 
 
+def test_the_bib_always_shows_the_find_and_replace_bars(qapp):
+    app = type("App", (), {"theme": ThemeManager(), "project": EXAMPLE_PROJECT})()
+    bib = SourceFile(app, EXAMPLE_PROJECT.bibliography_path)
+    assert bib.is_bib
+    bib.show()
+    qapp.processEvents()
+    bar = bib.find_bar
+    assert bar.isVisible() and bar.find_entry.isVisible() and bar.replace_entry.isVisible()
+    QTest.keyClick(bar.find_entry, Qt.Key.Key_Escape)                    # gives the focus back, does not hide
+    bar.hide_bar()
+    assert bar.isVisible()
+
+
 def test_replace_controls_and_ctrl_h_are_available(tmp_path, qapp):
     path = tmp_path / "deck.tex"
     path.write_text("alpha", encoding="utf-8")
     file = SourceFile(type("App", (), {"theme": ThemeManager(), "project": EXAMPLE_PROJECT})(), path)
     labels = {button.text() for button in file.find_bar.findChildren(QPushButton)}
     assert {"Replace", "Replace All"} <= labels
-    assert any(shortcut.key() == QKeySequence("Ctrl+H") for shortcut in file.findChildren(QShortcut))
     file.show()
     file.editor.setFocus()
     qapp.processEvents()
+    assert not file.find_bar.isVisible()
     QTest.keyClick(file.editor, Qt.Key.Key_H, Qt.KeyboardModifier.ControlModifier)
     qapp.processEvents()
     assert file.find_bar.isVisible()

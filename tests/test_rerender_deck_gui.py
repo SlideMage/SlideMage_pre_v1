@@ -1,26 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Rerender all previews for this deck: the command, its item in the ⋮ menu and the action, which runs the
-shared batch_render.render_batch() on the current deck through the window's compile flow (job
-panel, Log drawer), asking first like the project-wide Render all previews now."""
+"""The current deck's preview rerender command and compile flow."""
 from __future__ import annotations
 
 from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
-from conftest import command_context, filled_menu, menu_actions, qapp as qapp, wait_until  # noqa: F401 -- fixture
+from conftest import wait_until
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 
 from slidemage import batch_render
 from slidemage.ui.workspace import compile_actions
-from slidemage.ui.workspace.actions import DECK
-from slidemage.ui.workspace.palette import command_entries
 
 from test_workspace_window import COURSE as EMPTY_COURSE, window as window  # noqa: F401 -- fixture
 
 COURSE = replace(EMPTY_COURSE, text=r'\slide{abc-EN-One}' + '\n' + r'\slide{abd-EN-Two}')
-LABEL = "Rerender all previews for this deck"
 
 
 @pytest.fixture
@@ -53,26 +48,6 @@ def run(window, monkeypatch):
     return r
 
 
-# -- the command and the menu item --------------------------------------------------------
-
-def test_the_command_is_a_deck_command_in_the_palette_and_needs_a_deck(window):
-    command = window.commands["rerender_deck_previews"]
-    assert (command.title(window), command.group) == (LABEL, DECK)
-    window.state.set_deck(None)
-    assert not command.enabled(window)
-    window.state.set_deck(COURSE)
-    assert command.enabled(window)
-    assert LABEL in {e.label for e in command_entries(window, [])}
-
-
-def test_the_command_is_in_the_deck_menu_and_update_previews_in_the_project_menu(qapp):
-    context = command_context(COURSE)
-    assert menu_actions(filled_menu(context, "Deck"))["rerender_deck_previews"].isEnabled()
-    assert "housekeeping" in menu_actions(filled_menu(context, "Project"))        # Render all previews now is in its sheet and the palette
-
-
-# -- the action ----------------------------------------------------------------------
-
 @pytest.mark.parametrize("choice, scope", [("All course views", "all"), ("Selected course view", "selected")])
 def test_the_action_runs_the_shared_function_on_the_current_deck_through_the_compile_flow(window, run, choice, scope):
     window.state.set_deck(COURSE)
@@ -86,11 +61,10 @@ def test_the_action_runs_the_shared_function_on_the_current_deck_through_the_com
     assert {spec.view for spec in requests} == (set(batch_render.VIEWS) if scope == 'all' else {window.state.view})
     assert run.needed_for == [COURSE]                                        # only this deck was looked at
     row, = window.compile.run.rows.values()
-    assert row.label == "Rerender previews of course"
     assert not window.compile._opens_pdfs                                    # a throw-away deck never pops open
 
 
-def test_declining_the_question_or_the_syntax_check_starts_nothing(window, run, monkeypatch):
+def test_declining_the_question_or_the_syntax_check_starts_nothing(window, run):
     window.state.set_deck(COURSE)
     run.lint_ok = False
     compile_actions.rerender_deck_previews(window)

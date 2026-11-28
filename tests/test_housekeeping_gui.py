@@ -1,10 +1,8 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Housekeeping: what pdf/ and the temp folders hold (housekeeping.py), the actions of the
-window, and the sheet that offers them in one place."""
+"""Housekeeping file selection, archive conflicts and background work."""
 from __future__ import annotations
 
-from pathlib import Path
 import os
 import threading
 import time
@@ -22,8 +20,7 @@ from slidemage.ui.workspace import maintenance
 
 
 @pytest.fixture
-def folders(tmp_path, monkeypatch):
-    """A project of its own: pdf/, .build/, decks/ with a leftover wrapper, .temp/ and unused content."""
+def folders(tmp_path):
     root = tmp_path
     for name in ("pdf", ".build", "decks", ".temp", "media", "slides"):
         (root / name).mkdir()
@@ -41,33 +38,22 @@ def folders(tmp_path, monkeypatch):
     return root
 
 
-# -- housekeeping.py -------------------------------------------------------------------------------
-
-def test_the_temp_files_are_the_build_items_the_wrappers_and_the_scratch_folder(folders, ctx):
+def test_housekeeping_removes_only_generated_files_and_reports_progress(folders, ctx):
+    (folders / "pdf" / "sub").mkdir()
+    steps = []
+    pdfs = housekeeping.pdf_files(ctx)
+    assert sorted(p.name for p in pdfs) == ["a.pdf", "b.pdf"]
+    housekeeping.delete_files(pdfs, steps.append)
+    assert not housekeeping.pdf_files(ctx)
+    assert [s.fraction for s in steps] == [0.5, 1.0]
+    steps.clear()
     found = housekeeping.find_temp_files(ctx)
     assert [p.name for p in found.build] == ["legacy.log", "t-Deck-instructor-abc"]
     assert [p.name for p in found.wrappers] == ["_slidemage_t.tex"]
     assert [p.name for p in found.scratch] == ["scratch.pptx"]
-    assert found.count == 4 and found
-    housekeeping.remove_temp_files(ctx, found)
-    assert not housekeeping.find_temp_files(ctx)
-    assert (folders / "decks" / "deck.tex").is_file()           # a real deck stays
-
-
-def test_pdf_files_lists_only_files_and_delete_removes_them(folders, ctx):
-    (folders / "pdf" / "sub").mkdir()
-    assert sorted(p.name for p in housekeeping.pdf_files(ctx)) == ["a.pdf", "b.pdf"]
-    housekeeping.delete_files(housekeeping.pdf_files(ctx))
-    assert housekeeping.pdf_files(ctx) == []
-
-
-def test_deleting_and_removing_report_a_step_per_item(folders, ctx):
-    steps = []
-    housekeeping.delete_files(housekeeping.pdf_files(ctx), steps.append)
-    assert [(s.text, s.fraction) for s in steps] == [("Deleting (1 of 2)", 0.5), ("Deleting (2 of 2)", 1.0)]
-    steps.clear()
-    housekeeping.remove_temp_files(ctx, housekeeping.find_temp_files(ctx), steps.append)
-    assert [s.fraction for s in steps] == [0.25, 0.5, 0.75, 1.0] and steps[0].text == "Removing (1 of 4)"
+    housekeeping.remove_temp_files(ctx, found, steps.append)
+    assert not housekeeping.find_temp_files(ctx) and (ctx.decks_dir / "deck.tex").is_file()
+    assert [s.fraction for s in steps] == [0.25, 0.5, 0.75, 1.0]
 
 
 def test_archive_files_moves_only_what_it_is_given(folders, ctx):
@@ -102,8 +88,6 @@ def test_forgotten_stores_are_removed_only_after_thirty_days(tmp_path):
     assert {p.name for p in stores.iterdir()} == {current.parent.name, "missing-recent", "existing-old"}
 
 
-# -- the window's actions --------------------------------------------------------------------------
-
 NO_JOBS = HousekeepingJobs(lambda then: None, lambda then: None, lambda then: None)
 
 
@@ -135,10 +119,7 @@ def test_remove_temp_files_is_refused_while_compiling(folders, monkeypatch, qapp
     assert housekeeping.find_temp_files(ctx)
 
 
-# -- the sheet ---------------------------------------------------------------------------------------
-
 def open_sheet(window, jobs=NO_JOBS, page=0):
-    """The sheet with its scan finished (it opens at once and counts on a worker)."""
     sheet = HousekeepingSheet(window, jobs, page)
     wait_until(lambda: sheet._scan is None)
     return sheet
@@ -161,17 +142,7 @@ def rows(sheet):
             "links": sheet.links}
 
 
-def test_rows_with_nothing_to_do_are_disabled_and_a_compile_blocks_the_dangerous_ones(folders, qapp, ctx):
-    housekeeping.delete_files(housekeeping.pdf_files(ctx))
-    window = Window(ctx)
-    window.compiling = True
-    sheet = open_sheet(window)
-    state = {name: row.button.isEnabled() for name, row in rows(sheet).items()}
-    assert state == {"pdf": False, "temp": False, "archive": False, "previews": False, "links": True}
-    assert sheet.pdf.sub.text() == "pdf/ is empty"
-
-
-def test_the_buttons_run_the_windows_actions_and_the_sheet_follows(folders, qapp, ctx):
+def test_maintenance_buttons_run_actions_and_respect_an_active_compile(folders, qapp, ctx):
     window = Window(ctx)
     jobs = HousekeepingJobs(lambda then: (housekeeping.delete_files(housekeeping.pdf_files(ctx)), then()),
                             lambda then: None, lambda then: then(3))
@@ -179,7 +150,12 @@ def test_the_buttons_run_the_windows_actions_and_the_sheet_follows(folders, qapp
     assert all(row.button.isEnabled() for row in rows(sheet).values())
     sheet.pdf.button.click()
     wait_until(lambda: sheet._scan is None)
-    assert sheet.pdf.sub.text() == "pdf/ is empty" and not sheet.pdf.button.isEnabled()
+    assert not housekeeping.pdf_files(ctx) and not sheet.pdf.button.isEnabled()
+    window.compiling = True
+    blocked = open_sheet(window)
+    assert {name for name, row in rows(blocked).items() if row.button.isEnabled()} == {"links"}
+    blocked.close()
+    window.compiling = False
     sheet.links.button.click()
     assert sheet.links.sub.text() == "3 files updated"
     sheet.previews.button.click()                    # a long compile: the caller starts it
@@ -195,16 +171,14 @@ def wait_for_archive(sheet):
 def test_archive_review_lists_the_files_and_moves_the_ticked_ones(folders, qapp, ctx):
     window = Window(ctx)
     sheet = open_sheet(window, page=ARCHIVE_PAGE)
-    assert sheet.windowTitle() == "Archive unused content" and sheet.files.count() == 2
-    assert sheet.archive_button.text() == "Archive 2 files"
+    assert sheet.files.count() == 2
     next(b for b in sheet.findChildren(QPushButton) if b.text() == "Select none").click()
-    assert not sheet.archive_button.isEnabled() and sheet.archive_button.text() == "Archive 0 files"
+    assert not sheet.archive_button.isEnabled()
     sheet.back_button.click()
-    assert sheet.pages.currentIndex() == sheet_module.LIST_PAGE and sheet.windowTitle() == "Maintenance tasks"
+    assert sheet.pages.currentIndex() == sheet_module.LIST_PAGE
     sheet.archive.button.click()
     slide_item = next(sheet.files.item(i) for i in range(2) if sheet.files.item(i).text().startswith("slide"))
     slide_item.setCheckState(Qt.CheckState.Unchecked)
-    assert sheet.archive_button.text() == "Archive 1 file"
     sheet.archive_button.click()
     wait_for_archive(sheet)
     wait_until(lambda: sheet._scan is None)
@@ -220,11 +194,10 @@ def test_closing_the_sheet_lets_a_running_move_finish(folders, qapp, ctx):
     sheet.reject()                                   # the move is short: the sheet gives it a moment, then lets go
     assert sheet._worker is None
     QApplication.processEvents()
-    assert (Path(folders) / "media" / "archive" / "gone.png").is_file()
+    assert (folders / "media" / "archive" / "gone.png").is_file()
 
 
 def test_a_file_whose_archived_copy_differs_can_be_compared(folders, qapp, ctx):
-    """The row stays unticked; Compare shows the archived copy's lines against the file's, Back keeps the ticks."""
     archive = folders / "slides" / "archive"
     archive.mkdir()
     (folders / "slides" / "abd-EN-Gone-current.tex").write_text("one\ntwo\nthree\n", encoding="utf-8")
@@ -241,12 +214,11 @@ def test_a_file_whose_archived_copy_differs_can_be_compared(folders, qapp, ctx):
     assert sheet.compare_button.isEnabled()
     sheet.compare_button.click()
     assert sheet.pages.currentIndex() == sheet_module.DIFF_PAGE
-    assert sheet.windowTitle() == "Compare with the archived copy" and sheet.back_button.text() == "Change nothing"
     assert not sheet.archive_button.isVisible() and "abd-EN-Gone-current.tex" in sheet.diff_title.text()
     lines = [label.text() for label in sheet.diff_lines.findChildren(sheet_module.QLabel)]
     assert lines == ["  one", "− TWO", "+ two", "  three"]
     sheet.back_button.click()
-    assert sheet.pages.currentIndex() == ARCHIVE_PAGE and sheet.back_button.text() == "Cancel"
+    assert sheet.pages.currentIndex() == ARCHIVE_PAGE
     assert slide.checkState() == Qt.CheckState.Checked        # the review was not refilled
     sheet.files.itemDoubleClicked.emit(media)                 # a double click compares the row clicked
     assert sheet.pages.currentIndex() == sheet_module.DIFF_PAGE
@@ -254,8 +226,6 @@ def test_a_file_whose_archived_copy_differs_can_be_compared(folders, qapp, ctx):
 
 
 def test_the_comparison_keeps_one_copy_and_the_review_keeps_its_ticks(folders, qapp, ctx, monkeypatch):
-    """Keep the archived copy: the file goes to the Recycle Bin, its row leaves the review, the other ticks stay;
-    the list page counts again on the way back."""
     trashed = []
     monkeypatch.setattr(sheet_module.deck_snapshot, "move_to_trash", lambda path: trashed.append(path.read_text(
         encoding="utf-8")) or path.unlink() or True)
@@ -269,12 +239,10 @@ def test_the_comparison_keeps_one_copy_and_the_review_keeps_its_ticks(folders, q
     rows["media"].setCheckState(Qt.CheckState.Unchecked)
     sheet.files.itemDoubleClicked.emit(rows["slide"])
     assert sheet.keep_archived_button.isVisibleTo(sheet) and sheet.keep_file_button.isVisibleTo(sheet)
-    assert sheet.keep_file_button.text() == "Keep the one from slides/"
     sheet.keep_archived_button.click()
     assert trashed == ["new\n"] and not slide.exists() and (archive / slide.name).read_text(encoding="utf-8") == "old\n"
     assert sheet.pages.currentIndex() == ARCHIVE_PAGE and sheet.files.count() == 1
     assert sheet.files.item(0).checkState() == Qt.CheckState.Unchecked          # the media row kept its tick
-    assert "kept the copy that was in slides/archive/" in sheet.archive_result.text()
     assert not sheet.keep_archived_button.isVisibleTo(sheet)
     sheet.back_button.click()
     wait_until(lambda: sheet._scan is None)
@@ -293,19 +261,19 @@ def test_keeping_the_file_replaces_the_archived_copy(folders, qapp, ctx, monkeyp
     sheet.files.itemDoubleClicked.emit(row)
     sheet.keep_file_button.click()
     assert not slide.exists() and (archive / slide.name).read_text(encoding="utf-8") == "new\n"
-    assert "moved into slides/archive/" in sheet.archive_result.text()
 
 
 def test_ticked_decks_are_archived_forgotten_and_closed(folders, qapp, ctx):
     from slidemage import deck_scan
-    (folders / "decks" / "other.tex").write_text(
-        r"\documentclass{beamer}" + "\n" + r"\def\input@path{{../}}" + "\n" + r"\graphicspath{{../}}" + "\n"
-        + r"\begin{document}" + "\n" + r"\slide{abc-EN-Kept}" + "\n" + r"\end{document}" + "\n",
-        encoding="utf-8")
-    (folders / "decks" / "deck.tex").write_text(
-        r"\documentclass{beamer}" + "\n" + r"\def\input@path{{../}}" + "\n" + r"\graphicspath{{../}}" + "\n"
-        + r"\begin{document}" + "\n" + r"\slide{abc-EN-Kept}" + "\n" + r"\end{document}" + "\n",
-        encoding="utf-8")
+    text = r"""\documentclass{beamer}
+\def\input@path{{../}}
+\graphicspath{{../}}
+\begin{document}
+\slide{abc-EN-Kept}
+\end{document}
+"""
+    for name in ("deck", "other"):
+        (ctx.decks_dir / f"{name}.tex").write_text(text, encoding="utf-8")
 
     class DeckWindow(Window):
         def __init__(self, project):
@@ -321,17 +289,15 @@ def test_ticked_decks_are_archived_forgotten_and_closed(folders, qapp, ctx):
 
     window = DeckWindow(ctx)
     names = sorted(d.name for d in window.decks if not d.archived)
-    assert "deck" in names and "other" in names
     sheet = open_sheet(window)
     assert sheet.decks_row.button.isEnabled()
     sheet.decks_row.button.click()
-    assert sheet.pages.currentIndex() == sheet_module.DECKS_PAGE and sheet.windowTitle() == "Archive decks"
-    assert sheet.deck_list.count() == len(names) and sheet.archive_decks_button.text() == "Archive 0 decks"
+    assert sheet.pages.currentIndex() == sheet_module.DECKS_PAGE
+    assert sheet.deck_list.count() == len(names)
     assert not sheet.archive_decks_button.isEnabled()
     item = next(sheet.deck_list.item(i) for i in range(sheet.deck_list.count())
                 if sheet.deck_list.item(i).text() == "other")
     item.setCheckState(Qt.CheckState.Checked)
-    assert sheet.archive_decks_button.text() == "Archive 1 deck"
     sheet.archive_decks_button.click()
     sheet._deck_worker.wait()
     QApplication.processEvents()

@@ -24,33 +24,36 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from PySide6.QtCore import QPoint, Qt, Signal
-from PySide6.QtGui import QKeySequence, QShortcut, QTextCursor
+from PySide6.QtGui import QGuiApplication, QKeySequence, QShortcut, QTextCursor
 from PySide6.QtWidgets import (
     QGridLayout,
     QHBoxLayout,
     QLabel,
     QMessageBox,
-    QStackedWidget,
     QVBoxLayout,
     QWidget,
 )
 
 from ...ai import routes
+from . import color_picker
 from .version_bar import VersionState
 from ... import languages, latex_edit, slide_templates, slide_versioning, theme_colors, view_themes
-from ...latex_edit import ASKS, INSERT_BLOCK_COMMANDS, INSERT_COMMANDS, INSERT_LIST_COMMANDS, Insert, multilingual_for
+from ...latex_edit import (ASKS, INSERT_BLOCK_COMMANDS, INSERT_EXTERNAL_COMMANDS, INSERT_LIST_COMMANDS,
+                           INSERT_PLACEMENT_COMMANDS, INSERT_VISIBILITY_COMMANDS, Insert, multilingual_for)
 from ...selection import NO_SELECTION, Selection, SelectionError, capture
 from ..dialogs import qr_code as qr_dialog
 from ..dialogs.citation import CitationDialog
 from ..kit.tokens import SPACE
 from ..kit import kit_qss as q
-from ..kit.widgets import Button, Chip, ElidedLabel, IconButton, Popover, PopoverMenu, SplitButton, Surface
+from ..kit.widgets import (Button, Chip, CurrentPageStack, ElidedLabel, IconButton, Popover, PopoverMenu, SplitButton,
+                           Surface, choose_color)
 from .insert_popovers import CitationPopover, CodeFilePopover, LinkPopover
 from .selection_tasks import PROOFREAD, REWRITE, add_menu_items
 from .source_file import REPLACE_KEY, SourceFile, autosave_on
 from . import spell_check
 
 LETTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+CUSTOM_COLOR = "custom-color"        # the Color menu's key for "Custom color…" (no theme color has a dash)
 # The Tools menu's note on what Reindent does, per SourceFile.reindent_kind.
 REINDENT_META = {"slide": "one tab per \\begin level", "deck": "per \\begin, \\if and { level",
                  "bib": "one tab per field"}
@@ -70,8 +73,9 @@ class SourcePane(Surface):
     saved = Signal(object)               # the Path that was saved
     render_requested = Signal()          # Ctrl+R: render the buffer
     restore_requested = Signal(object)   # Path of a frozen version to make current
-    version_requested = Signal(str)      # id_slug: Update Version of that slide
-    version_level_requested = Signal(str, str)      # id_slug, "patch" | "minor" | "major": Update Version at that level
+    revert_requested = Signal(object)   # current slide path
+    version_requested = Signal(object)      # current slide path: Update Version of that slide
+    version_level_requested = Signal(object, str)      # current slide path, "patch" | "minor" | "major": Update Version at that level
     version_state = Signal(object)       # a VersionState for the Preview's version buttons, None: none to show
     file_requested = Signal(object)      # Path of another file to show
     reference_added = Signal()           # an entry was added to SlideMage.bib
@@ -79,6 +83,7 @@ class SourcePane(Surface):
     def __init__(self, app) -> None:
         super().__init__()
         self.app = app
+        self._color_picker = None        # the open screen color picker (color_picker.py)
         self._files: dict[Path, SourceFile] = {}
         self._held: dict[Path, int] = {}    # files a tab needs, and how many do: not dropped when out of view
         self._current: Optional[SourceFile] = None
@@ -94,7 +99,7 @@ class SourcePane(Surface):
         layout.addWidget(self._jump_bar)
         self._frozen_bar = self._build_frozen_bar()
         layout.addWidget(self._frozen_bar)
-        self._stack = QStackedWidget()
+        self._stack = CurrentPageStack()
         self._stack.setObjectName(q.SURFACE)
         self._empty = QLabel()
         self._empty.setWordWrap(True)
@@ -181,17 +186,15 @@ class SourcePane(Surface):
         self._color_button.clicked.connect(self._open_color_menu)
         row.addWidget(self._color_button)
         self._insert_button = Button("Insert ▾", "ghost", compact=True)
+        self._insert_button.setToolTip("Insert a link, a QR code, a code file, a list, a block, a reveal step, "
+                                       "a corner figure, a text box and more")
         self._insert_button.clicked.connect(self._open_insert_menu)
         row.addWidget(self._insert_button)
         self._cite_button = Button("Cite ▾", "ghost", compact=True)
         self._cite_button.setToolTip("Insert a citation of an entry of SlideMage.bib")
         self._cite_button.clicked.connect(self._open_citation_popover)
         row.addWidget(self._cite_button)
-        # "QR" beside Insert and Cite: the row sets the pane's minimum width (Split view).
-        self._qr_button = Button("QR", "ghost", compact=True)
-        self._qr_button.setToolTip("Insert a QR code for a link, an email, a contact, a calendar event or a map location")
-        self._qr_button.clicked.connect(self._open_qr_dialog)
-        row.addWidget(self._qr_button)
+        # (QR codes are under Insert, External elements, since 2026-11-24: the separate QR button is gone.)
         row.addStretch(1)
         self._tools_button = Button("Tools ▾", "ghost", compact=True)
         self._tools_button.clicked.connect(self._open_tools_menu)
@@ -261,7 +264,7 @@ class SourcePane(Surface):
             file._schedule_autosave()
         self._on_modified()
 
-    def _add_file(self, path: Path, on_saved: Optional[Callable[[str], None]] = None) -> SourceFile:
+    def _add_file(self, path: Path, on_saved: Optional[Callable[[tuple[str, str]], None]] = None) -> SourceFile:
         file = SourceFile(self.app, path, on_saved, on_open=self.app.open_slide_editor)
         file.modified_changed.connect(self._on_modified)
         file.conflict_changed.connect(self._on_modified)
@@ -282,7 +285,11 @@ class SourcePane(Surface):
         self._stack.addWidget(file)
         return file
 
-    def show_path(self, path: Optional[Path], on_saved: Optional[Callable[[str], None]] = None) -> None:
+    def buffer_for_edit(self, path: Path) -> SourceFile:
+        """Open a buffer without switching the visible file or flushing any editor."""
+        return self.file_for(path) or self._add_file(path)
+
+    def show_path(self, path: Optional[Path], on_saved: Optional[Callable[[tuple[str, str]], None]] = None) -> None:
         """Show `path` (None: nothing). An `on_saved` given for a file that is open
         replaces the one it has."""
         if path is None:
@@ -512,17 +519,14 @@ class SourcePane(Surface):
         self._spell_button.set_faint(not spell_check.spell_check_on())
         self._spell_button.setToolTip(self._spell_tip(file))
         self._version_button.setVisible(has and file.is_current_slide and self._version_here)
-        changes, why_not = self._changes_since_version(file) if has and file.is_current_slide else (False, "")
-        self._version_button.setEnabled(changes and not read_only)
-        self._version_button.setToolTip(VERSION_TIP if changes else why_not)
-        if has and file.is_current_slide:
-            self._set_revert_menu(file, changes and not read_only)
-            marker = slide_versioning.parse_marker(file.editor.text())
-            base = marker[0] if marker is not None else slide_versioning.DEFAULT_BASELINE
-            self.version_state.emit(VersionState(file.id_slug, slide_versioning.format_dot(base),
-                                                 changes and not read_only, why_not))
-        else:
-            self.version_state.emit(None)
+        hint = (self.version_hint(file.path, file.id_slug, file.editor.text(), dirty=file.dirty)
+                if has and file.is_current_slide else None)
+        enabled = bool(hint and hint.changes and not read_only)
+        self._version_button.setEnabled(enabled)
+        self._version_button.setToolTip(hint.why_not if hint and not hint.changes else VERSION_TIP)
+        if hint:
+            self._set_revert_menu(file, enabled)
+        self.version_state.emit(hint if not read_only else None)
         # Formatting is for slides: a deck's source and SlideMage.bib are edited as plain text.
         self._format_row.setVisible(not has or file.is_slide)
         self._format_row.setEnabled(has and not read_only)
@@ -535,18 +539,17 @@ class SourcePane(Surface):
         self._jump_bar.setVisible(has and file.is_bib)
 
     @staticmethod
-    def _changes_since_version(file: SourceFile) -> tuple[bool, str]:
-        """(whether Update version has something to make a version of -- edits waiting for their autosave,
-        a "+", or content that differs from the frozen version --, and if not, why not for the tooltip)."""
-        if file.dirty:
-            return True, ""
-        try:
-            new, base = slide_versioning.plan_update(file.path, file.id_slug, file.editor.text(), "patch")
-        except ValueError as exc:
-            return False, str(exc)
-        if new == base:     # not frozen yet, but unchanged: the first edit freezes it by itself
-            return False, f"No changes since v{slide_versioning.format_dot(base)}."
-        return True, ""
+    def version_hint(path: Path, slug: str, text: str, *, dirty: bool) -> VersionState:
+        base = slide_versioning.parse_version(text) or slide_versioning.DEFAULT_BASELINE
+        why = ""
+        if not dirty:
+            try:
+                new, _ = slide_versioning.update_hint(path, slug, text, "patch")
+                if new == base:
+                    why = f"No changes since v{slide_versioning.format_dot(base)}."
+            except (OSError, ValueError) as exc:
+                why = str(exc)
+        return VersionState(slug, slide_versioning.format_dot(base), not why, why)
 
     def show_find(self, replace: bool = False) -> None:
         """The find bar of the file shown, with the replace field when `replace` (Edit → Find / Replace in source)."""
@@ -598,52 +601,22 @@ class SourcePane(Surface):
             return
         self._revert_label = (label, can_update)
         menu = PopoverMenu(self, min_width=220)
-        menu.add_item("revert", label)
+        menu.add_item("revert", label, tip="Throw away the changes since this version and restore it")
         menu.add_separator()
         for level in ("patch", "minor", "major"):
             new = slide_versioning.format_dot(slide_versioning.bump(base, level))
-            menu.add_item(f"level:{level}", f"Update as {level} · v{new}", enabled=can_update)
+            menu.add_item(f"level:{level}", f"Update as {level} · v{new}", enabled=can_update,
+                          tip=f"Freeze the slide as version {new}, a {level} change")
 
         def picked(key: str) -> None:
             if key == "revert":
-                self.revert_version()
+                if self._current is not None and self._current.is_current_slide:
+                    self.revert_requested.emit(self._current.path)
             elif key.startswith("level:") and self._current is not None and self._current.is_current_slide:
-                self.version_level_requested.emit(self._current.id_slug, key.partition(":")[2])
+                self.version_level_requested.emit(self._current.path, key.partition(":")[2])
 
         menu.triggered.connect(picked)
         self._version_button.set_menu(menu)
-
-    def revert_version(self) -> None:
-        """Give the slide shown the content of the version it was changed from, as one undoable edit of the
-        buffer (Ctrl+Z brings the changes back; the autosave writes it like any edit, without the "+").
-        With AutoSave off and unsaved edits, "Revert to saved" goes back to the file on disk instead."""
-        file = self._current
-        if file is None or not file.is_current_slide or file.editor.is_read_only():
-            return
-        text = file.editor.text()
-        try:
-            reverted, version = slide_versioning.reverted_text(file.path, file.id_slug, text)
-        except ValueError as exc:
-            QMessageBox.information(self, "Revert", str(exc))
-            return
-        name = f"v{slide_versioning.format_dot(version)}"
-        box = QMessageBox(QMessageBox.Icon.Question, "Revert",
-                          f"Revert {file.id_slug} to {name}? Your changes since then are discarded. "
-                          "Undo (Ctrl+Z) brings them back.", parent=self)
-        revert = box.addButton(f"Revert to {name}", QMessageBox.ButtonRole.AcceptRole)
-        saved = None
-        if file.dirty and not autosave_on():
-            saved = box.addButton("Revert to saved", QMessageBox.ButtonRole.AcceptRole)
-        box.addButton(QMessageBox.StandardButton.Cancel)
-        box.exec()
-        if box.clickedButton() is revert:
-            file.editor.replace_all_text(reverted)
-        elif saved is not None and box.clickedButton() is saved:
-            from ... import slide_source
-            file.editor.replace_all_text(slide_source.read_slide_source(file.path)[0])
-        else:
-            return
-        self._update_toolbar()
 
     def set_version_here(self, here: bool) -> None:
         """Whether the toolbar carries the Update version button (the Source view alone); the Preview's buttons
@@ -655,7 +628,7 @@ class SourcePane(Surface):
     def update_version(self) -> None:
         file = self._current
         if file is not None and file.is_current_slide:
-            self.version_requested.emit(file.id_slug)
+            self.version_requested.emit(file.path)
 
     # -- menus -------------------------------------------------------------------------
 
@@ -691,33 +664,67 @@ class SourcePane(Surface):
         for name, swatch in swatches.items():
             if name not in roles:
                 menu.add_item(name, name, swatch=swatch)
-        menu.triggered.connect(lambda name: self._wrap(f"textcolor{{{name}}}"))
+        menu.add_separator()
+        menu.add_item(CUSTOM_COLOR, "Custom color…", meta="any color, as \\textcolor[HTML]{RRGGBB}",
+                      tip="Pick any color, or type its hex code in the dialog's HTML field. It is written into the "
+                          "slide as it is, so it does not follow the theme or the color mode.")
+        menu.triggered.connect(self._on_color_chosen)
         self._popup(menu, self._color_button)
 
+    def _on_color_chosen(self, name: str) -> None:
+        if name != CUSTOM_COLOR:
+            self._wrap(f"textcolor{{{name}}}")
+            return
+        if self._current is None or not self._current.is_slide or self._current.editor.is_read_only():
+            return
+        chosen = choose_color(self)
+        if chosen is not None:
+            self._wrap(f"textcolor[HTML]{{{chosen.name().removeprefix('#').upper()}}}")
+
+    # The Insert menu's sections (2026-11-24, direct request): the menu key prefix and the entries of each.
+    INSERT_SECTIONS = {"ext": INSERT_EXTERNAL_COMMANDS, "list": INSERT_LIST_COMMANDS, "block": INSERT_BLOCK_COMMANDS,
+                       "vis": INSERT_VISIBILITY_COMMANDS, "place": INSERT_PLACEMENT_COMMANDS}
+
     def _open_insert_menu(self) -> None:
+        """External elements (the three that ask first), the Lists and Blocks submenus, Visibility, then the
+        placement and text commands; every row has its hover text."""
         menu = PopoverMenu(self, min_width=340)
-        # The two that ask first lead; then the lists, the blocks and the plain commands.
         codes = languages.project_languages(self.app.project).codes
-        commands = [(i, multilingual_for(c, codes)) for i, c in enumerate(INSERT_COMMANDS)]
-        groups = (("", "cmd", [c for c in commands if c[1].kind in ASKS]),
-                  ("Lists", "list", list(enumerate(INSERT_LIST_COMMANDS))),
-                  ("Blocks", "block", list(enumerate(INSERT_BLOCK_COMMANDS))),
-                  ("Commands", "cmd", [c for c in commands if c[1].kind not in ASKS]))
-        for title, prefix, inserts in groups:
-            if title:
-                menu.add_header(title)
-            for i, insert in inserts:
-                menu.add_item(f"{prefix}:{i}", insert.label, meta=insert.hint)
+
+        def add(menu: PopoverMenu, prefix: str) -> None:
+            for i, insert in enumerate(self.INSERT_SECTIONS[prefix]):
+                insert = multilingual_for(insert, codes)
+                menu.add_item(f"{prefix}:{i}", insert.label, meta=insert.hint, tip=insert.tip)
+
+        def flyout(prefix: str):
+            def build(parent: PopoverMenu) -> PopoverMenu:
+                sub = PopoverMenu(parent, min_width=300)
+                add(sub, prefix)
+                return sub
+            return build
+
+        menu.add_header("External elements")
+        add(menu, "ext")
+        menu.add_separator()
+        menu.add_submenu("sub:list", "Lists", flyout("list"),
+                         tip="Bulleted and numbered lists, and items with extra room for a stacked fraction")
+        menu.add_submenu("sub:block", "Blocks", flyout("block"),
+                         tip="Blocks with a title bar, and floating blocks of a given width")
+        menu.add_header("Visibility")
+        add(menu, "vis")
+        menu.add_separator()
+        add(menu, "place")
         menu.triggered.connect(self._on_insert_chosen)
         self._popup(menu, self._insert_button)
 
     def _on_insert_chosen(self, key: str) -> None:
         prefix, _, index = key.partition(":")
-        inserts = {"list": INSERT_LIST_COMMANDS, "block": INSERT_BLOCK_COMMANDS, "cmd": INSERT_COMMANDS}[prefix]
-        self.insert(inserts[int(index)])
+        if prefix in self.INSERT_SECTIONS:
+            self.insert(self.INSERT_SECTIONS[prefix][int(index)])
 
     def insert(self, insert: Insert) -> None:
-        """Insert at the cursor; hyperlink and code file ask in a popover under the Insert button first."""
+        """Insert at the cursor; hyperlink and code file ask in a popover under the Insert button first, a QR code
+        in its sheet."""
         if self._current is None or self._current.editor.is_read_only():
             return
         editor = self._current.editor
@@ -725,6 +732,8 @@ class SourcePane(Surface):
             editor.apply_insert(multilingual_for(insert, languages.project_languages(self.app.project).codes))
         elif insert.kind == "hyperlink":
             self._ask(LinkPopover(editor.selected_text()), self._insert_button)
+        elif insert.kind == "qr":
+            self._open_qr_dialog()
         else:
             self._ask(CodeFilePopover(self.app.project, self._current.bare_id), self._insert_button)
 
@@ -763,9 +772,14 @@ class SourcePane(Surface):
         file = self._current
         menu = PopoverMenu(self, min_width=240)
         menu.add_item("reindent", "Reindent", meta=REINDENT_META.get(file.reindent_kind, ""),
+                      tip="Indent the file's lines by their nesting again",
                       enabled=file.reindent_kind is not None and not file.editor.is_read_only())
         if routes.all():
-            menu.add_item("chat", "Ask the chat…", meta="about this slide", enabled=file.is_slide)
+            menu.add_item("chat", "Ask the chat…", meta="about this slide", enabled=file.is_slide,
+                          tip="Ask the AI chat a question about this slide")
+        menu.add_item("color", "Pick color from screen…", meta="hex to clipboard",
+                      tip="Click any pixel on the screen: its hex color is shown and copied to the clipboard. "
+                          "Arrow keys move one pixel, Esc cancels.")
         menu.triggered.connect(self._on_tool_chosen)
         self._popup(menu, self._tools_button)
 
@@ -774,6 +788,20 @@ class SourcePane(Surface):
             self.reindent()
         elif key == "chat":
             self.app.focus_chat()
+        elif key == "color":
+            self.pick_color()
+
+    def pick_color(self) -> None:
+        """Tools → Pick color from screen: the picked pixel's "#RRGGBB" is copied to the clipboard and said."""
+        def done(color: Optional[str]) -> None:
+            self._color_picker = None
+            if color is None:
+                return
+            QGuiApplication.clipboard().setText(color)
+            self.app.log(f"Picked color {color} (copied to the clipboard)")
+            self.app.toast.show_message(f"{color} copied to the clipboard", timeout_ms=6000)
+
+        self._color_picker = color_picker.pick_color(done)     # kept alive until it ends
 
     def reindent(self) -> None:
         file = self._current

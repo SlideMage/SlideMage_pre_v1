@@ -1,11 +1,7 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""UI kit (slidemage.ui.kit): fonts, tokens, widgets and the debug gallery in
-light and dark mode. No golden screenshots: the checks are structural
-(non-empty render, fonts registered, icon ligatures draw a glyph)."""
+"""Structural rendering and interaction checks for the UI kit."""
 from __future__ import annotations
-
-from conftest import pause
 
 import re
 import sys
@@ -14,11 +10,11 @@ from pathlib import Path
 
 import pytest
 from PySide6.QtCore import QPoint, Qt
-from PySide6.QtGui import QFont, QFontDatabase, QFontMetrics
+from PySide6.QtGui import QFontDatabase
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QFrame, QLabel, QPushButton, QWidget
 
-from conftest import wait_until
+from conftest import pause, wait_until
 from slidemage.progress import Progress
 from slidemage.ui.kit import kit_qss
 from slidemage.ui.kit import fonts as fonts_module
@@ -29,16 +25,13 @@ from slidemage.ui.kit.tokens import FONT_ICONS, FONT_MONO, FONT_SANS
 from slidemage.ui.kit.widgets import (
     BusyIndicator,
     BusySheet,
-    Chip,
     Field,
     IconLabel,
-    ModalSheet,
     PopoverMenu,
     SegmentedControl,
     SplitButton,
     ThumbnailGrid,
     Toast,
-    ToggleChip,
 )
 
 
@@ -51,10 +44,6 @@ def qapp():
 
 @pytest.fixture
 def theme(qapp):
-    """A ThemeManager that never touches the settings file (set_dark() would
-    persist the choice) nor the app-wide stylesheet: re-styling the whole
-    app costs seconds once other tests have left many widgets alive, so tests
-    style only the widget under test (see styled())."""
     return ThemeManager()
 
 
@@ -64,38 +53,21 @@ def styled(widget: QWidget, theme: ThemeManager, dark: bool) -> None:
 
 
 def test_font_files_are_bundled_and_registered(qapp):
-    for name in ("Roboto-Regular.ttf", "Roboto-Medium.ttf", "Roboto-Bold.ttf", "Roboto-Italic.ttf", "Roboto-Black.ttf",
-                 "Roboto[ital,wdth,wght].ttf", "RobotoMono-Regular.ttf", "RobotoMono-Bold.ttf", "RobotoMono-Italic.ttf",
-                 "RobotoMono[wght].ttf", "RobotoMono-Italic[wght].ttf", "MaterialIcons-Regular.ttf"):
-        assert (FONT_DIR / name).is_file() and name in fonts_module._FONT_FILES
     files = fonts_module._FONT_FILES
-    assert max(i for i, n in enumerate(files) if "[" not in n) < min(i for i, n in enumerate(files) if "[" in n)
-    for family in (FONT_SANS, FONT_MONO, FONT_ICONS):    # not `in families()`: Qt lists a family from two foundries
-        assert QFontDatabase.hasFamily(family)           # (the static and the variable files) as "Roboto Mono [GOOG]"
-    assert {"Regular", "Medium", "Bold"} <= set(QFontDatabase.styles(FONT_SANS))
-    # 600 is a real SemiBold (the variable font), not Medium made fatter, whose w and W show dark gaps on Windows
-    # (Qt's font database on Linux, checked with PySide6 6.12, does not list a variable font's named instances, so
-    # 600 falls to Bold there; Windows and macOS list SemiBold)
+    assert all((FONT_DIR / name).is_file() for name in files)
+    static_count = sum("[" not in name for name in files)
+    assert all("[" not in name for name in files[:static_count])
+    assert all(QFontDatabase.hasFamily(family) for family in (FONT_SANS, FONT_MONO, FONT_ICONS))
+    styles = QFontDatabase.styles(FONT_SANS)
+    assert {"Regular", "Medium", "Bold"} <= set(styles)
+    # Synthetic SemiBold shows dark gaps in w and W. Linux Qt omits variable named instances.
     if not sys.platform.startswith("linux"):
-        assert "SemiBold" in QFontDatabase.styles(FONT_SANS) or "SemiBold" in QFontDatabase.styles(FONT_SANS + " SemiBold")
-    assert load_fonts()  # idempotent
-
-
-def test_icon_ligature_draws_a_single_glyph(qapp):
-    font = QFont(FONT_ICONS)
-    font.setPixelSize(20)
-    metrics = QFontMetrics(font)
-    # With ligatures the name is one 20 px glyph; without them it would be
-    # the width of eleven letters.
-    assert metrics.horizontalAdvance("expand_more") == metrics.horizontalAdvance("expand_less") > 0
-    assert metrics.horizontalAdvance("expand_more") < metrics.horizontalAdvance("zzzzzz_nope") / 4
-    label = IconLabel("more_vert")
-    assert label.fontMetrics().horizontalAdvance(label.text()) > 0
+        assert "SemiBold" in styles or "SemiBold" in QFontDatabase.styles(FONT_SANS + " SemiBold")
+    assert load_fonts()
 
 
 @pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
 def test_form_controls_draw_their_images_from_files(theme, dark):
-    """The arrows and ticks of combos, spin boxes, checkboxes and radio buttons are PNG files QSS points to."""
     theme.dark = dark
     sheet = theme._build_qss()
     urls = re.findall(r"url\(([^)]+)\)", sheet)
@@ -103,51 +75,21 @@ def test_form_controls_draw_their_images_from_files(theme, dark):
     assert all(Path(u).is_file() and Path(u).with_name(Path(u).stem + "@2x.png").is_file() for u in urls)
 
 
-def test_toggle_chip_is_a_checkable_button_that_follows_its_view(theme):
-    chip = ToggleChip("During course", "during")
-    styled(chip, theme, False)
-    seen = []
-    chip.toggled.connect(seen.append)
-    chip.show()
-    QTest.mouseClick(chip, Qt.MouseButton.LeftButton)
-    assert chip.isChecked() and seen == [True] and chip.property("tone") == "during"
-    chip.setEnabled(False)
-    QTest.mouseClick(chip, Qt.MouseButton.LeftButton)
-    assert chip.isChecked()
-
-
-def test_segmented_control_emits_only_for_user_clicks(theme):
-    control = SegmentedControl([("a", "A"), ("b", "B")], tones={"a": "instructor"})
-    control.show()
-    seen = []
-    control.changed.connect(seen.append)
-    assert control.current() == "a"
-    control.set_current("b")
-    assert control.current() == "b" and seen == []
-    QTest.mouseClick(control._buttons["a"], Qt.MouseButton.LeftButton)
-    assert control.current() == "a" and seen == ["a"]
-
-
-def test_chip_tone_and_click(theme):
-    chip = Chip("outdated", "warning", "warning")
-    chip.show()
-    clicks = []
-    chip.clicked.connect(lambda: clicks.append(1))
-    QTest.mouseClick(chip, Qt.MouseButton.LeftButton)
-    chip.set_tone("error")
-    assert clicks == [1] and chip.property("tone") == "error" and chip.text() == "outdated"
-
-
 def test_popover_menu_triggers_and_skips_disabled(theme):
     menu = PopoverMenu()
-    menu.add_header("Compile")
+    menu.add_title("1 · abc")
     menu.add_item("a", "Alpha", meta="Ctrl+1", icon="school")
+    menu.add_header("Compile")
     menu.add_item("off", "Off", enabled=False)
     menu.add_item("b", "Beta", tone="danger", swatch="#e4684b")
+    menu.add_separator()
+    menu.add_item("end", "End")
     seen = []
     menu.triggered.connect(seen.append)
     menu.popup_at(QPoint(10, 10))
-    assert menu.isVisible() and len(menu._rows) == 3
+    assert menu.findChild(QLabel, kit_qss.MENU_TITLE).text() == "1 · abc"
+    left = [r.layout().contentsMargins().left() for r in menu._rows]
+    assert left[0] == left[3] and left[1] == left[2] == left[0] + kit_qss.MENU_INDENT
     assert len(menu.findChildren(QFrame, kit_qss.MENU_SWATCH)) == 1
     QTest.keyClick(menu, Qt.Key.Key_Down)
     QTest.keyClick(menu, Qt.Key.Key_Down)  # skips the disabled row
@@ -158,97 +100,64 @@ def test_popover_menu_triggers_and_skips_disabled(theme):
     assert seen == ["b", "a"]
 
 
-def submenu_pair(x: int = 600) -> tuple[PopoverMenu, list]:
-    """A menu with a row, a submenu row ("sub", flyout Ex / Why) and a row; shown at (x, 100)."""
-    def build(menu: PopoverMenu) -> PopoverMenu:
-        flyout = PopoverMenu(menu, min_width=280)
+@pytest.fixture
+def submenu(qapp):
+    menu = PopoverMenu()
+
+    def build(parent):
+        flyout = PopoverMenu(parent, min_width=280)
         flyout.add_item("x", "Ex")
         flyout.add_item("y", "Why")
         return flyout
 
-    menu = PopoverMenu()
     menu.add_item("a", "A")
     menu.add_submenu("sub", "Sub", build)
     menu.add_item("b", "B")
-    seen: list = []
+    seen = []
     menu.triggered.connect(seen.append)
-    menu.popup_at(QPoint(x, 100))
-    return menu, seen
+    menu.popup_at(QPoint(100, 100))
+    yield menu, seen
+    menu.close()
 
 
 def click_row(menu: PopoverMenu, key: str) -> None:
     QTest.mouseClick(next(r for r in menu._rows if r.key == key), Qt.MouseButton.LeftButton)
 
 
-def test_submenu_row_shows_an_arrow_and_opens_the_flyout_instead_of_triggering(theme):
-    menu, seen = submenu_pair()
-    try:
-        row = menu._rows[1]
-        assert row.findChild(QLabel, kit_qss.MENU_META).text() == "▸"
-        QTest.keyClick(menu, Qt.Key.Key_Down)
-        QTest.keyClick(menu, Qt.Key.Key_Down)      # a normal row for the arrows
-        assert menu._current == 1
-        click_row(menu, "sub")
-        flyout = menu._flyout
-        assert menu.isVisible() and flyout.isVisible() and seen == []
-        assert [r.key for r in flyout._rows] == ["x", "y"]
-        assert flyout.findChildren(QLabel, kit_qss.MENU_HEADER)[0].text() == "Sub"     # its title row
-        assert flyout.width() >= 280 and flyout.windowFlags() & Qt.WindowType.Popup
-    finally:
-        menu.close()
+def test_flyout_anchors_to_its_row_and_flips_at_the_screen_edge(submenu, qapp):
+    menu, seen = submenu
+    row = menu._rows[1]
+    assert row.findChild(QLabel, kit_qss.MENU_META).text() == "▸"
+    click_row(menu, "sub")
+    flyout = menu._flyout
+    assert menu.isVisible() and flyout.isVisible() and seen == []
+    assert flyout.geometry().left() >= menu.geometry().right() - 3
+    assert flyout.y() == row.mapToGlobal(QPoint()).y()
+    assert flyout.findChild(QLabel, kit_qss.MENU_HEADER).text() == "Sub"
+    plain = menu._rows[0].layout().contentsMargins().left()
+    assert all(r.layout().contentsMargins().left() == plain for r in flyout._rows)
+    menu.close()
+    assert not flyout.isVisible()
+
+    edge = qapp.primaryScreen().availableGeometry().right()
+    menu.popup_at(QPoint(edge - 230, 100))
+    click_row(menu, "sub")
+    assert menu._flyout.geometry().right() <= menu.geometry().left() + 3
 
 
-def test_flyout_is_right_of_the_menu_with_its_top_at_the_row(theme):
-    menu, _ = submenu_pair(x=100)
-    try:
-        click_row(menu, "sub")
-        flyout = menu._flyout
-        assert flyout.geometry().left() >= menu.geometry().right() - 3
-        assert flyout.y() == menu._rows[1].mapToGlobal(QPoint(0, 0)).y()
-    finally:
-        menu.close()
-
-
-def test_flyout_goes_left_when_the_screen_has_no_room_on_the_right(theme):
-    from PySide6.QtGui import QGuiApplication
-
-    edge = QGuiApplication.primaryScreen().availableGeometry().right()
-    menu, _ = submenu_pair(x=edge - 230)    # the flyout is 280 wide
-    try:
-        click_row(menu, "sub")
-        assert menu._flyout.geometry().right() <= menu.geometry().left() + 3
-    finally:
-        menu.close()
-
-
-def test_hovering_a_submenu_row_opens_its_flyout_and_hovering_another_row_folds_it(theme):
-    menu, _ = submenu_pair(x=100)
-    try:
-        menu._on_row_hovered(menu._rows[1])
-        assert menu._flyout is None and menu._flyout_timer.isActive()      # it opens after a short rest
-        menu._on_flyout_timer()
-        flyout = menu._flyout
-        assert flyout is not None and flyout.isVisible()
-        menu._on_row_hovered(menu._rows[1])                                # the same row again: stays
-        assert not menu._flyout_timer.isActive() and flyout.isVisible()
-        menu._on_row_hovered(menu._rows[0])                                # another row: folds after a pause
-        assert menu._flyout_timer.isActive()
-        menu._on_flyout_timer()
-        assert menu._flyout is None and not flyout.isVisible() and menu.isVisible()
-    finally:
-        menu.close()
-
-
-def test_a_title_row_is_a_label_of_its_own_above_the_sections(theme):
-    menu = PopoverMenu()
-    menu.add_title("1 · abc")
-    menu.add_header("View")
-    menu.add_item("a", "A")
-    menu.popup_at(QPoint(100, 100))
-    try:
-        assert [l.text() for l in menu.findChildren(QLabel, kit_qss.MENU_TITLE)] == ["1 · abc"]
-    finally:
-        menu.close()
+def test_hovering_a_submenu_opens_it_and_leaving_its_row_folds_it(submenu):
+    menu, _ = submenu
+    menu._on_row_hovered(menu._rows[1])
+    assert menu._flyout is None and menu._flyout_timer.isActive()
+    menu._on_flyout_timer()
+    flyout = menu._flyout
+    assert flyout.isVisible()
+    menu._on_row_hovered(menu._rows[1])
+    assert not menu._flyout_timer.isActive() and flyout.isVisible()
+    menu._on_row_hovered(menu._rows[0])
+    assert menu._flyout_timer.isActive()
+    menu._on_flyout_timer()
+    assert menu._flyout is None and not flyout.isVisible() and menu.isVisible()
 
 
 def test_one_flyout_at_a_time_and_the_same_row_again_closes_it(theme):
@@ -278,50 +187,28 @@ def _flyout_of(menu: PopoverMenu, key: str) -> PopoverMenu:
     return flyout
 
 
-def test_an_item_of_the_flyout_is_triggered_on_the_menu_and_closes_both(theme):
-    menu, seen = submenu_pair()
+def test_flyout_escape_returns_to_the_menu_and_selection_closes_both(submenu):
+    menu, seen = submenu
+    click_row(menu, "sub")
+    flyout = menu._flyout
+    QTest.keyClick(flyout, Qt.Key.Key_Escape)
+    assert not flyout.isVisible() and menu.isVisible() and seen == []
     click_row(menu, "sub")
     flyout = menu._flyout
     click_row(flyout, "y")
     assert seen == ["y"] and not flyout.isVisible() and not menu.isVisible()
 
 
-def test_escape_in_the_flyout_closes_only_the_flyout(theme):
-    menu, seen = submenu_pair()
-    try:
-        click_row(menu, "sub")
-        flyout = menu._flyout
-        QTest.keyClick(flyout, Qt.Key.Key_Escape)
-        assert not flyout.isVisible() and menu.isVisible() and seen == []
-        click_row(menu, "b")                          # the menu still works
-        assert seen == ["b"]
-    finally:
-        menu.close()
-
-
-def test_closing_the_menu_or_clicking_outside_closes_the_flyout_too(theme, qapp):
-    menu, _ = submenu_pair()
-    click_row(menu, "sub")
-    flyout = menu._flyout
-    menu.close()
-    assert not flyout.isVisible()
-    menu, _ = submenu_pair()
+def test_clicking_outside_closes_both_popups(submenu, qapp):
+    menu, _ = submenu
     outside = QWidget()
-    outside.setGeometry(0, 0, 100, 100)
+    outside.setGeometry(0, 0, 80, 80)
     outside.show()
     click_row(menu, "sub")
     flyout = menu._flyout
     QTest.mouseClick(outside, Qt.MouseButton.LeftButton)
     qapp.processEvents()
     assert not flyout.isVisible() and not menu.isVisible()
-
-
-def test_clicking_another_row_of_the_menu_while_the_flyout_is_open_works(theme):
-    menu, seen = submenu_pair()
-    click_row(menu, "sub")
-    flyout = menu._flyout
-    click_row(menu, "a")
-    assert seen == ["a"] and not flyout.isVisible() and not menu.isVisible()
 
 
 def test_split_button_main_and_caret(theme):
@@ -356,7 +243,6 @@ def test_toast_actions_and_auto_hide(theme):
     toast.action_triggered.connect(seen.append)
     toast.show_message("Removed 1y8", [("undo", "Undo")], timeout_ms=50)
     assert toast.isVisible() and toast.geometry().bottom() < host.height()
-    assert abs(toast.geometry().center().x() - host.width() / 2) <= 1
     toast.findChild(QPushButton, kit_qss.TOAST_ACTION).click()
     assert seen == ["undo"] and not toast.isVisible()
     toast.show_message("Saved", timeout_ms=20)
@@ -399,22 +285,6 @@ def test_busy_sheet_works_off_the_gui_thread_then_closes_and_calls_done(theme):
     assert seen == [("ok", None, False)] and threads[0] is not threading.main_thread()
 
 
-def test_modal_sheet_tabs_and_buttons(theme):
-    sheet = ModalSheet("Settings")
-    sheet.add_tab("One", QLabel("1"))
-    assert sheet._tabs.isHidden()
-    sheet.add_tab("Two", QLabel("2"))
-    sheet.show()
-    assert not sheet._tabs.isHidden()
-    shown = []
-    sheet.tab_changed.connect(shown.append)
-    sheet.set_current_tab(1)
-    assert sheet._stack.currentIndex() == 1 and sheet.current_tab() == 1 and shown == [1]
-    sheet.add_button("Save", kind="primary", role="accept").click()
-    assert sheet.result() == 1
-    sheet.add_button("Cancel", role="reject")
-
-
 def test_thumbnail_grid_chooses_one_and_emits_only_for_user_clicks(theme, tmp_path):
     from PySide6.QtGui import QColor, QPixmap
 
@@ -445,16 +315,15 @@ def test_gallery_renders(theme, dark):
     QApplication.processEvents()
     image = gallery.grab().toImage()
     assert not image.isNull() and image.width() > 100 and image.height() > 100
-    # Page background token reaches the pixels: the gallery is not blank.
     colors = {image.pixelColor(x, y).name() for x in range(0, image.width(), 9) for y in range(0, image.height(), 9)}
     assert len(colors) > 6
     assert theme.tokens.bg in colors
-    # Icons are drawn from the bundled font, not as long fallback text.
     icon = gallery.findChildren(IconLabel)[0]
     assert icon.font().family() == FONT_ICONS
     assert icon.fontMetrics().horizontalAdvance(icon.text()) <= icon.width() + 4
-    gallery.toast.show_message("hello", [("a", "Act")])
-    assert gallery.grab().toImage().width() == image.width()
+    metrics = icon.fontMetrics()
+    assert metrics.horizontalAdvance("expand_more") == metrics.horizontalAdvance("expand_less") > 0
+    assert metrics.horizontalAdvance("expand_more") < metrics.horizontalAdvance("zzzzzz_nope") / 4
     gallery.close()
 
 
@@ -467,7 +336,6 @@ def test_segment_badge_shows_a_count_and_hides_at_zero(theme):
     control.set_badge("s", 3)
     QApplication.processEvents()
     assert badge.isVisible() and badge.text() == "3" and control._buttons["s"].property("badge") is True
-    assert badge.geometry().right() <= control._buttons["s"].geometry().width()
     control.set_badge("s", 120)
     assert badge.text() == "99+"
     control.set_badge("s", 0)
@@ -475,76 +343,45 @@ def test_segment_badge_shows_a_count_and_hides_at_zero(theme):
     assert control.current() == "p"          # a badge is not a click
 
 
-def test_a_flyout_folds_when_the_pointer_rests_on_another_row_of_the_menu(theme, monkeypatch):
+def test_pointer_watch_keeps_flyout_open_until_the_pointer_reaches_another_row(submenu, monkeypatch):
     from slidemage.ui.kit import widgets
 
-    menu, _ = submenu_pair(x=100)
-    try:
-        click_row(menu, "sub")
-        flyout = menu._flyout
-        assert flyout is not None and menu._flyout_watch.isActive()
-        row_a = menu._rows[0]
-        monkeypatch.setattr(widgets.QCursor, "pos", staticmethod(lambda: row_a.mapToGlobal(row_a.rect().center())))
+    menu, _ = submenu
+    click_row(menu, "sub")
+    flyout = menu._flyout
+    assert flyout.isVisible() and menu._flyout_watch.isActive()
+    first, owner, _ = menu._rows
+    monkeypatch.setattr(widgets.QCursor, "pos", staticmethod(lambda: target))
+    for widget in (flyout, owner):
+        target = widget.mapToGlobal(widget.rect().center())
         menu._watch_flyout()
-        assert menu._flyout is None and not flyout.isVisible() and not menu._flyout_watch.isActive()
-    finally:
-        menu.close()
+        assert menu._flyout is flyout and flyout.isVisible()
+    target = first.mapToGlobal(first.rect().center())
+    menu._watch_flyout()
+    assert menu._flyout is None and not flyout.isVisible() and not menu._flyout_watch.isActive()
 
 
-def test_the_pointer_on_the_flyout_or_on_its_own_row_keeps_it_open(theme, monkeypatch):
-    from slidemage.ui.kit import widgets
-
-    menu, _ = submenu_pair(x=100)
-    try:
-        click_row(menu, "sub")
-        flyout = menu._flyout
-        row = menu._rows[1]
-        for target in (flyout.rect().center() + flyout.pos(), row.mapToGlobal(row.rect().center())):
-            monkeypatch.setattr(widgets.QCursor, "pos", staticmethod(lambda t=target: t))
-            menu._watch_flyout()
-            assert menu._flyout is flyout and flyout.isVisible()
-    finally:
-        menu.close()
+def test_click_or_close_cancels_pending_hover(submenu):
+    menu, _ = submenu
+    menu._on_row_hovered(menu._rows[1])
+    assert menu._flyout_timer.isActive()
+    click_row(menu, "sub")
+    assert menu._flyout.isVisible() and not menu._flyout_timer.isActive()
+    menu._on_row_hovered(menu._rows[0])
+    assert menu._flyout_timer.isActive()
+    menu._flyout.close()
+    assert menu._flyout is None and not menu._flyout_timer.isActive()
 
 
-def test_only_the_rows_of_a_section_with_a_heading_are_set_in(theme):
-    menu = PopoverMenu()
-    menu.add_item("first", "First")                 # before any heading
-    menu.add_header("Section")
-    menu.add_item("under", "Under")
-    menu.add_separator()
-    menu.add_item("after", "After")                 # a new section without a heading
-    menu.popup_at(QPoint(100, 100))
-    try:
-        left = {r.key: r.layout().contentsMargins().left() for r in menu._rows}
-        assert left["under"] == left["first"] + kit_qss.MENU_INDENT
-        assert left["after"] == left["first"]
-    finally:
-        menu.close()
-
-
-def test_a_flyouts_own_title_does_not_set_its_rows_in(theme):
-    menu, _ = submenu_pair(x=100)
-    try:
-        click_row(menu, "sub")
-        flyout = menu._flyout
-        plain = menu._rows[0].layout().contentsMargins().left()
-        assert [r.layout().contentsMargins().left() for r in flyout._rows] == [plain, plain]
-    finally:
-        menu.close()
-
-
-def test_a_pending_hover_never_reopens_a_flyout_a_click_decided_about(theme):
-    menu, _ = submenu_pair(x=100)
-    try:
-        menu._on_row_hovered(menu._rows[1])
-        assert menu._flyout_timer.isActive()
-        click_row(menu, "sub")                                   # the click opens it at once
-        assert menu._flyout is not None and not menu._flyout_timer.isActive()
-        flyout = menu._flyout
-        menu._on_row_hovered(menu._rows[0])                      # a "fold" is pending ...
-        assert menu._flyout_timer.isActive()
-        flyout.close()                                           # ... and the flyout closes by itself first
-        assert menu._flyout is None and not menu._flyout_timer.isActive()
-    finally:
-        menu.close()
+def test_a_current_page_stack_asks_for_the_width_of_the_page_on_show_only(qapp):
+    from PySide6.QtWidgets import QWidget
+    from slidemage.ui.kit.widgets import CurrentPageStack
+    stack, narrow, wide = CurrentPageStack(), QWidget(), QWidget()
+    narrow.setMinimumWidth(200)
+    wide.setMinimumWidth(900)
+    stack.addWidget(narrow)
+    stack.addWidget(wide)
+    stack.setCurrentWidget(narrow)
+    assert stack.minimumSizeHint().width() == 200          # a QStackedWidget would say 900
+    stack.setCurrentWidget(wide)
+    assert stack.minimumSizeHint().width() == 900

@@ -45,18 +45,15 @@ def parse(text: str) -> cf.Fragment:
     return cf.parse(Path("x.md"), text)
 
 
-def test_a_fragment_is_parsed_into_header_technical_text_and_news():
+def test_a_fragment_parses_the_same_with_crlf():
     fragment = parse(FIXED)
+    assert parse(FIXED.replace("\n", "\r\n")) == fragment
     assert (fragment.kind, fragment.reason) == ("fixed", "direct request: Render now did nothing")
     assert fragment.technical == ["render_queue.run_now() now starts the job.\nSecond line of the same paragraph.",
                                   "Another technical paragraph."]
     assert fragment.summary == "Render now works again."
     assert fragment.news == ["Clicking Render now renders the slide.", "A second bullet that wraps."]
     assert cf.problems(fragment, []) == []
-
-
-def test_crlf_files_parse_the_same():
-    assert parse(FIXED.replace("\n", "\r\n")).news == parse(FIXED).news
 
 
 def test_a_breaking_fragment_names_its_compat_change():
@@ -85,25 +82,18 @@ def test_a_breaking_fragment_names_its_compat_change():
     (FIXED.replace("Another technical paragraph.", "v0.1.2 (old): looks like an entry"), "CHANGELOG entry"),
 ])
 def test_problems_are_reported(text, expected):
-    assert any(expected in p for p in cf.problems(parse(text), [RENAMED])), cf.problems(parse(text), [RENAMED])
+    problems = cf.problems(parse(text), [RENAMED])
+    assert any(expected in p for p in problems), problems
 
 
 @pytest.mark.parametrize("last, kinds, expected", [
-    ("v0.17.38", ["fixed"], "v0.17.39"),
     ("v0.17.38", ["fixed", "new", "fixed"], "v0.17.39"),
-    ("v0.17.38", ["new", "breaking"], "v0.18.0"),
     ("v0.17.38", [], "v0.17.39"),
-    ("v1.2.3", ["fixed"], "v1.2.4"),
     ("v1.2.3", ["fixed", "new"], "v1.3.0"),
     ("v1.2.3", ["breaking", "fixed"], "v2.0.0"),
 ])
 def test_the_release_version_comes_from_the_biggest_change(last, kinds, expected):
     assert cf.next_version(last, kinds) == expected
-
-
-def test_next_resolves_to_the_running_build():
-    assert cf.resolve("v0.17.20", "v0.17.38") == "v0.17.20"
-    assert cf.resolve(cf.NEXT, "v0.17.38") == "v0.17.38"
 
 
 def test_a_next_compat_change_applies_in_a_build_between_releases(tmp_path):

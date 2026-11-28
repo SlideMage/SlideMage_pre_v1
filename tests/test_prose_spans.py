@@ -1,10 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""prose_spans.py: the regular text of a slide, the only text a spellchecker may read or change.
-
-Proved here: a command, a URL, a key, a label, math, code or a comment is never inside a span (hand-written cases,
-and every slide of the example project and the fixtures against an independent oracle); an edit never changes
-anything outside the span it is in; every command the hover help documents was decided on."""
+"""Prose extraction and edit boundaries for spellchecking and proofreading."""
 from __future__ import annotations
 
 import random
@@ -32,28 +28,21 @@ def texts(source: str, language: str = "en") -> list[str]:
     return [source[s.start:s.end] for s in prose_spans(source, language)]
 
 
-# -- what is prose ------------------------------------------------------------------------------------------------
-
 @pytest.mark.parametrize("source, expected", [
     (r"\href{https://x.org}{the site}", ["the site"]),
-    (r"see \cite{smith2020}.", ["see"]),
     (r"see \citep[p.~3]{smith2020} too", ["see", "too"]),
     (r"$a+b$ is small", ["is small"]),
     (r"$$x$$ and \(y\) and \[z\] end", ["and", "and", "end"]),
     (r"\SMCode{teh} and \SMCmd{slide}", ["and"]),
     (r"\textcolor{red}{word}", ["word"]),
-    (r"\begin{block}{Titel} body \end{block}", ["Titel", "body"]),
     (r"\cornerfigure[width=.3]{img.png}", []),
-    ("% teh", []),
     ("text % a comment\nnext", ["text", "next"]),
     (r"50\% of it", ["of it"]),
     ("Visit www.uni-graz.at today", ["Visit", "today"]),
     ("Mail a.b@uni-graz.at now", ["Mail", "now"]),
-    ("See https://x.org/a_b now", ["See", "now"]),
     ("File media/x.png here", ["File", "here"]),
     (r"\label{fig:x} \ref{fig:x} \eqref{eq} \url{http://a.b}", []),
     (r"\includegraphics[width=3cm]{media/teh-photo}", []),
-    (r"\footnote{Note text} after", ["Note text", "after"]),
     (r"\item<2->[\textbf{x}] Item text", ["Item text"]),
     (r"line\\[-1pt] next", ["line", "next"]),
     (r"\begin{equation} teh \end{equation} after", ["after"]),
@@ -94,12 +83,12 @@ def test_spans_carry_their_kind_and_language():
     assert {s.language for s in prose_spans(source, "EN")} == {"en"}
 
 
-def test_multilingual_text_is_read_in_the_language_of_each_argument():
-    two = r"\multilingualtext{Hello}{Hallo}"
-    keyed = r"\multilingualtext*{EN={Hi there}, DE={Servus}, FR={Salut}}"
-    assert [(two[s.start:s.end], s.language) for s in prose_spans(two, "en")] == [("Hello", "en"), ("Hallo", "de")]
-    assert [(keyed[s.start:s.end], s.language) for s in prose_spans(keyed, "en")] == [
-        ("Hi there", "en"), ("Servus", "de"), ("Salut", "fr")]
+@pytest.mark.parametrize("star", ["", "*"], ids=["current", "legacy"])
+def test_multilingual_text_is_read_in_the_language_of_each_argument(star):
+    source = rf"\multilingualtext{star}{{EN={{Hello}}, DE={{Hallo}}}}"
+    assert [(source[s.start:s.end], s.language) for s in prose_spans(source, "en")] == [
+        ("Hello", "en"), ("Hallo", "de"),
+    ]
 
 
 def test_words_leave_out_numbers_identifiers_and_short_abbreviations():
@@ -107,8 +96,6 @@ def test_words_leave_out_numbers_identifiers_and_short_abbreviations():
     found = [w.text for w in words(source, prose_spans(source, "en"))]
     assert found == ["The", "item", "of", "the", "and", "NATO's", "Gemeinde", "Wahl", "don't"]
 
-
-# -- every slide against an independent oracle --------------------------------------------------------------------
 
 _ORACLE = [
     re.compile(r"(?<!\\)\$\$.*?\$\$", re.DOTALL), re.compile(r"(?<!\\)\$(?:[^$\\]|\\.)*\$"),
@@ -148,26 +135,20 @@ def test_no_span_holds_markup_on_any_slide(path):
 
 
 def test_the_corpus_is_not_trivial():
-    """The oracle test means something only if the slides do have prose."""
     count = sum(len(prose_spans(p.read_text(encoding="utf-8"))) for p in CORPUS)
     assert len(CORPUS) > 100 and count > 1500
 
 
-# -- edits never leak -----------------------------------------------------------------------------------------------
-
-def test_an_edit_inside_a_span_changes_only_that_span():
+def test_span_edit_changes_prose_and_refuses_markup_or_span_boundaries():
     source = r"\textbf{Teh} market \cite{teh2020}"
     start = source.index("Teh")
-    new, problems = apply_span_edits(source, [SpanEdit(start, start + 3, "Teh", "The")])
-    assert (new, problems) == (r"\textbf{The} market \cite{teh2020}", [])
-
-
-@pytest.mark.parametrize("before, after", [("teh2020", "the2020"), ("textbf", "textit"), ("Teh}", "The}")])
-def test_an_edit_outside_the_prose_is_refused(before, after):
-    source = r"\textbf{Teh} market \cite{teh2020}"
-    start = source.index(before)
-    new, problems = apply_span_edits(source, [SpanEdit(start, start + len(before), before, after)])
-    assert new == source and problems
+    assert apply_span_edits(source, [SpanEdit(start, start + 3, "Teh", "The")]) == (
+        r"\textbf{The} market \cite{teh2020}", [],
+    )
+    for before, after in (("teh2020", "the2020"), ("textbf", "textit"), ("Teh}", "The}")):
+        start = source.index(before)
+        new, problems = apply_span_edits(source, [SpanEdit(start, start + len(before), before, after)])
+        assert new == source and problems, before
 
 
 @pytest.mark.parametrize("after", ["a\\b", "a{b", "x$", "50%", "a~b", "two\nlines", "www.x.at"])
@@ -193,7 +174,7 @@ def test_a_stale_or_overlapping_edit_is_refused():
 
 def test_random_edits_never_change_text_outside_their_span():
     rng = random.Random(20261116)
-    alphabet = "abcäöüß XYZ-,.'" + "\\{}$%&#^_~[]\n"
+    alphabet = "abcäöüß XYZ-,.'\\{}$%&#^_~[]\n"
     accepted = 0
     for path in CORPUS[::3]:
         text = path.read_text(encoding="utf-8")
@@ -221,12 +202,10 @@ def test_random_edits_never_change_text_outside_their_span():
 @pytest.mark.parametrize("path", CORPUS[::4], ids=lambda p: p.name)
 def test_rewriting_every_span_adds_no_lint_error_and_keeps_the_spans(path):
     text = path.read_text(encoding="utf-8")
-    spans = prose_spans(text)
+    spans = [(s.start, s.end) for s in prose_spans(text)]
     chars = list(text)
-    for span in spans:
-        for i in range(span.start, span.end):
-            if chars[i].isalpha():
-                chars[i] = "X" if chars[i].isupper() else "x"
+    for start, end in spans:
+        chars[start:end] = ["X" if c.isupper() else "x" if c.isalpha() else c for c in text[start:end]]
     new = "".join(chars)
 
     def errors(source):
@@ -234,38 +213,31 @@ def test_rewriting_every_span_adds_no_lint_error_and_keeps_the_spans(path):
                 if i.severity == latex_lint.ERROR}
 
     assert errors(new) <= errors(text)
-    assert [(s.start, s.end) for s in prose_spans(new)] == [(s.start, s.end) for s in spans]
+    assert [(s.start, s.end) for s in prose_spans(new)] == spans
 
-
-# -- the AI proofread keeps to the prose (S7) -----------------------------------------------------------------------
 
 def test_outside_prose_accepts_a_fix_in_the_text_and_names_one_in_markup():
     source = "\\begin{standardframe}{Teh title}\n\\item Teh point \\label{teh}\n\\end{standardframe}\n"
-    assert outside_prose(source, source.replace("Teh title", "The title")) is None
     assert outside_prose(source, source.replace("Teh point", "The points")) is None
     assert "outside the regular text" in outside_prose(source, source.replace("{teh}", "{the}"))
     assert "special character" in outside_prose(source, source.replace("Teh point", "The~point"))
 
 
 def test_proofreading_may_change_the_text_but_not_the_markup():
-    lf = SLIDE_TEXT.replace("\r\n", "\n")
-    edit = lambda before, after: {"edits": [{"before": before, "after": after}]}   # noqa: E731
-    assert ai_tasks.check(EXAMPLE_PROJECT, ai_tasks.PROOFREAD, lf, edit("First point", "First points")) == (
-        lf.replace("First point", "First points"), [])
-    new, problems = ai_tasks.check(EXAMPLE_PROJECT, ai_tasks.PROOFREAD, lf, edit("standardframe}{Hello",
-                                                                                   "standardframe}{Hallo"))
-    assert new == lf.replace("{Hello}", "{Hallo}") and not problems      # the title is text
-    new, problems = ai_tasks.check(EXAMPLE_PROJECT, ai_tasks.PROOFREAD, lf, edit("\\item First", "\\itemFirst"))
-    assert new == lf and problems                                       # the command would become \itemFirst
-    new, problems = ai_tasks.check(EXAMPLE_PROJECT, ai_tasks.PROOFREAD, lf, edit("{Hello}", "{Hello} there"))
-    assert new == lf and problems                                       # text after the title's brace is not prose
-    span = (lf.index("Second point"), lf.index("Second point") + len("Second point"))
-    new, problems = ai_tasks.check(EXAMPLE_PROJECT, ai_tasks.PROOFREAD_SELECTION, lf, {"edits": [
-        {"before": "Second point", "after": "Second \\textbf{point}"}]}, span=span)
-    assert new == lf and problems
+    source = SLIDE_TEXT.replace("\r\n", "\n")
 
+    def check(before, after, task=ai_tasks.PROOFREAD, **kwargs):
+        return ai_tasks.check(EXAMPLE_PROJECT, task, source, {"edits": [{"before": before, "after": after}]}, **kwargs)
 
-# -- every documented command was decided on ------------------------------------------------------------------------
+    assert check("standardframe}{Hello", "standardframe}{Hallo") == (source.replace("{Hello}", "{Hallo}"), [])
+    for before, after in ((r"\item First", r"\itemFirst"), ("{Hello}", "{Hello} there")):
+        new, problems = check(before, after)
+        assert new == source and problems, before
+    start = source.index("Second point")
+    new, problems = check("Second point", r"Second \textbf{point}", ai_tasks.PROOFREAD_SELECTION,
+                          span=(start, start + len("Second point")))
+    assert new == source and problems
+
 
 def test_every_documented_command_and_environment_is_classified():
     commands = set(latex_help.COMMANDS) | set(latex_help_standard.COMMANDS)

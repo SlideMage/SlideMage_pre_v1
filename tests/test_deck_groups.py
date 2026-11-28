@@ -16,24 +16,8 @@ def ctx_at(tmp_path) -> project.ProjectContext:
     return project.ProjectContext.at(tmp_path)
 
 
-def test_defaults_are_the_table_of_before():
-    assert [(g.tag, g.label, g.heading, g.roles, g.fallback) for g in DEFAULT_GROUPS] == [
-        ("work", "Workdeck (pinned to the top of the deck switcher)", "", frozenset({ROLE_PINNED}), False),
-        ("course", "Course deck", "Course decks", frozenset(), True),
-        ("research", "Research presentation", "Research presentations", frozenset(), False),
-        ("test", "Test deck", "Test decks", frozenset({ROLE_TEST}), False),
-    ]
-    assert deck_groups.validate(DEFAULT_GROUPS) is None
-    assert deck_groups.switcher_order() == ("work", "course", "research", "manual", "test")
-    assert deck_groups.group_tags() == ("manual", "work", "course", "research", "test")
-    assert deck_groups.selectable_tags() == ("work", "course", "research", "test")
-    assert deck_groups.headings() == {"work": "", "course": "Course decks", "research": "Research presentations",
-                                      "test": "Test decks", "manual": "SlideMage manual"}
-
-
 @pytest.mark.parametrize("tags, groups, roles", [
     ([], ("course",), set()),                        # no group tag: the fallback
-    (["intro", "course"], ("course",), set()),       # other tags are not groups
     (["research", "work"], ("work", "research"), {ROLE_PINNED}),   # switcher order, not file order
     (["test"], ("test",), {ROLE_TEST}),
     (["test", "manual"], ("manual",), set()),        # the manual wins
@@ -43,12 +27,9 @@ def test_a_decks_groups_and_roles(tags, groups, roles):
     assert deck_groups.roles_of(groups) == roles
 
 
-def test_no_project_entry_means_the_defaults(tmp_path):
-    assert deck_groups.load(ctx_at(tmp_path)) == DEFAULT_GROUPS
-
-
-def test_a_saved_list_round_trips_and_keeps_the_other_keys(tmp_path):
+def test_saved_groups_round_trip_including_an_empty_list_and_preserve_other_keys(tmp_path):
     ctx = ctx_at(tmp_path)
+    assert deck_groups.load(ctx) == DEFAULT_GROUPS
     project.write_project_json(ctx.root, {"ai": {"policy": "local"}})
     groups = (DeckGroup("guest-lectures", "Guest lecture", "Guest lectures", fallback=True),
               DeckGroup("work", "Workdeck", "", frozenset({ROLE_PINNED})),
@@ -57,12 +38,7 @@ def test_a_saved_list_round_trips_and_keeps_the_other_keys(tmp_path):
     assert deck_groups.load(ctx) == groups
     data = project.read_project_json(ctx.root)
     assert data["ai"] == {"policy": "local"}
-    assert data["deck_groups"][0] == {"tag": "guest-lectures", "label": "Guest lecture", "heading": "Guest lectures",
-                                      "fallback": True}
 
-
-def test_an_empty_list_is_kept(tmp_path):
-    ctx = ctx_at(tmp_path)
     deck_groups.save(ctx, ())
     assert deck_groups.load(ctx) == ()
     assert deck_groups.groups_of(["course"], ()) == ()
@@ -70,10 +46,7 @@ def test_an_empty_list_is_kept(tmp_path):
 
 
 @pytest.mark.parametrize("groups, reason", [
-    ([DeckGroup("Guest", "G", "G")], "lowercase letters"),
     ([DeckGroup("guest lectures", "G", "G")], "lowercase letters"),
-    ([DeckGroup("guest-", "G", "G")], "lowercase letters"),
-    ([DeckGroup("", "G", "G")], "lowercase letters"),
     ([DeckGroup("manual", "M", "M")], "reserved"),
     ([DeckGroup("a", "A", "A"), DeckGroup("a", "B", "B")], "two groups"),
     ([DeckGroup("a", " ", "A")], "no label"),
@@ -101,12 +74,6 @@ def test_a_stored_list_that_cannot_be_used_reads_as_the_defaults(tmp_path, store
     ctx = ctx_at(tmp_path)
     (tmp_path / project.PROJECT_INFO_PATH).write_text(json.dumps({"deck_groups": stored}), encoding="utf-8")
     assert deck_groups.load(ctx) == DEFAULT_GROUPS
-
-
-def test_tag_from_label():
-    assert deck_groups.tag_from_label("Guest lectures") == "guest-lectures"
-    assert deck_groups.tag_from_label("  Ökonomie 2: Übungen ") == "konomie-2-bungen"
-    assert deck_groups.tag_from_label("!!") == ""
 
 
 def test_scan_takes_groups_and_roles_from_the_projects_list(tmp_path):

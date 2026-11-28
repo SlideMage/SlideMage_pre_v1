@@ -138,10 +138,42 @@ def _remove(text: str, match: re.Match[str]) -> str:
     return text[:match.start()] + text[match.end():]
 
 
+OUTPUT_EXTENSIONS = (".pdf", ".md", ".html", ".htm")
+
+
+def split_output(raw: str) -> tuple[str, str]:
+    """The (folder, file name without extension) of a stored output path: a path whose last part has an extension names
+    a file, any other is a folder."""
+    path = raw.strip().replace("\\", "/")
+    last = path.rsplit("/", 1)[-1]
+    stem, dot, extension = last.rpartition(".")
+    if not (dot and stem and extension):
+        return path, ""
+    folder = path[:len(path) - len(last)]
+    # A bare file name is relative to the project's root: shown as "." so that editing it does not move it.
+    return (folder if folder == "/" else folder.rstrip("/") or "."), stem
+
+
+def join_output(key: str | None, folder: str, name: str, fallback_folder: str = "") -> str:
+    """The stored path of a folder and a file name. The name may carry the output's extension (.pdf, .md, .html), which
+    is dropped; the stored path ends in .pdf (.md for the transcript), as the paths with a file name always did. A name
+    without a folder goes to `fallback_folder`, else to the project's pdf (transcripts) folder."""
+    folder = folder.strip().replace("\\", "/")
+    name = name.strip()
+    if name.lower().endswith(OUTPUT_EXTENSIONS):
+        name = name.rsplit(".", 1)[0]
+    if not name:
+        return folder
+    if not folder:
+        folder = fallback_folder.strip().replace("\\", "/") or ("transcripts" if key == "transcript" else "pdf")
+    return f"{folder.rstrip('/') if folder != '/' else ''}/{name}" + (".md" if key == "transcript" else ".pdf")
+
+
 def _clean_path(path: str) -> str:
     path = path.strip().replace("\\", "/")
-    if any(ch in path for ch in "{}%#"):
-        raise ValueError("A folder or file path may not contain { } % or #.")
+    # "#" is fine: \deckoutputfolder discards its argument unexpanded and SlideMage reads the path from the text.
+    if any(ch in path for ch in "{}%"):
+        raise ValueError("A folder or file path may not contain { } or %.")
     return path
 
 

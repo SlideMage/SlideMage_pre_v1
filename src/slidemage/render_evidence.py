@@ -27,8 +27,10 @@ _SKIP_DIRS = {'.git', '.build', '.previews', '.backups', '.slidemage', '.pytest_
 # render that reads a file of the same stem (search_inventory). The layout profile and citation format files are
 # not listed: a render reads the one it names, and one that lacks it fails with an error naming the file, which
 # the failure records (preview_build). tests/test_framework_probes.py audits this list.
+# fonts/fira/*: the framework's copy of Fira, which SlideMage_layout_fira.tex looks for (kpse.find_file) only when the
+# TeX distribution has no Fira, so the recorder may never see it.
 PROBES = ('SlideMage_project_macros.tex', '*.bib',
-          '.latexmkrc', 'latexmkrc', 'hyphenation/hyph-*', 'hyph-*', 'media/alt-text.*')
+          '.latexmkrc', 'latexmkrc', 'hyphenation/hyph-*', 'hyph-*', 'media/alt-text.*', 'fonts/fira/*')
 
 
 def digest(value) -> str:

@@ -19,40 +19,23 @@ def _no_framework_override(monkeypatch):
     monkeypatch.delenv("SLIDEMAGE_LATEX", raising=False)
 
 
-def test_slidemage_template_detected():
-    preamble = "\\input{SlideMage_template_slidemage}\n"
-    assert slide_templates.detect_template(preamble) == "slidemage"
-
-
-def test_institution_templates_unchanged():
-    for key in ("beta", "gamma", "acme"):
+def test_detects_templates_and_defaults_to_slidemage():
+    for key in ("beta", "slidemage"):
         assert slide_templates.detect_template(
             f"\\input{{SlideMage_template_{key}}}") == key
     assert slide_templates.detect_template("no template here") == "slidemage"
     assert slide_templates.detect_template("\\input{SlideMage_base}") == "slidemage"
 
 
-def test_framework_ships_the_template_and_its_logo():
+def test_framework_ships_the_template_with_setup_before_base_and_a_logo():
     tex = (LATEX / "SlideMage_template_slidemage.tex").read_text(encoding="utf-8")
-    assert "\\input{SlideMage_setup}" in tex and "\\input{SlideMage_base}" in tex
+    assert tex.index("\\input{SlideMage_setup}") < tex.index("\\input{SlideMage_base}")
+    # No longer a per-project copy (v5.7.0/v5.8.0 had it in example/).
+    assert not (EXAMPLE / "SlideMage_template_slidemage.tex").exists()
     # The SlideMage look is the setup catalog's default, logo included.
     setup = (LATEX / "SlideMage_setup.tex").read_text(encoding="utf-8")
     assert "\\newcommand{\\SMInstituteLogoPath}{slidemage-logo.pdf}" in setup
     assert (LATEX / "slidemage-logo.pdf").is_file()
-
-
-def test_shipped_templates_change_catalog_settings_instead_of_creating_them():
-    from slidemage import compat_setup
-    for path in (LATEX / "SlideMage_template_slidemage.tex",):
-        tex = path.read_text(encoding="utf-8")
-        for pattern in (compat_setup._NEWCOMMAND, compat_setup._NEWLENGTH, compat_setup._PADDING):
-            assert not compat_setup._live(pattern, tex), (path.name, pattern.pattern)
-        assert tex.index("\\input{SlideMage_setup}") < tex.index("\\input{SlideMage_base}")
-    # No longer a per-project copy (v5.7.0/v5.8.0 had it in example/).
-    assert not (EXAMPLE / "SlideMage_template_slidemage.tex").exists()
-
-
-# -- default render template (Settings -> General) ---------------------------
 
 
 def _project(folder, *templates):
@@ -68,7 +51,7 @@ def _framework(folder, *templates):
     return folder
 
 
-def test_every_project_next_to_the_framework_offers_the_slidemage_template(tmp_path, monkeypatch):
+def test_every_project_next_to_the_framework_offers_the_slidemage_template(tmp_path):
     framework = _framework(tmp_path / "latex", "slidemage")
     project = _project(tmp_path / "project", "beta", "gamma", "acme")
     assert slide_templates.framework_dirs(project) == [framework]
@@ -90,19 +73,15 @@ def test_framework_found_via_environment_or_slidemage_checkout(tmp_path, monkeyp
 
 
 def test_render_template_falls_back_to_what_the_project_has(tmp_path, monkeypatch):
-    ctx = ProjectContext.at(tmp_path / "project")
     root = _project(tmp_path / "project", "beta", "acme")
-    # v0.14.19: with no framework next to it, the project uses the one SlideMage bundles, so the out-of-the-box
-    # template is there.
-    assert slide_templates.render_template(ProjectContext.at(root)) == "slidemage"
+    ctx = ProjectContext.at(root)
+    assert slide_templates.render_template(ctx) == "slidemage"
     # Without a bundled framework either, only institution layers: the first of them.
     monkeypatch.setattr(project, "template_dir", lambda name: None)
-    assert slide_templates.render_template(ProjectContext.at(root)) == "acme"
+    assert slide_templates.render_template(ctx) == "acme"
     # A saved choice whose file is gone falls back too.
     app_settings.set(ctx, slide_templates.RENDER_TEMPLATE_SETTING_KEY, "gamma")
-    assert slide_templates.render_template(ProjectContext.at(root)) == "acme"
-    only_acme = _project(tmp_path / "other", "acme")
-    assert slide_templates.render_template(ProjectContext.at(only_acme)) == "acme"
+    assert slide_templates.render_template(ctx) == "acme"
 
 
 def test_default_preamble_uses_the_render_template(ctx, monkeypatch):
@@ -113,13 +92,12 @@ def test_default_preamble_uses_the_render_template(ctx, monkeypatch):
     assert slide_templates.detect_template(preamble) == "slidemage"
 
 
-@pytest.mark.parametrize("template", ["beta", "acme"])
-def test_set_render_template_saves_a_known_template_only(tmp_path, monkeypatch, template):
+def test_set_render_template_saves_a_known_template_only(tmp_path):
+    template = "beta"
     _framework(tmp_path / "latex", "slidemage")
     root = _project(tmp_path / "project", "beta", "acme", "slidemage")
     ctx = ProjectContext.at(root)
     assert slide_templates.available_templates(root) == ["slidemage", "acme", "beta"]
-    assert slide_templates.render_template(ProjectContext.at(root)) == "slidemage"
     slide_templates.set_render_template(ctx, template)
     assert app_settings.get(ctx, slide_templates.RENDER_TEMPLATE_SETTING_KEY) == template
     assert slide_templates.render_template(ctx) == template

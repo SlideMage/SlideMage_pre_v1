@@ -20,19 +20,24 @@
 """
 from __future__ import annotations
 
+import logging
+from dataclasses import replace
 from pathlib import Path
 
 from ... import ai_review, alt_images, slide_source, slide_versioning
-from ...fileio import atomic_write
+from ...fileio import StaleFileError, write_texts
 from ...project import ProjectContext
 from ...slide_protection import protected_problem, slide_kind
 from ..agent_types import EDIT_ASK, EditApplied, EditProposed, EditRejected
 from ..workspace import Workspace
 from .base import ToolContext, ToolError, tool
-from .files import current_text, project_path, relative
+from .files import current_revision, project_path, relative
 
 EDITABLE_SUFFIXES = (".tex", ".bib", ".md", ".txt", ".csv", ".json", ".sty", ".cls", ".yaml", ".yml")
 MAX_NEW_FILE_CHARS = 200_000
+_log = logging.getLogger(__name__)
+
+
 def not_frozen(ctx: ProjectContext, path: Path) -> None:
     if slide_kind(ctx, path) == "frozen":
         raise ToolError(f"{path.name} is a frozen version of a slide: a historical record, read-only. "
@@ -57,12 +62,13 @@ def propose(ctx: ToolContext, path: Path, before: str, after: str, note: str = "
 
 
 def write_text(workspace: Workspace, path: Path, before: str, after: str, *,
-               kind: str = "edit", source: str = "chat agent", review: bool = True) -> bool:
-    """Put `after` in place of `before` in the buffer if `path` is open, else on disk. Returns
-    whether it went into the buffer; ToolError when it could not be done (also for a frozen version, whichever
-    caller asks: the headless tasks and undo reach this without `_editable`)."""
+               kind: str = "edit", source: str = "chat agent", review: bool = True,
+               expected_raw: str | None = None) -> EditApplied:
+    """Apply an editor change or guard a disk write with the raw text captured alongside the proposal."""
     not_frozen(workspace.project, path)
     via_buffer = workspace.is_open(path)
+    disk_edit = None
+    proposed = after
     if via_buffer:
         problem = workspace.apply_to_buffer(path, before, after)
         if problem:
@@ -70,8 +76,10 @@ def write_text(workspace: Workspace, path: Path, before: str, after: str, *,
     else:
         try:
             # An undo or rollback (review=False) puts the earlier text back exactly; an edit gets the "+".
-            after = slide_versioning.save_slide(workspace.project, path, after, slide_source.read_slide_source(path)[1],
-                                                before, mark=review)[0]
+            raw = before if expected_raw is None else expected_raw
+            _, eol = slide_source.editor_text(raw)
+            after = slide_versioning.save_slide(workspace.project, path, after, eol, raw, mark=review)[0]
+            disk_edit = (raw, after.replace("\n", eol))
         except slide_source.StaleFileError as exc:
             raise ToolError(f"{path.name} was not changed: {exc}") from None
         if review:
@@ -82,30 +90,32 @@ def write_text(workspace: Workspace, path: Path, before: str, after: str, *,
         workspace.review_changed()
     if not via_buffer:
         workspace.file_changed(path, before)
-    return via_buffer
+    return EditApplied("", path, before, proposed, via_buffer, disk_edit=disk_edit)
 
 
 def undo_edit(workspace: Workspace, applied: EditApplied) -> str:
     """Put back what an applied edit replaced. "" on success, else why not (the file changed since,
     so the user's later work would be lost)."""
+    changed = f"{applied.path.name} has changed since, so the edit cannot be undone automatically."
+    if workspace.is_open(applied.path):
+        try:
+            now = workspace.buffer_text(applied.path)
+        except OSError as exc:
+            return str(exc)
+        if slide_versioning.without_plus(now) != slide_versioning.without_plus(applied.after):
+            return changed
+        return workspace.apply_to_buffer(applied.path, now, applied.before) or ""
+    if applied.disk_edit is None:
+        return f"The editor that held the edit to {applied.path.name} has closed."
+    before, after = applied.disk_edit
     try:
-        now = current_text(workspace, applied.path)
-    except (OSError, ToolError) as exc:
+        slide_source.commit_slide(workspace.project, applied.path, {applied.path: (after, before)})
+    except slide_source.StaleFileError:
+        return changed
+    except OSError as exc:
         return str(exc)
-    if slide_versioning.without_plus(now) != slide_versioning.without_plus(applied.after):   # the "+" is no change
-        return f"{applied.path.name} has changed since, so the edit cannot be undone automatically."
-    try:
-        write_text(workspace, applied.path, applied.after, applied.before, review=False)
-    except ToolError as exc:
-        return str(exc)
+    workspace.file_changed(applied.path, applied.after)
     return ""
-
-
-def _applied(ctx: ToolContext, path: Path, before: str, after: str, via_buffer: bool, **extra) -> str:
-    ctx.emit(EditApplied(ctx.call_id, path, before, after, via_buffer, **extra))
-    name = relative(ctx.root, path)
-    return (f"Changed {name} in the open editor (not saved yet; the user saves it)." if via_buffer
-            else f"Changed {name} and saved it (a backup is kept).")
 
 
 @tool("edit_file",
@@ -124,7 +134,8 @@ def edit_file(ctx: ToolContext, args: dict) -> str:
     old, new = args["old_text"], args["new_text"]
     if not old:
         raise ToolError("old_text is empty. To create a file use write_file.")
-    text = current_text(ctx.workspace, path)
+    raw, _ = current_revision(ctx.workspace, path, exact=True)
+    text = raw.replace("\r\n", "\n")
     count = text.count(old)
     if count == 0:
         hint = (" The text exists with different spacing or line breaks: copy it from read_file exactly."
@@ -141,11 +152,14 @@ def edit_file(ctx: ToolContext, args: dict) -> str:
     if not propose(ctx, path, text, after):
         raise ToolError("The user rejected this edit. Do not repeat it; ask what they would prefer.")
     try:
-        via_buffer = write_text(ctx.workspace, path, text, after)
+        applied = write_text(ctx.workspace, path, text, after, expected_raw=raw)
     except ToolError:
         ctx.emit(EditRejected(ctx.call_id, path))      # the card was waiting for the outcome of the user's Apply
         raise
-    return _applied(ctx, path, text, after, via_buffer)
+    ctx.emit(replace(applied, call_id=ctx.call_id))
+    name = relative(ctx.root, path)
+    return (f"Changed {name} in the open editor (not saved yet; the user saves it)." if applied.via_buffer
+            else f"Changed {name} and saved it (a backup is kept).")
 
 
 @tool("write_file",
@@ -166,12 +180,24 @@ def write_file(ctx: ToolContext, args: dict) -> str:
         raise ToolError("The file is too large for write_file.")
     if not propose(ctx, path, "", content):
         raise ToolError("The user rejected this file. Do not repeat it; ask what they would prefer.")
-    if path.exists():       # the user took their time; the file may have appeared meanwhile
-        raise ToolError(f"{relative(ctx.root, path)} was created while the user was deciding; it was not overwritten.")
-    atomic_write(path, content)             # complete or not at all; creates the folders
-    alt_images.flag_edited_sources(ctx.project, path, "")
-    ai_review.inserted_slides(ctx.project, path, "", content, "chat agent: write_file")
-    ctx.workspace.review_changed()
-    ctx.workspace.file_changed(path, None)
-    ctx.emit(EditApplied(ctx.call_id, path, "", content, False, undoable=False))
-    return f"Created {relative(ctx.root, path)}."
+    if ctx.workspace.is_dirty(path):
+        raise ToolError(f"{relative(ctx.root, path)} has unsaved edits. Ask the user to save them first.")
+    try:
+        write_texts({path: (None, content)})
+    except (StaleFileError, FileExistsError):
+        raise ToolError(f"{relative(ctx.root, path)} was created while the user was deciding; it was not overwritten.") from None
+    result = f"Created {relative(ctx.root, path)}."
+    try:
+        alt_images.flag_edited_sources(ctx.project, path, "")
+        ai_review.inserted_slides(ctx.project, path, "", content, "chat agent: write_file")
+        ctx.workspace.review_changed()
+    except Exception as exc:
+        _log.exception("Could not update review status after creating %s", path)
+        result += f"\nWarning: Review update failed: {exc}"
+    try:
+        ctx.workspace.file_changed(path, None)
+        ctx.emit(EditApplied(ctx.call_id, path, "", content, False, undoable=False))
+    except Exception as exc:
+        _log.exception("Could not refresh after creating %s", path)
+        result += f"\nWarning: Refresh failed: {exc}"
+    return result

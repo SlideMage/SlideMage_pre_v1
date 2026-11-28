@@ -6,32 +6,18 @@ has one frame of each kind the hooks treat differently (title, left title, centr
 The compile is opt-in (SLIDEMAGE_TEX_TESTS=1 and latexmk), like the other tests that compile. That the defaults
 change nothing is checked by tools/framework_regression.py on the manual (all templates), not here.
 """
-import importlib.util
 import os
 import shutil
-import sys
 from pathlib import Path
 
 import pymupdf
 import pytest
+from conftest import load_tool
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURE = ROOT / "tests" / "fixtures" / "template_research"
 BP = 72 / 72.27                       # bp per TeX point
 TOL = 0.05                            # bp
-
-
-def load(name: str):
-    path = ROOT / "tools" / f"{name}.py"
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[name] = module
-    sys.path.insert(0, str(path.parent))
-    try:
-        spec.loader.exec_module(module)
-    finally:
-        sys.path.remove(str(path.parent))
-    return module
 
 
 needs_tex = pytest.mark.skipif(not os.environ.get("SLIDEMAGE_TEX_TESTS") or not shutil.which("latexmk"),
@@ -46,7 +32,7 @@ TITLE, LEFT, CENTRED, SECTION, STANDOUT, QUOTE = range(6)
 
 @pytest.fixture(scope="module")
 def deck(tmp_path_factory):
-    cal = load("calibrate_font_profile")
+    cal = load_tool("calibrate_font_profile")
     out = tmp_path_factory.mktemp("research") / "research.pdf"
     cal.compile_deck(FIXTURE, "decks/research.tex", "research-test", None, ROOT / "latex", out)
     return pymupdf.open(out)
@@ -201,7 +187,7 @@ def test_a_plain_divider_centres_title_and_body_and_keeps_the_footer(deck):
 
 @needs_tex
 def test_the_frame_number_links_to_the_appendix_overview_without_a_logo(tmp_path_factory):
-    cal = load("calibrate_font_profile")
+    cal = load_tool("calibrate_font_profile")
     out = tmp_path_factory.mktemp("research-link") / "link.pdf"
     cal.compile_deck(FIXTURE, "decks/link.tex", "research-test", None, ROOT / "latex", out)
     doc = pymupdf.open(out)

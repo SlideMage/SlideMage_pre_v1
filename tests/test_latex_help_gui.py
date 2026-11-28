@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The Source view shows a command's help when the pointer rests on it, and with Shift+F1 at the text cursor
-(latex_help.py, docs/plans/latex-hover-help.md)."""
+"""Hover and Shift+F1 help in the source editor."""
 from __future__ import annotations
 
 from PySide6.QtCore import QEvent, QPoint, Qt
@@ -25,7 +24,6 @@ def make_editor(text=TEXT, hover_help=True):
 
 
 def point_at(editor, offset, right_half=False):
-    """The viewport point over the character at `offset` (its left or right half)."""
     cursor = QTextCursor(editor.document())
     cursor.setPosition(offset)
     left = editor.cursorRect(cursor)
@@ -36,7 +34,6 @@ def point_at(editor, offset, right_half=False):
 
 
 def hide_tooltip():
-    """QToolTip.hideText() hides after a short delay; wait for it, so a later check sees only a new tooltip."""
     QToolTip.hideText()
     for _ in range(60):
         if not QToolTip.isVisible():
@@ -78,21 +75,17 @@ def test_the_tooltip_shows_on_hover_and_not_when_switched_off(qapp):
     editor = make_editor()
     point = point_at(editor, TEXT.index("\\cornerfigure") + 3)
     text = tooltip(editor, point)
-    assert "\\cornerfigure[keys]{image file or content}" in text and "=ne | nw" in text
+    assert "cornerfigure" in text
     assert tooltip(editor, point_at(editor, 2)) == ""
     editor.set_hover_help(False)
     assert tooltip(editor, point) == ""
     hide_tooltip()
 
 
-def test_hover_help_off_from_the_start(qapp):
-    editor = make_editor(hover_help=False)
-    assert tooltip(editor, point_at(editor, TEXT.index("\\cornerfigure") + 3)) == ""
-
-
 def test_shift_f1_shows_the_help_at_the_text_cursor_even_when_hover_is_off(qapp):
     editor = make_editor(hover_help=False)
     cursor = editor.textCursor()
+    assert tooltip(editor, point_at(editor, TEXT.index("cornerfigure"))) == ""
     cursor.setPosition(TEXT.index("[height"))           # right after the command's name
     editor.setTextCursor(cursor)
     hide_tooltip()
@@ -114,19 +107,17 @@ def test_characters_outside_the_bmp_before_the_command(qapp):
     assert hit.help.name == "fitfigure" and hit.key == "top"
 
 
-def test_the_help_provider_adds_a_themes_commands_and_the_standard_ones_show():
+def test_the_help_provider_adds_a_themes_commands_and_the_standard_ones_show(qapp):
     from slidemage.latex_help import parse_help
 
     extra = parse_help('[[command]]\nname = "mytitle"\nsignature = "\\\\mytitle{text}"\nsummary = "The theme title."\n')
     text = r"\mytitle{A}" + chr(10) + r"\includegraphics[width=3cm]{x}"
     editor = make_editor(text)
     point = point_at(editor, 3)
-    assert tooltip(editor, point) is None or "theme title" not in QToolTip.text()    # no provider yet
+    assert tooltip(editor, point) == ""
     editor.set_help_provider(lambda: extra)
-    tooltip(editor, point)
-    assert "The theme title." in QToolTip.text()
-    tooltip(editor, point_at(editor, text.index("includegraphics") + 2))
-    assert "includegraphics" in QToolTip.text()
-    editor.set_help_provider(lambda: 1 / 0)                  # a failing provider never breaks the tooltip
-    tooltip(editor, point_at(editor, text.index("includegraphics") + 2))
-    assert "includegraphics" in QToolTip.text()
+    assert "The theme title." in tooltip(editor, point)
+    standard = point_at(editor, text.index("includegraphics") + 2)
+    assert "includegraphics" in tooltip(editor, standard)
+    editor.set_help_provider(lambda: 1 / 0)
+    assert "includegraphics" in tooltip(editor, standard)

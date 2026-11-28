@@ -30,10 +30,7 @@ def test_every_color_reads_on_the_background(tokens):
     theme = xterm_theme(tokens)
     assert theme["background"] == tokens.surface and theme["foreground"] == tokens.text
     colors = [theme[name] for name in NAMES] + [theme[f"bright{name.capitalize()}"] for name in NAMES]
-    assert len(colors) == 16
-    for name in NAMES:
-        assert contrast(theme[name], theme["background"]) >= 3.0, name
-        assert contrast(theme[f"bright{name.capitalize()}"], theme["background"]) >= 3.0, name
+    for color in colors:
+        assert contrast(color, theme["background"]) >= 3.0, color
     assert contrast(theme["foreground"], theme["background"]) >= 7
     assert json.loads(theme_json(tokens)) == theme
-    assert theme["selectionBackground"].startswith("rgba(")

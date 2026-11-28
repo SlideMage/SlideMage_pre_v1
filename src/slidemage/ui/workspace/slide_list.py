@@ -40,10 +40,10 @@ from PySide6.QtWidgets import (
 
 from ... import timing
 from ... import ai_review, deck_editor, deck_language, deck_outline, deck_scan, preview_thumbnails, reveal_steps, slide_language, topic_blocks
-from ...deck_editor import BASE_MACROS, StaleFileError, VERSIONED_MACROS
+from ...deck_editor import BASE_MACROS, DeckUndo, StaleFileError, VERSIONED_MACROS
 from ...deck_outline import SectionRow, SlideRow
 from ...deck_scan import Chapter, Deck
-from ...fileio import read_text_exact, text_sha256
+from ...fileio import PartialWriteError, read_text_exact, text_sha256, write_texts
 from .. import layout_settings
 from ..dialogs.remove_section import ALL_SECTIONS, WITH_SLIDES, RemoveSectionSheet
 from ..kit.tokens import SPACE
@@ -58,12 +58,6 @@ UNDO_LIMIT = 20
 BLOCK_MOVE_REFUSED = "Moving a slide out of a topic block is refused. Unlink the block first."
 
 
-class DeckUndo(str):
-    """The deck text from before an edit that also changed a slide (`slide`: path, text before, text after): it
-    compares and stores as the plain text, and Undo puts the slide back too."""
-
-    slide: Optional[tuple[Path, str, str]] = None
-    after: Optional[str] = None
 WIDTH = 280   # the default width of the column
 MIN_WIDTH = 220
 MAX_WIDTH = 520
@@ -76,7 +70,15 @@ VARIANT_TITLES = {
     "slidefinal": "Final overlay state",
     "omitslide": "Instructor only",
     "conditionalslide": "Only in some views",
-    "slidestep": "Reveal steps…",
+    "slidestep": "Only some reveal steps…",
+}
+# Their hover texts.
+VARIANT_TIPS = {
+    "slide": "Show the slide's current file; it follows every change",
+    "slidefinal": "Show only the final state of the slide's reveal steps",
+    "omitslide": "Show the slide in the instructor deck only",
+    "conditionalslide": "Show the slide only in the versions you choose",
+    "slidestep": "Show only the reveal steps you list, e.g. step 1 here and the rest further on",
 }
 
 
@@ -103,7 +105,8 @@ class SlideList(QWidget):
         self._resolved: Optional[deck_outline.Outline] = None   # what `_outline` was resolved from (state.outline)
         self._deck_path: Optional[Path] = None
         self._returning: Optional[DeckWork] = None     # show_deck(): the deck's work the next rebuild restores
-        self._undo: list[tuple[Path, str]] = []   # (edited file, its text before), oldest first
+        self._offered_undo: DeckUndo | None = None
+        self._undo: list[tuple[Path, DeckUndo]] = []   # oldest first
         self.blocks: dict[Path, str] = {}   # block file -> title, for the block rows shown
         self._block_work = None
         self.setMinimumWidth(MIN_WIDTH)
@@ -155,21 +158,11 @@ class SlideList(QWidget):
 
         self.bulk_bar = self._build_bulk_bar()
         layout.addWidget(self.bulk_bar)
-        self.add_bar = QWidget()
-        add_row = QHBoxLayout(self.add_bar)
-        add_row.setContentsMargins(0, SPACE.xs, 0, 0)
-        self.add_slide_button = Button("+ Slide", "primary")
-        self.add_slide_button.clicked.connect(self._add_slide)
-        self.add_section_button = Button("+ Section", "secondary")
-        self.add_section_button.clicked.connect(lambda: self._add_section(self._end_point()))
-        add_row.addWidget(self.add_slide_button, 1)
-        add_row.addWidget(self.add_section_button, 1)
-        layout.addWidget(self.add_bar)
 
         undo = QShortcut(QKeySequence.StandardKey.Undo, self)
         undo.setContext(Qt.ShortcutContext.WidgetWithChildrenShortcut)
         undo.activated.connect(self.undo)
-        toast.action_triggered.connect(lambda key: self.undo() if key == "undo" else None)
+        toast.action_triggered.connect(lambda key: self.undo(offered=True) if key == "undo" else None)
 
         self._thumbnail_paths = set()
         self._thumbnail_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='list-thumbnails')
@@ -241,8 +234,8 @@ class SlideList(QWidget):
             self.placeholder_back.setText(back)
             self.placeholder_back.setVisible(bool(back))
         self.stack.setCurrentWidget(self.placeholder if shown else self.tree)
-        for part in (self.find, self.review_filter, self.bulk_bar, self.add_bar):
-            part.setEnabled(not shown and (part is not self.add_bar or self.deck is not None))
+        for part in (self.find, self.review_filter, self.bulk_bar):
+            part.setEnabled(not shown)
 
     def _build_bulk_bar(self) -> QWidget:
         bar = QWidget()
@@ -602,7 +595,6 @@ class SlideList(QWidget):
         focused = self.state.focused_slide
         if not preserve_focus and (focused is None or focus_in_deck or self._item_of(focused) is not None):
             self._on_current_changed(self.tree.currentItem(), None)
-        self.add_bar.setEnabled(deck is not None and self.stack.currentWidget() is self.tree)
 
     def _apply_filter(self) -> None:
         words = self.find.text().lower().split()
@@ -698,7 +690,6 @@ class SlideList(QWidget):
         rows = self.tree.selected_rows()
         self.state.set_selection(tuple(r.call.id for r in rows))
         self.bulk_bar.setVisible(len(rows) >= 2)
-        self.add_bar.setVisible(len(rows) < 2)
         self.bulk_label.setText(f"{len(rows)} slides selected")
         view = self.state.view
         hide = all(r.call.included_in(view) for r in rows)
@@ -822,9 +813,11 @@ class SlideList(QWidget):
     def _block_menu(self, block: BlockRow, pos: QPoint) -> None:
         menu = PopoverMenu(self, min_width=320)
         menu.add_header(block.title)
-        menu.add_item("unlink", "Unlink", detail="The deck gets plain calls it can change")
-        menu.add_item("remove", "Remove from deck", detail="The block and its slides stay")
-        menu.add_item("library", "Show in Library")
+        menu.add_item("unlink", "Unlink", detail="The deck gets plain calls it can change",
+                      tip="Replace the block by its slides' own calls, which this deck can then change")
+        menu.add_item("remove", "Remove from deck", detail="The block and its slides stay",
+                      tip="Take the block out of this deck; its file and slides stay in the project")
+        menu.add_item("library", "Show in Library", tip="Show the block in the Library")
 
         def chosen(key: str) -> None:
             call = block.rows[0].deck_call
@@ -903,7 +896,8 @@ class SlideList(QWidget):
         add_commands(menu, self.app, ["slide:before", "slide:after", "slide:section_before", "slide:section_after",
                                       "slide:duplicate", "slide:translate"], "Add")
         menu.add_separator()
-        menu.add_submenu("submenu:visibility", "Visibility", lambda parent: self._visibility_flyout(parent, row))
+        menu.add_submenu("submenu:visibility", "Visibility", lambda parent: self._visibility_flyout(parent, row),
+                         tip="How the deck calls the slide, and in which versions it shows")
         self._add_move_items(menu, editable, "Move slide to section")
         menu.add_separator()
         add_commands(menu, self.app, ["slide:remove"])
@@ -917,6 +911,7 @@ class SlideList(QWidget):
         flyout.add_header("Call as")
         for macro in BASE_MACROS:
             flyout.add_item(f"variant:{macro}", VARIANT_TITLES[macro], meta=f"\\{macro}", enabled=editable,
+                            tip=VARIANT_TIPS.get(macro, ""),
                             icon="check" if call.macro == macro else "")
         versions = deck_editor.available_versions(self.app.project, row.deck_call.id_slug)
         if row.deck_call.macro in VERSIONED_MACROS and row.deck_call.version not in versions:
@@ -924,6 +919,8 @@ class SlideList(QWidget):
         for version in versions:
             for macro, title in (("slideversion", "Pinned to"), ("omitslideversion", "Instructor only, pinned to")):
                 flyout.add_item(f"variant:{macro}:{version}", f"{title} v{version}", meta=f"\\{macro}",
+                                tip=f"Show version {version} of the slide, not its current file"
+                                + (", in the instructor deck only" if macro == "omitslideversion" else ""),
                                 enabled=editable, icon="check" if (call.macro, call.version) == (macro, version) else "")
         flyout.add_separator()
         add_commands(flyout, self.app, [f"slide:visible:{view}" for view in VIEWS], hints=False)
@@ -949,11 +946,13 @@ class SlideList(QWidget):
         """The note of the deck's own "under review" mark (\\SMReview{...}, the mark itself is the command
         slide:review_mark): a watermark on the previews, not in the PDF."""
         editable = all(r.deck_call.editable for r in rows)
-        menu.add_item("review:note", "Review note…", enabled=editable)
+        menu.add_item("review:note", "Review note…", enabled=editable,
+                      tip="A note shown under the REVIEW watermark on the slide's preview")
 
     def _add_move_items(self, menu: PopoverMenu, enabled: bool, title: str = "Move slide to section") -> None:
         """"Move slide to section" as a flyout with a row per section."""
         menu.add_submenu("submenu:move", title, lambda parent: self._move_flyout(parent, enabled),
+                         tip="Move to the end of another section of this deck",
                          enabled=enabled and bool(self._outline))
 
     def _move_flyout(self, parent: PopoverMenu, enabled: bool) -> PopoverMenu:
@@ -973,6 +972,7 @@ class SlideList(QWidget):
         menu.add_separator()
         section = self.current_section()
         menu.add_item("make_block", "Make this section a block",
+                      tip="Put the section's slides into a block of their own, which other decks can use too",
                       enabled=section is not None and section.chapter is not None)
         add_commands(menu, self.app, ["section:remove_section"])
         return menu
@@ -1053,6 +1053,9 @@ class SlideList(QWidget):
             self._move_to_section(targets, self._outline[int(arg)])
         elif name == "remove":
             self._remove(targets)
+        elif name in ("rename", "delete"):
+            details = self.app.centre.details
+            (details.rename_slide if name == "rename" else details.delete_slide)(target.call.id_slug)
         elif name == "clear":
             self.tree.clearSelection()
 
@@ -1163,18 +1166,22 @@ class SlideList(QWidget):
         previous = deck.text
         try:
             new = change(deck.path, previous)
-        except (StaleFileError, ValueError) as exc:
+        except (StaleFileError, OSError, ValueError) as exc:
             QMessageBox.critical(self, failed, str(exc))
             return False
         if new == previous:
             return False
-        undo_text = DeckUndo(previous)
-        undo_text.after = new
-        slide_change = cleanup() if cleanup is not None else None
+        edits = {deck.path: (previous, new)}
+        try:
+            slide_change = cleanup() if cleanup is not None else None
+        except PartialWriteError as exc:
+            QMessageBox.critical(self, failed, f"The deck was saved. Slide cleanup failed: {exc}")
+            slide_change = None
         if slide_change is not None:
-            undo_text.slide = slide_change
+            path, before, after = slide_change
+            edits[path] = (before, after)
             summary += f" (and took \\SMFinalStateForStudents out of {slide_change[0].name}: no deck needs it now)"
-        self.app.after_deck_edit(deck.path, summary, previous_text=undo_text)
+        self.app.after_deck_edit(deck.path, summary, DeckUndo("Undo", edits))
         return True
 
     def edit_calls(self, failed: str, summary: str, calls: list, change: Callable,
@@ -1209,52 +1216,59 @@ class SlideList(QWidget):
             return None
         return run
 
-    def deck_edited(self, deck_path: Path, summary: str, previous_text: Optional[str]) -> None:
-        """The window's after_deck_edit() calls this once the deck is rescanned: remember
-        the text from before, so that the edit can be undone, and say what happened."""
-        if previous_text is None:
+    def deck_edited(self, deck_path: Path, summary: str, entry: DeckUndo | None) -> None:
+        self._offered_undo = entry
+        if entry is None:
             self.toast.show_message(summary)
             return
         mine = [i for i, (path, _text) in enumerate(self._undo) if path == deck_path]
         if len(mine) == UNDO_LIMIT:
             del self._undo[mine[0]]
-        self._undo.append((deck_path, previous_text))
-        self.toast.show_message(summary, [("undo", "Undo")])
+        self._undo.append((deck_path, entry))
+        self.toast.show_message(summary, [("undo", entry.label)])
 
     def forget_undo(self, paths) -> None:
         """Drop the undo entries of files a multi-file change rewrote: an old snapshot must not undo part of it."""
-        self._undo = [(path, text) for path, text in self._undo if path not in paths]
+        self._undo = [(path, entry) for path, entry in self._undo if entry.edits.keys().isdisjoint(paths)]
 
-    def undo(self) -> None:
-        deck = self.deck
-        if deck is None:
+    def undo(self, *, offered: bool = False) -> None:
+        if offered:
+            index = next((i for i, (_, entry) in enumerate(self._undo) if entry is self._offered_undo), None)
+        elif self.deck is not None:
+            paths = {self.deck.path, *(r.deck_call.source for r in self.rows() if r.deck_call.source)}
+            index = next((i for i in reversed(range(len(self._undo))) if self._undo[i][0] in paths), None)
+        else:
             return
-        paths = {deck.path, *(r.deck_call.source for r in self.rows() if r.deck_call.source)}
-        index = next((i for i in reversed(range(len(self._undo))) if self._undo[i][0] in paths), None)
         if index is None:
             return
-        path, previous = self._undo[index]
+        path, entry = self._undo[index]
+        centre = getattr(self.app, "centre", None)
+        if centre is not None:
+            for edited in entry.edits:
+                if centre.is_dirty(edited):
+                    QMessageBox.warning(self, "Undo", f"Save your edits to {edited.name} before undoing this change.")
+                    return
         try:
-            expected = deck.text if path == deck.path else previous.after
-            deck_editor.restore_deck_text(path, expected, previous)
-        except StaleFileError as exc:
+            write_texts({p: (after, before) for p, (before, after) in reversed(entry.edits.items())})
+        except (StaleFileError, OSError) as exc:
             QMessageBox.critical(self, "Undo failed", str(exc))
             return
         del self._undo[index]
-        slide = getattr(previous, "slide", None)
-        note = ""
-        if slide is not None and not reveal_steps.restore_final_flag(self.app.project, *slide):
-            note = f" ({slide[0].name} changed since: its \\SMFinalStateForStudents stays out)"
-        self.app.after_deck_edit(path, f"Undid last change to {path.stem}{note}")
+        if centre is not None:
+            for edited, (before, _) in entry.edits.items():
+                file = centre.source.file_for(edited)
+                if file is not None:
+                    file.adopt_text(before)
+        self.app.after_deck_edit(path, f"Undid last change to {path.stem}")
 
     def _change_variant(self, row: SlideRow, macro: str, version: Optional[str]) -> None:
         call = row.deck_call
         steps = None
         if macro == "slidestep":
             steps, accepted = QInputDialog.getText(
-                self, "Reveal steps",
-                "Steps typeset for this call (beamer overlay list, e.g. 1,2 or 2- or 1-2,4):",
-                text=call.steps or deck_editor.DEFAULT_STEPS)
+                self, "Only some reveal steps",
+                "Reveal steps this place of the deck shows (1- = all; 1 = only the first; 1,2 or 2- or 1-2,4):",
+                text=call.steps or deck_editor.FULL_STEPS)
             if not accepted:
                 return
         conditions = call.conditions if macro in deck_editor.CONDITIONAL_MACROS else None
@@ -1304,12 +1318,6 @@ class SlideList(QWidget):
         what = calls[0].id_slug if len(calls) == 1 else f"{len(calls)} slides ({', '.join(c.id_slug for c in calls)})"
         self.edit_calls("Remove failed", f"Removed {what} from {self.deck.name}", calls,
                         lambda path, text, physical: deck_editor.remove_slide_calls(path, text, physical))
-
-    def _end_point(self) -> int:
-        return deck_editor.end_insert_point(self.deck.text)
-
-    def _add_slide(self) -> None:
-        self.add_slide()
 
     def add_slide(self, source: str = "new", id_slug: Optional[str] = None, target: Optional[str] = None) -> None:
         """Open the Add slide sheet on `source`, for a place after the slide `id_slug` (the

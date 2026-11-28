@@ -15,8 +15,6 @@ from slidemage import bibliography, compiler, deck_headers, fileio, library_data
 from slidemage.project import ProjectContext
 
 
-# -- A3: a malformed library.json ----------------------------------------------------------------------------------
-
 @pytest.fixture
 def library_project(tmp_path):
     ctx = ProjectContext.at(tmp_path)
@@ -30,27 +28,21 @@ def library_project(tmp_path):
 
 def test_a_damaged_conflict_copy_is_left_out_and_kept(library_project, caplog):
     ctx = library_project
-    (ctx.settings_dir / "library.json").write_text(json.dumps({"pool": ["abc"]}), encoding="utf-8")
-    copy = ctx.settings_dir / "library (conflict 2026-11-24).json"
-    copy.write_text('{"pool": ["def"', encoding="utf-8")                      # cut off by a sync
-    assert library_data.read(ctx).pool == {"abc"}
-    assert "Library data left out" in caplog.text
-    library_data.update(ctx, lambda data: data.pool.add("def"))
-    assert copy.read_text(encoding="utf-8") == '{"pool": ["def"'              # the person's to repair, not retired
-
-
-def test_entries_of_the_wrong_shape_are_left_out(library_project):
-    ctx = library_project
     (ctx.settings_dir / "library.json").write_text(json.dumps(
         {"pool": ["abc", 7], "topics": {"abc": ["T", None]}, "not_reusable": "def",
          "different_on_purpose": [{"ids": ["abc", "def"]}, {"ids": ["abc", "def"], "fingerprint": "f"}]}),
         encoding="utf-8")
+    copy = ctx.settings_dir / "library (conflict 2026-11-24).json"
+    copy.write_text('{"pool": ["def"', encoding="utf-8")
     data = library_data.read(ctx)
     assert data.pool == {"abc"} and data.topics == {"abc": {"T"}} and data.not_reusable == set()
     assert data.different_on_purpose == {(frozenset({"abc", "def"}), "f")}
+    assert "Library data left out" in caplog.text
+    library_data.update(ctx, lambda data: data.pool.add("def"))
+    assert copy.read_text(encoding="utf-8") == '{"pool": ["def"'
 
 
-def test_a_damaged_library_reads_empty_but_is_never_overwritten(library_project):
+def test_a_damaged_library_reads_empty_and_blocks_updates_rename_and_delete(library_project, monkeypatch):
     ctx = library_project
     path = ctx.settings_dir / "library.json"
     path.write_text("<<<<<<< HEAD\n{}\n", encoding="utf-8")
@@ -58,12 +50,7 @@ def test_a_damaged_library_reads_empty_but_is_never_overwritten(library_project)
     with pytest.raises(fileio.UnreadableFileError):
         library_data.update(ctx, lambda data: data.pool.add("abc"))
     assert path.read_text(encoding="utf-8") == "<<<<<<< HEAD\n{}\n"
-
-
-def test_rename_and_delete_stop_before_changing_anything(library_project, monkeypatch):
-    ctx = library_project
     monkeypatch.setattr(deck_headers, "regenerate_headers", lambda _ctx: None)
-    (ctx.settings_dir / "library.json").write_text("[]", encoding="utf-8")
     before = sorted(p.name for p in ctx.slides_dir.iterdir())
     with pytest.raises(fileio.UnreadableFileError):
         slide_rename.rename_slide_id(ctx, "abc", "xyz")
@@ -71,8 +58,6 @@ def test_rename_and_delete_stop_before_changing_anything(library_project, monkey
         slide_rename.delete_slide_id(ctx, "abc-EN-Demo")
     assert sorted(p.name for p in ctx.slides_dir.iterdir()) == before
 
-
-# -- A5: git helpers without git ------------------------------------------------------------------------------------
 
 def test_moves_and_deletes_work_when_git_cannot_run(tmp_path, monkeypatch):
     (tmp_path / ".git").mkdir()
@@ -101,34 +86,35 @@ def test_a_hanging_git_counts_as_untracked(tmp_path, monkeypatch):
     assert processes.is_git_tracked(tmp_path / "a.tex", tmp_path) is False
 
 
-# -- A8: user files go through fileio ------------------------------------------------------------------------------
-
 BIB = "% my references\r\n\r\n@book{zeta,\r\n  title = {Z},\r\n}\r\n\r\n@book{alpha,\r\n  title = {A},\r\n}\r\n"
 
 
-def test_sorting_a_bib_keeps_its_crlf(tmp_path):
+@pytest.fixture
+def bib(tmp_path):
     path = tmp_path / "refs.bib"
     path.write_bytes(BIB.encode("utf-8"))
-    assert bibliography.sort_entries(path) is True
-    text = path.read_bytes().decode("utf-8")
+    return path
+
+
+def test_sorting_a_bib_keeps_its_crlf(bib):
+    assert bibliography.sort_entries(bib) is True
+    text = bib.read_bytes().decode("utf-8")
     assert "\n" not in text.replace("\r\n", "")                              # no bare LF crept in
     assert text.index("@book{alpha") < text.index("@book{zeta")
     assert text.startswith("% my references\r\n\r\n")
-    assert bibliography.sort_entries(path) is False                          # already sorted: not written
+    assert bibliography.sort_entries(bib) is False                          # already sorted: not written
 
 
-def test_adding_a_bib_entry_writes_once_sorted_and_keeps_crlf(tmp_path, monkeypatch):
-    path = tmp_path / "refs.bib"
-    path.write_bytes(BIB.encode("utf-8"))
+def test_adding_a_bib_entry_writes_once_sorted_and_keeps_crlf(bib, monkeypatch):
     writes = []
     real = fileio.atomic_write
     monkeypatch.setattr(fileio, "atomic_write", lambda *a, **k: (writes.append(a[0]), real(*a, **k))[1])
-    bibliography.add_entry("article", "middle", {"title": "M"}, path)
-    text = path.read_bytes().decode("utf-8")
+    bibliography.add_entry("article", "middle", {"title": "M"}, bib)
+    text = bib.read_bytes().decode("utf-8")
     assert len(writes) == 1
     assert "\n" not in text.replace("\r\n", "")
     assert text.index("@book{alpha") < text.index("@article{middle") < text.index("@book{zeta")
-    assert set(bibliography.load(path)) == {"alpha", "middle", "zeta"}
+    assert set(bibliography.load(bib)) == {"alpha", "middle", "zeta"}
 
 
 def test_adding_to_a_new_bib(tmp_path):
@@ -152,8 +138,6 @@ def test_sm_rename_refuses_a_file_changed_meanwhile(tmp_path, monkeypatch):
         sm_rename.rename_file(path)
     assert path.read_bytes() == b"edited elsewhere\r\n"
 
-
-# -- A6: "Stop this job" lets go of a process the kill missed ---------------------------------------------------------
 
 def test_stopping_one_job_ends_even_when_the_kill_misses(tmp_path, monkeypatch):
     monkeypatch.setattr(compiler, "STOP_GRACE_SECONDS", 0.5)

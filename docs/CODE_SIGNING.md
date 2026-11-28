@@ -1,0 +1,106 @@
+# Windows code signing
+
+SlideMage's Windows programs are signed with a Certum "Open Source Code Signing in the Cloud" certificate
+("Open Source Developer Stefan Palan", 365 days, ordered 2026-11-24, activated 2026-11-28). Windows then names the
+publisher instead of "Unknown publisher", and SmartScreen builds a reputation for the signed files.
+
+What gets signed, by `.github/workflows/release.yml` through `packaging/sign_windows.ps1`:
+
+| File | Where |
+|---|---|
+| `SlideMage.exe` of the folder build | before `SlideMage-windows-folder.zip` and its `.sig` are made |
+| `SlideMage.exe`, the single file | before `SlideMage-windows.zip` and its `.sig` |
+| `SlideMage-Setup.exe` and its uninstaller | by Inno Setup's SignTool (`packaging/slidemage.iss`, `SignToolName`) |
+| `SlideMagePresenter.exe` | before `SlideMagePresenter-windows.zip` |
+
+Every signature gets a timestamp from Certum (`http://time.certum.pl`), so it stays valid after the certificate expires.
+This is separate from the release signature (`<zip>.sig`, `src/slidemage/release_signing.py`), which the updater checks:
+both are made, the Authenticode signature first.
+
+## How it works
+
+The private key never leaves Certum's cloud. **SimplySign Desktop**, logged in on a computer, makes the certificate
+appear in that Windows user's certificate store as if it were on a smart card; `signtool` signs with it there. So the
+Windows build jobs run on a **self-hosted GitHub Actions runner** on that computer (label `certum`), started by you
+when you release. Neither GitHub nor the repository holds a key or a login code. Decided 2026-11-24: no automation of
+the SimplySign login code, no `ssign`.
+
+Two repository variables (Settings → Secrets and variables → Actions → **Variables**) control it:
+
+| Variable | Value |
+|---|---|
+| `SLIDEMAGE_CODE_SIGNING` | `on` to sign; anything else or unset: the Windows jobs run on GitHub's runner, unsigned |
+| `SLIDEMAGE_SIGNING_CERT_SHA1` | the certificate's thumbprint (public, not a secret) |
+
+## Setting up a computer (the private PC, the work laptop)
+
+The SimplySign Desktop licence covers one computer and one portable device, not both at the same time.
+
+1. **SimplySign account** (once): Certum creates the account `info@slidemage.org` when it issues the certificate and
+   mails how to set it up. Install the **SimplySign** app on your phone and connect it to the account: it shows the
+   one-time codes SimplySign Desktop asks for.
+2. **SimplySign Desktop**: download it from Certum's support pages (support.certum.eu, "SimplySign Desktop"), install,
+   log in with `info@slidemage.org` and a code from the app. Check that the certificate is there, and note its
+   thumbprint:
+
+   ```powershell
+   Get-ChildItem Cert:\CurrentUser\My | Where-Object Subject -like '*Open Source Developer*' | Format-List Subject, Thumbprint, NotAfter
+   ```
+
+3. **Tools**: Git, PowerShell 7 (`winget install Microsoft.PowerShell`), Inno Setup 6
+   (`winget install JRSoftware.InnoSetup`; it installs for the current user, `%LOCALAPPDATA%ProgramsInno Setup 6`,
+   which the workflow finds), and `signtool.exe` from the Windows SDK (the installer's feature
+   "Windows SDK Signing Tools for Desktop Apps"; `winget install Microsoft.WindowsSDK.10.0.26100` installs the whole
+   SDK). Python comes from the workflow (`actions/setup-python`, which installs it into the runner's tool cache;
+   should that step fail on the first run for lack of rights, install Python 3.12 from python.org for the current
+   user and run it again).
+4. **Runner**: on GitHub, SlideMage/SlideMage → Settings → Actions → Runners → **New self-hosted runner**, Windows,
+   x64. Follow the shown commands into a folder of its own (e.g. `C:\actions-runner`) and give it the label
+   `certum` when `config.cmd` asks for additional labels. Answer **no** to "run as service": a service runs as another
+   Windows user, which does not see your SimplySign certificate. You start it yourself with `run.cmd` when you release.
+   Register both computers this way; whichever is running takes the job.
+5. **Variables** (once): set `SLIDEMAGE_SIGNING_CERT_SHA1` to the thumbprint from step 2, then
+   `SLIDEMAGE_CODE_SIGNING` to `on`.
+
+Check a computer before the first release: in PowerShell, in a SlideMage checkout,
+
+```powershell
+$env:SLIDEMAGE_SIGNING_CERT_SHA1 = '<thumbprint>'; .\packaging\sign_windows.ps1 -Check
+```
+
+## Each release
+
+1. Log in to SimplySign Desktop (a code from the app).
+2. Start the runner: `C:\actions-runner\run.cmd` (it says "Listening for Jobs").
+3. Push the tag as usual (`packaging/make_release.py`). The Windows jobs wait for the runner; the Linux and macOS jobs
+   run on GitHub meanwhile.
+4. Keep the computer awake until the Windows jobs are done; then stop the runner (Ctrl+C).
+
+The first Windows step, "Code signing ready", fails at once with a clear message when SimplySign Desktop is not
+logged in or the thumbprint is wrong. A SimplySign session that ends during a run fails the signing step: log in
+again and re-run the failed jobs.
+
+Without the runner, a release can still go out unsigned: set `SLIDEMAGE_CODE_SIGNING` to `off` first.
+
+## Safety
+
+- The runner runs workflow code from this repository under your Windows account, with your SimplySign session. Only
+  `release.yml` uses it, and that workflow runs only for tags and manual starts, never for pull requests, so code from
+  a fork cannot reach it. Never add `certum` to `runs-on` in `ci.yml` or any workflow that runs for pull requests.
+- The release job also passes the secret `SLIDEMAGE_RELEASE_SIGNING_KEY` to that computer, as it does to GitHub's
+  runners.
+- The setup's smoke test does not run on the signing runner (it would install and uninstall SlideMage for your Windows
+  user); every unsigned run on GitHub's runner tests the same setup.
+
+## Checking a signature
+
+Right-click the file → Properties → Digital Signatures, or
+
+```powershell
+Get-AuthenticodeSignature .\SlideMage-Setup.exe | Format-List Status, SignerCertificate, TimeStamperCertificate
+```
+
+## Renewal
+
+The certificate is valid for 365 days. Renew it in the Certum shop before it expires, then update
+`SLIDEMAGE_SIGNING_CERT_SHA1` to the new thumbprint. Files signed before stay valid (timestamp).

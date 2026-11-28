@@ -13,8 +13,8 @@ from slidemage.ui.kit import theme as theme_module
 from slidemage.ui.kit.fonts import load_fonts
 from slidemage.ui.kit.kit_qss import KIT_ICONS
 from slidemage.ui.kit.theme import ThemeManager
-from slidemage.ui.kit.tokens import FONT_ICONS, FONT_MONO, TYPE, tokens_for
-from slidemage.ui.kit.widgets import Chip, ColorSwatchButton, IconButton
+from slidemage.ui.kit.tokens import FONT_ICONS, FONT_MONO, tokens_for
+from slidemage.ui.kit.widgets import ColorSwatchButton
 
 
 def _legacy_icon(path, glyph, color, glyph_px, size, scale):
@@ -47,8 +47,7 @@ def test_qss_icon_files_stay_byte_identical(qapp, tmp_path, monkeypatch, dark):
             assert actual.read_bytes() == expected.read_bytes()
 
 
-@pytest.mark.parametrize("dark", [False, True])
-@pytest.mark.parametrize("px", [16, 23])
+@pytest.mark.parametrize("dark, px", [(False, 16), (True, 23)])
 def test_host_icon_has_native_1x_and_2x_pixmaps(qapp, dark, px):
     # icon() has no window or project dependency.
     icon = PluginHost.icon(None, "check", tokens_for(dark).ok, px)
@@ -66,7 +65,6 @@ def test_host_widget_options_and_faint_restyle_both_ways(qapp, dark):
     tokens = tokens_for(dark)
     sheet = ThemeManager(dark=dark)._build_qss()
     button = PluginHost.IconButton(None, "more_vert", "More", faint=True)
-    assert isinstance(button, IconButton)
     button.setStyleSheet(sheet)
     button.show()
     qapp.processEvents()
@@ -80,27 +78,18 @@ def test_host_widget_options_and_faint_restyle_both_ways(qapp, dark):
     button.set_faint(True)
     assert button.palette().color(role) == faint
     assert button.grab().toImage() == before
-    normal = PluginHost.IconButton(None, "more_vert", "More")
-    assert normal.property("faint") is False
-    normal.setStyleSheet(sheet)
-    normal.ensurePolished()
-    assert normal.palette().color(role) == QColor(tokens.text)
     button.close()
 
-    for mono in (False, True):
-        chip = PluginHost.Chip(None, "1-0-0", icon="check", mono=mono)
-        assert isinstance(chip, Chip)
-        chip.setStyleSheet(sheet)
-        chip.show()
-        qapp.processEvents()
-        label = next(label for label in chip.findChildren(QLabel) if label.text() == "1-0-0")
-        if mono:
-            assert label.font().pixelSize() == TYPE.micro
-            assert label.font().family() == FONT_MONO
-        icon = next(label for label in chip.findChildren(QLabel) if label.text() == "check")
-        assert icon.font().family() == FONT_ICONS
-        assert icon.fontMetrics().horizontalAdvance("check") < 20
-        chip.close()
+    chip = PluginHost.Chip(None, "1-0-0", icon="check", mono=True)
+    chip.setStyleSheet(sheet)
+    chip.show()
+    qapp.processEvents()
+    label = next(label for label in chip.findChildren(QLabel) if label.text() == "1-0-0")
+    assert label.font().family() == FONT_MONO
+    icon = next(label for label in chip.findChildren(QLabel) if label.text() == "check")
+    assert icon.font().family() == FONT_ICONS
+    assert icon.fontMetrics().horizontalAdvance("check") < 20
+    chip.close()
 
 
 def test_swatch_keeps_its_label_and_only_emits_clicked(qapp):

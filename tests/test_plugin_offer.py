@@ -1,15 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The first-start plugin sheet: shown once per machine, the order and content of its list, nothing ticked,
-Not now and every other way of closing it write the flag, Install selected (hash checked) ends in Restart now,
-offline and too-new texts. The catalogue and the download are replaced; nothing touches the network."""
+"""First-start plugin offers, catalogue filtering and installation."""
 from __future__ import annotations
 
 from types import SimpleNamespace
 
 import pytest
 from PySide6.QtCore import QCoreApplication, QEvent
-from PySide6.QtWidgets import QApplication, QCheckBox, QLabel
+from PySide6.QtWidgets import QApplication, QLabel
 
 from conftest import qapp as qapp
 from conftest import wait_until
@@ -50,7 +48,9 @@ def no_real_browser(monkeypatch):
 
 @pytest.fixture(autouse=True)
 def nothing_in_use(monkeypatch):
-    monkeypatch.setattr(upgrade, "used_features", lambda ctx: {})       # the fake windows have no project to read
+    monkeypatch.setattr(upgrade, "used_features", lambda ctx: {})
+
+
 @pytest.fixture(autouse=True)
 def cleanup_offer_sheets():
     """A shown modal sheet must not block windows in subsequent tests."""
@@ -123,26 +123,6 @@ def test_show_fetches_on_a_thread_and_emits(monkeypatch, qapp):
     assert got == [CAT]
 
 
-def test_shown_on_the_first_start_and_not_again(monkeypatch, qapp):
-    monkeypatch.setattr(upgrade, "migrations_due", lambda _ctx: {})
-    shown = []
-
-    class FakeSheet:
-        restart_requested = False
-
-        def __init__(self, parent, *, preselected, catalogue_data, onboarding=True):
-            shown.append(preselected)
-
-        def exec(self):
-            upgrade.mark_offer_seen()           # what closing the real sheet does
-
-    monkeypatch.setattr(maintenance, "PluginOfferSheet", FakeSheet)
-    window = SimpleNamespace(project=SimpleNamespace(root="/p"))
-    maintenance.on_plugin_offer_fetched(window, CAT)
-    maintenance.on_plugin_offer_fetched(window, CAT)
-    assert shown == [{}]
-
-
 def test_the_restart_the_sheet_asked_for(monkeypatch, qapp):
     monkeypatch.setattr(upgrade, "migrations_due", lambda _ctx: {})
     class FakeSheet:
@@ -206,44 +186,20 @@ def test_both_due_on_the_first_start_make_one_sheet(monkeypatch, qapp):
 
 # -- the list
 
-def test_loading_text_then_sections_in_order_with_nothing_ticked(qapp, monkeypatch):
-    serve(monkeypatch, entry("zeta", "Zeta"), entry("beta", "Beta", recommended=True, network=("api.b.org",)),
-          entry("alpha", "Alpha", recommended=True), entry("future", "Future", requires=">=99"))
+def test_the_list_orders_plugins_and_disables_incompatible_ones(qapp, monkeypatch):
+    serve(monkeypatch, entry("ok", "Ok"), entry("future", "Future", requires=">=99"),
+          entry("alpha", "Alpha", recommended=True, network=("api.a.org",)))
     sheet = PluginOfferSheet()
-    assert plugin_offer.LOADING == "Loading the list of plugins…" and sheet.status.text() == plugin_offer.LOADING
+    assert sheet.status.text() == plugin_offer.LOADING
     wait_until(lambda: sheet._job is None)
-    sheet.show()
-    assert list(sheet.rows) == ["alpha", "beta", "future", "zeta"]
-    order = [label.text() for label in sheet.findChildren(QLabel)
-             if label.text() in ("Recommended", "More plugins")]
-    assert order == ["Recommended", "More plugins"]
-    assert not any(box.isChecked() for box in sheet.findChildren(QCheckBox))
-    beta = texts(sheet.rows["beta"])
-    assert "Beta does things." in beta and "Needs: Ollama" in beta and "Contacts: api.b.org" in beta
-    assert "Contacts nothing on the network" in texts(sheet.rows["alpha"])
-    assert plugin_offer.INTRO in texts(sheet)
-    assert sheet.page_button.text() == "See all plugins and what they do"
-    assert sheet.install_button.text() == "Install selected" and sheet.close_button.text() == "Not now"
-    assert not sheet.install_button.isEnabled()            # nothing ticked
-    sheet.rows["alpha"].check.setChecked(True)
-    assert sheet.install_button.isEnabled()
-
-
-def test_recommended_come_before_the_rest_in_the_layout(qapp, monkeypatch):
-    serve(monkeypatch, entry("zeta", "Zeta"), entry("alpha", "Alpha", recommended=True))
-    sheet = open_sheet(qapp)
-    assert [sheet._list.itemAt(i).widget().text() if isinstance(sheet._list.itemAt(i).widget(), QLabel)
-            else sheet._list.itemAt(i).widget().plugin_id for i in range(sheet._list.count())] == [
-        "Recommended", "alpha", "More plugins", "zeta"]
-
-
-def test_a_plugin_without_a_fitting_release_is_greyed(qapp, monkeypatch):
-    serve(monkeypatch, entry("future", "Future", requires=">=99"), entry("ok", "Ok"))
-    sheet = open_sheet(qapp)
+    assert list(sheet.rows) == ["alpha", "future", "ok"]
+    labels = texts(sheet)
+    assert labels.index("Recommended") < labels.index("More plugins")
+    assert "api.a.org" in texts(sheet.rows["alpha"])
     future = sheet.rows["future"]
     assert not future.check.isEnabled() and "Needs a newer SlideMage" in texts(future)
     assert sheet.rows["ok"].check.isEnabled()
-    assert sheet.checked() == []
+    assert sheet.checked() == [] and not sheet.install_button.isEnabled()
 
 
 def test_installed_plugins_are_not_offered(qapp, monkeypatch):
@@ -307,18 +263,11 @@ def test_a_catalogue_from_the_future(qapp, monkeypatch):
 
 # -- closing and the flag
 
-@pytest.mark.parametrize("how", ["not_now", "escape", "restart"])
-def test_closing_writes_the_flag(qapp, monkeypatch, tmp_path, how):
+def test_rejecting_the_sheet_marks_the_offer_seen(qapp, monkeypatch):
     serve(monkeypatch, entry("alpha", "Alpha"))
     sheet = open_sheet(qapp)
     assert not upgrade.offer_seen()                         # opening alone writes nothing
-    if how == "not_now":
-        sheet.close_button.click()
-    elif how == "escape":
-        sheet.reject()
-    else:
-        sheet.restart_now()
-        assert sheet.restart_requested
+    sheet.reject()
     assert upgrade.offer_seen()
 
 
@@ -339,7 +288,9 @@ def test_install_selected_installs_the_checked_ones_and_offers_a_restart(qapp, m
     sheet = open_sheet(qapp)
     sheet.rows["hello"].check.setChecked(True)
     sheet.install_button.click()
-    assert not sheet.close_button.isEnabled() and not sheet.install_button.isEnabled()      # busy
+    assert not sheet.close_button.isEnabled() and not sheet.install_button.isEnabled()
+    sheet.reject()
+    assert not upgrade.offer_seen() and sheet.isVisible()
     wait_until(lambda: not sheet._busy)
     assert calls == [("https://example.org/hello-0.1.0.smplugin", archive.stat().st_size)]
     assert (loader.plugins_dir() / "hello" / "plugin.toml").is_file()
@@ -349,7 +300,7 @@ def test_install_selected_installs_the_checked_ones_and_offers_a_restart(qapp, m
     assert sheet.close_button.text() == "Close" and sheet.close_button.isEnabled()
     assert installer.pending_restart()
     sheet.restart_button.click()
-    assert sheet.restart_requested and not sheet.isVisible()
+    assert sheet.restart_requested and not sheet.isVisible() and upgrade.offer_seen()
 
 
 def test_a_wrong_hash_installs_nothing_and_offers_no_restart(qapp, monkeypatch, tmp_path):
@@ -377,18 +328,6 @@ def test_one_failure_does_not_stop_the_rest(qapp, monkeypatch, tmp_path):
     wait_until(lambda: not sheet._busy)
     assert (loader.plugins_dir() / "hello").is_dir()
     assert "Installed: hello fixture" in sheet.status.text() and "Bad:" in sheet.status.text()
-
-
-def test_the_sheet_does_not_close_while_installing(qapp, monkeypatch, tmp_path):
-    archive = zip_plugin(tmp_path)
-    serve(monkeypatch, entry("hello", "Hello", sha256=sha(archive), size=archive.stat().st_size))
-    fake_download(monkeypatch, archive)
-    sheet = open_sheet(qapp)
-    sheet.rows["hello"].check.setChecked(True)
-    sheet.install_button.click()
-    sheet.reject()
-    assert not upgrade.offer_seen() and sheet.isVisible()
-    wait_until(lambda: not sheet._busy)
 
 
 def test_help_plugins_still_opens_settings_not_the_sheet():

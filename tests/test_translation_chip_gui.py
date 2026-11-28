@@ -1,7 +1,6 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The language chip above the Preview in the whole workspace window: it shows the translation partner of the
-slide (and back) while the slide list, the editor and the top bar keep their place. Nothing is rendered here."""
+"""Keyboard navigation between translation partners in Preview."""
 from __future__ import annotations
 
 import pytest
@@ -33,7 +32,6 @@ def window(qapp, tmp_path, monkeypatch):
     window.state.set_mode("preview")
     window.state.set_deck(next(d for d in scan_decks(window.project) if d.name == "test"))
     window.state.set_focused_slide("abc")
-    window.root = root
     return window
 
 
@@ -43,26 +41,20 @@ def chip(window):
                 if w is not None and w._icon.text() == "language")
 
 
-def test_the_chip_moves_one_slide_to_its_partner_and_back_while_the_list_and_top_bar_stay(window):
+def test_the_chip_moves_between_partners_without_changing_the_list_or_top_bar(window):
     state, centre = window.state, window.centre
-    assert chip(window).text() == "EN + DE"
-    chip(window).clicked.emit()
-    QApplication.processEvents()
-    assert centre.path == window.root / "slides" / GERMAN and state.mode == "preview" and state.language == "EN"
-    assert state.focused_slide == "abe" and centre.preview._target.id_slug == "abe-DE-Hallo"
-    assert [row.call.id for row in window.slide_list.tree.selected_rows()] == ["abc"]     # the slot stays selected in the list
-    assert chip(window).text() == "DE + EN" and chip(window).toolTip() == "Go to the English original"
-    chip(window).clicked.emit()
-    QApplication.processEvents()
-    assert centre.path == window.root / "slides" / "abc-EN-Hello-current.tex" and state.focused_slide == "abc"
-    assert state.language == "EN" and chip(window).text() == "EN + DE"
-
-
-def test_the_chip_by_keyboard(window):
+    button = chip(window)
+    assert button.text() == "EN + DE" and button.focusPolicy() == Qt.FocusPolicy.TabFocus
     window.activateWindow()
-    chip(window).setFocus(Qt.FocusReason.TabFocusReason)
+    button.setFocus(Qt.FocusReason.TabFocusReason)
     QApplication.processEvents()
-    assert chip(window).focusPolicy() == Qt.FocusPolicy.TabFocus
-    QTest.keyClick(chip(window), Qt.Key.Key_Return)
-    assert window.centre.path.name == GERMAN
-    assert chip(window).accessibleName() == "Go to the English original"
+    QTest.keyClick(button, Qt.Key.Key_Return)
+    assert centre.path.name == GERMAN and state.mode == "preview" and state.language == "EN"
+    assert state.focused_slide == "abe" and centre.preview._target.id_slug == "abe-DE-Hallo"
+    assert [row.call.id for row in window.slide_list.tree.selected_rows()] == ["abc"]
+    button = chip(window)
+    assert button.text() == "DE + EN" and button.accessibleName() == "Go to the English original"
+    QTest.keyClick(button, Qt.Key.Key_Return)
+    QApplication.processEvents()
+    assert centre.path.name == "abc-EN-Hello-current.tex" and state.focused_slide == "abc"
+    assert state.language == "EN" and chip(window).text() == "EN + DE"

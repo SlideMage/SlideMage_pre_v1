@@ -61,6 +61,8 @@ NAMESPACE    text eol=crlf
 *.ps1        text eol=crlf
 *.cfg        text eol=crlf
 *.ini        text eol=crlf
+# Inno Setup scripts (packaging/slidemage.iss): Windows files.
+*.iss        text eol=crlf
 *.xml        text eol=crlf
 LICENSE      text eol=crlf
 .gitignore   text eol=crlf

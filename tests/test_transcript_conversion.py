@@ -1,20 +1,16 @@
 # SPDX-FileCopyrightText: 2026 Stefan Palan, Jürgen Fleiß
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Slide text to transcript text: the constructs the SlideMage manual uses
-(v5.13.4). Each case was a visible artifact in the manual's transcript."""
+"""Visible transcript artifacts from the SlideMage manual and IA2 decks."""
 from pathlib import Path
-
-import pytest
 
 from slidemage import transcript
 from slidemage.project import ProjectContext
 
 
-def _render(ctx, tmp_path: Path, source: str, slide_id: str = "abc"):
-    path = tmp_path / f"{slide_id}-EN-Test-current.tex"
+def _render(ctx, tmp_path: Path, source: str):
+    path = tmp_path / "abc-EN-Test-current.tex"
     path.write_text(source, encoding="utf-8")
-    entry = transcript.render_slide(ctx, 
-        transcript.DeckSlide(1, slide_id, path, True), "during-course", {})
+    entry = transcript.render_slide(ctx, transcript.DeckSlide(1, "abc", path, True), "during-course", {})
     assert entry is not None
     return entry
 
@@ -23,18 +19,14 @@ def _frame(body: str) -> str:
     return "\\begin{standardframe}{T}\n" + body + "\n\\end{standardframe}\n"
 
 
-@pytest.mark.parametrize(("body", "expected"), [
-    (r"Load it: \SMCmd{input}\SMCode{\{SlideMage\_base\}}, "
-     r"pin with \SMCmd{slideversion}\SMCode{\{abc-EN-X\}\{1-0-0\}}.",
-     (r"`\input{SlideMage_base}`", r"`\slideversion{abc-EN-X}{1-0-0}`")),
-    (r"\SMCode{--project}, \SMCode{SMTable[gap=12pt]}, "
-     r"\SMCode{\textbackslash setfootnotesymbols\{\textdagger,\S\}}, "
-     r"\SMCmd{multilingualtext}\SMCode{\{Hello\}\{Hallo\}}",
-     ("`--project`", "`SMTable[gap=12pt]`", r"`\setfootnotesymbols{†,§}`", r"`\multilingualtext{Hello}{Hallo}`")),
-])
-def test_inline_code_is_verbatim(ctx, tmp_path, body, expected):
-    entry = _render(ctx, tmp_path, _frame(body))
-    for span in expected:
+def test_inline_code_is_verbatim(ctx, tmp_path):
+    entry = _render(ctx, tmp_path, _frame(
+        r"\SMCmd{input}\SMCode{\{SlideMage\_base\}}, \SMCmd{slideversion}\SMCode{\{abc-EN-X\}\{1-0-0\}}, "
+        r"\SMCode{--project}, \SMCode{SMTable[gap=12pt]}, "
+        r"\SMCode{\textbackslash setfootnotesymbols\{\textdagger,\S\}}, "
+        r"\SMCmd{multilingualtext}\SMCode{\{Hello\}\{Hallo\}}"))
+    for span in (r"`\input{SlideMage_base}`", r"`\slideversion{abc-EN-X}{1-0-0}`", "`--project`",
+                 "`SMTable[gap=12pt]`", r"`\setfootnotesymbols{†,§}`", r"`\multilingualtext{Hello}{Hallo}`"):
         assert span in entry.body
 
 
@@ -61,9 +53,7 @@ def test_tikzillustration_is_described_not_transcribed(ctx, tmp_path):
     entry = _render(ctx, tmp_path, _frame(
         "Before.\n\\begin{tikzillustration}[x=1cm, part/.style={draw}]{abc-tikz}\n"
         "\\node[part] at (0,0) {Label};\n\\end{tikzillustration}\nAfter."))
-    assert "Label" not in entry.body
-    assert "tikzillustration" not in entry.body
-    assert "abc-tikz" not in entry.body
+    assert all(leak not in entry.body for leak in ("Label", "tikzillustration", "abc-tikz"))
     assert [image.reference for image in entry.images] == ["tikz:abc-tikz"]
 
 
@@ -73,10 +63,8 @@ def test_figure_helpers_drop_paths_keep_content(ctx, tmp_path):
         "\\cornerfigure[corner=e]{\\begin{minipage}{3cm}Kept text\\end{minipage}}\n"
         "\\fitfigure[top=here]{media/b.png}\n"
         "\\begin{besidefigure}[height=4cm, border]{media/c.png}Beside text\\end{besidefigure}"))
-    assert "media/" not in entry.body
-    assert "corner=e" not in entry.body
-    assert "Kept text" in entry.body
-    assert "Beside text" in entry.body
+    assert "media/" not in entry.body and "corner=e" not in entry.body
+    assert "Kept text" in entry.body and "Beside text" in entry.body
 
 
 def test_local_macros_are_expanded(ctx, tmp_path):
@@ -94,8 +82,7 @@ def test_nested_tables_hyperlinks_and_escaped_ampersands(ctx, tmp_path):
         "D & E\n\\end{tabular}"))
     assert "| A cap A | B & C |" in entry.body
     assert "| D | E |" in entry.body
-    assert "xyz" not in entry.body
-    assert "[" not in entry.body
+    assert "xyz" not in entry.body and "[" not in entry.body
 
 
 def test_progress_strip_warning_sign_and_overlay_specs(ctx, tmp_path):
@@ -109,17 +96,48 @@ def test_progress_strip_warning_sign_and_overlay_specs(ctx, tmp_path):
     assert "<4>" not in entry.body and "2.5" not in entry.body
 
 
+def test_the_leaks_found_in_the_ia2_transcripts_are_gone(ctx, tmp_path):
+    entry = _render(ctx, tmp_path, _frame(
+        "\\begin{itemize}\n\\item Total risk \\textbackslash\\ Symmetric risk\n"
+        "\\begin{SMAlphaItemize}\n\\item Outer\n\\begin{itemize}\n\\item Deep one\n\\item Deep two\n"
+        "\\end{itemize}\n\\end{SMAlphaItemize}\n\\end{itemize}\n"
+        "\\begin{flalign*}\n\\beta_i &= \\frac{\\dfrac{a}{b}}{\\dfrac{c}{d}} &\n\\end{flalign*}\n"
+        "$R = \\max[x] - \\min[x]$, $\\sqrt[2]{\\sigma^2}$, $r_{i,t}$\n"
+        "\\tikz[remember picture, baseline]{\\node[SMImageBorder, inner sep=0pt] (m) "
+        "{\\includegraphics[height=3cm]{media/x.png}};}\n"
+        "\\begin{tikzpicture}[overlay]\\node at (0,0) {\\begin{tikzpicture}\\node {Inner label};"
+        "\\end{tikzpicture}\\hspace{0.03\\linewidth}};\\end{tikzpicture}"))
+    body = entry.body
+    assert "Total risk \\ Symmetric risk" in body
+    assert "Deep one" in body and "Deep two" in body and "\x00" not in body
+    assert "β_i = (a/b)/(c/d)" in body and "&" not in body
+    assert "max[x] - min[x]" in body and "√(σ^2)" in body and "r_(i,t)" in body
+    assert "Inner label" in body
+    for leak in ("tikzpicture", "remember picture", "inner sep", "0.03", "[2]"):
+        assert leak not in body, leak
+
+
+def test_a_text_box_keeps_its_text_and_drops_its_keys_as_do_parbox_and_rotatebox(ctx, tmp_path):
+    entry = _render(ctx, tmp_path, _frame(
+        "\\SMTextBox<2->[anchor=center, xshift=-74.9pt, border={rgb,255:red,146;green,208;blue,80}, "
+        "font={\\fontsize{8.6}{10.4}\\selectfont}]{No new \\textit{insights}.}\n"
+        "\\cornerfigure[corner=nw]{\\fontsize{9}{11}\\selectfont\\parbox[t]{87.9bp}{\\raggedright Quiz}}\n"
+        "\\cornerfigure{\\rotatebox{90}{\\Large Feedback}}"))
+    assert "No new *insights*." in entry.body
+    assert "Quiz" in entry.body and "Feedback" in entry.body
+    for leak in ("anchor", "xshift", "rgb", "<2->", "[t]", "87.9", "90"):
+        assert leak not in entry.body, leak
+
+
 def test_sideimageframe_standout_frame_and_quote_source(ctx, tmp_path):
     side = _render(ctx, tmp_path, "\\begin{sideimageframe}{Side title}{media/p.pdf}\n"
-                             "Body text\n\\end{sideimageframe}\n", "abd")
-    assert side.title == "Side title"
-    assert side.body == "Body text"
+                             "Body text\n\\end{sideimageframe}\n")
+    assert (side.title, side.body) == ("Side title", "Body text")
     standout = _render(ctx, tmp_path, "\\SMAgendaTitle{Standout}\n\\begin{frame}[standout]\n"
-                                 "One statement\n\\end{frame}\n", "abe")
-    assert standout.body == "One statement"
-    assert standout.title == "Standout"
+                                 "One statement\n\\end{frame}\n")
+    assert (standout.title, standout.body) == ("Standout", "One statement")
     quote = _render(ctx, tmp_path, "\\quotesource{Source: A,\n  B.}\n"
-                              "\\SMAgendaTitle{Q}\n\\quoteframe{Words.}{Author}\n", "abf")
+                              "\\SMAgendaTitle{Q}\n\\quoteframe{Words.}{Author}\n")
     assert quote.source == "Source: A, B."
 
 
@@ -131,8 +149,7 @@ def test_table_of_contents_lists_the_deck_chapters(tmp_path, monkeypatch):
         "\\begin{enumerate}\\tableofcontents[sections={2-3},hideallsubsections]"
         "\\end{enumerate}"), encoding="utf-8")
     for slide_id in ("aab", "aac", "aad"):
-        (slides / f"{slide_id}-EN-X-current.tex").write_text(
-            _frame("Text " + slide_id), encoding="utf-8")
+        (slides / f"{slide_id}-EN-X-current.tex").write_text(_frame(f"Text {slide_id}"), encoding="utf-8")
     deck = tmp_path / "deck.tex"
     deck.write_text(
         "\\begin{document}\n\\slide{aaa-EN-Contents}\n"
