@@ -10,7 +10,7 @@ name: Changelog check
 
 on:
   pull_request:
-    branches: [develop]
+    branches: [develop, main]
     types: [opened, synchronize, reopened, labeled, unlabeled]
 
 jobs:

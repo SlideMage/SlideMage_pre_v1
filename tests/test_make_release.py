@@ -122,3 +122,30 @@ def test_a_breaking_release_without_breaking_paragraph_is_refused():
     entry = "v0.18.0 (2026-11-21, x): Text.\n\nNEW:\n- Bullet."
     with pytest.raises(make_release.ReleaseError, match="BREAKING"):
         make_release.notes("v0.18.0", "v0.17.38", entry)
+
+
+def _repo_with_origin(tmp_path, branch):
+    import subprocess
+
+    def git(*args, cwd):
+        subprocess.run(["git", *args], cwd=cwd, check=True, capture_output=True)
+
+    origin = tmp_path / "origin"
+    origin.mkdir()
+    git("init", "-q", "-b", branch, cwd=origin)
+    git("-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "--allow-empty", "-m", "x",
+        cwd=origin)
+    git("clone", "-q", str(origin), str(tmp_path / "clone"), cwd=tmp_path)
+    return tmp_path / "clone"
+
+
+@pytest.mark.parametrize("branch", ["develop", "main"])
+def test_releases_use_the_default_branch_of_origin(tmp_path, branch):
+    assert make_release.default_branch(_repo_with_origin(tmp_path, branch)) == branch
+
+
+def test_without_origin_head_releases_use_develop(tmp_path):
+    import subprocess
+
+    subprocess.run(["git", "init", "-q", "-b", "main"], cwd=tmp_path, check=True)
+    assert make_release.default_branch(tmp_path) == "develop"
