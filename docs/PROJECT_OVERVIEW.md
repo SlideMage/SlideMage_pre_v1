@@ -261,4 +261,7 @@ these four passes run automatically when using SlideMage.
   `\deckonly`, `\conditionalpause`, `\deckversion`).
 - `docs/SlideMage.md` — how the app itself is built, module by module,
   including gotchas hit while building it.
+- Comments and older documents that cite `docs/plans/...`, code reviews or other
+  working notes not in this repository: those stayed with the history before
+  v1.0.0, in `SlideMage/SlideMage_pre_v1`.
 - `LICENSE` — this project is CC BY-SA 4.0.

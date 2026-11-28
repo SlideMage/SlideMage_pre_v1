@@ -1074,7 +1074,7 @@ repeated into each one. Also a deliberate choice confirmed with the user,
 not a default I picked unilaterally.
 
 **latexmk's own copy-back rename can hang forever, not just fail.** This
-project lives under `D:\uniCLOUD\...` -- almost certainly a cloud-sync
+project lives under `D:\Cloud\...` -- almost certainly a cloud-sync
 client's watched tree. `$do_cd` in `.latexmkrc` leaves `$out_dir` at its
 post-cd default (the deck's own directory), so latexmk's own last step
 copies/renames the finished PDF there from `$aux_dir` (`.build/`). The
