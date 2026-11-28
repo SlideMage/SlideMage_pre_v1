@@ -308,6 +308,29 @@ def move_from_trash(ctx: ProjectContext, src: Path, dest: Path, index_entry: byt
 
 # -- apply -----------------------------------------------------------------------------------------------------
 
+# Windows errors of a file another program holds open (sharing violation) or one the user may not change.
+_IN_USE_WINERRORS = (5, 32, 33)
+_IN_USE_WORDS = ("permission denied", "access is denied", "zugriff verweigert", "being used by another process",
+                 "invalid argument", "resource busy")
+
+
+def describe_failure(exc: BaseException) -> str:
+    """Why a step of a slide edit failed, in words a user can act on: never the raw command line of a git call
+    (2026-11-28, a locked file gave "Command ['git', 'mv', ...] returned non-zero exit status 128")."""
+    if isinstance(exc, subprocess.CalledProcessError):
+        lines = (exc.stderr or b"")
+        lines = (lines.decode("utf-8", "replace") if isinstance(lines, bytes) else str(lines)).strip().splitlines()
+        detail = lines[-1].removeprefix("fatal: ").strip() if lines else ""
+        if not detail or any(word in detail.lower() for word in _IN_USE_WORDS):
+            return ("the file is open in another program, or Windows did not allow the change"
+                    + (f" (Git: {detail})." if detail else "."))
+        return f"Git refused it ({detail})."
+    if isinstance(exc, PermissionError) or getattr(exc, "winerror", None) in _IN_USE_WINERRORS:
+        reason = getattr(exc, "strerror", None) or str(exc)
+        return f"the file is open in another program, or you may not change it ({reason})."
+    return f"{exc}"
+
+
 def apply(plan: SlideEdit) -> SlideEditResult:
     """Carry out `plan`: all of it, or none of it (SlideEditError says which)."""
     ctx = plan.ctx
@@ -324,9 +347,11 @@ def apply(plan: SlideEdit) -> SlideEditResult:
                 with contextlib.suppress(OSError):
                     folder.rmdir()
         if not problems:
-            return SlideEditError(f"{plan.what} failed at {step}: {exc} Nothing was changed.", clean=True)
+            return SlideEditError(f"{plan.what} failed at {step}: {describe_failure(exc)} Nothing was changed.",
+                                  clean=True)
         return SlideEditError(
-            f"{plan.what} failed at {step}: {exc} It could not be fully undone: " + "; ".join(problems)
+            f"{plan.what} failed at {step}: {describe_failure(exc)} It could not be fully undone: "
+            + "; ".join(problems)
             + ". Move the files back by hand and restore the deck text from git or your sync service's history.",
             clean=False)
 
