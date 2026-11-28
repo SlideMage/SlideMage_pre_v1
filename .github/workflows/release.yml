@@ -345,12 +345,39 @@ jobs:
           generate_release_notes: false
 
   # SlideMage Presenter (docs/plans/presenter-app.md, step 4): a small program that presents a PDF, built from the same
-  # source on its own spec. It is built and self-tested on every run, so a change that breaks it (or brings the heavy
-  # parts back) fails here, but its zips are attached only to a release that changes it: packaging/presenter_paths.txt
-  # lists the files it is built from, packaging/presenter_changed.py compares them with the previous release tag.
-  # A Presenter that updates itself therefore hears only of releases that concern it. Same version number as SlideMage.
+  # source on its own spec. packaging/presenter_paths.txt lists the files it is built from (its modules, its spec,
+  # pyproject.toml and uv.lock); packaging/presenter_changed.py compares them with the previous release tag. Built and
+  # self-tested only when one of them, or this workflow, changed (presenter-check, user 2026-11-28: a signed release
+  # runs the Windows jobs one after the other on the laptop, and an unchanged Presenter cannot break); its zips are
+  # attached only when its own files changed, so a Presenter that updates itself hears only of releases that concern
+  # it. Same version number as SlideMage.
+  presenter-check:
+    name: Presenter changed?
+    runs-on: ubuntu-24.04
+    outputs:
+      build: ${{ steps.changed.outputs.build }}
+      attach: ${{ steps.changed.outputs.attach }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # presenter_changed.py needs the previous tag
+      - name: Compare with the previous release
+        id: changed
+        shell: bash
+        run: |
+          attach=$(python3 packaging/presenter_changed.py | tr -d '\r')
+          build=$attach
+          previous=$(git describe --tags --abbrev=0 HEAD^ 2>/dev/null || true)
+          if [ -z "$previous" ] || ! git diff --quiet "$previous" HEAD -- .github/workflows/release.yml; then
+            build=true      # the workflow's Presenter steps may have changed: build and test it, attach nothing new
+          fi
+          echo "attach=$attach" | tee -a "$GITHUB_OUTPUT"
+          echo "build=$build" | tee -a "$GITHUB_OUTPUT"
+
   presenter:
     name: Presenter (${{ matrix.os }})
+    needs: presenter-check
+    if: needs.presenter-check.outputs.build == 'true'
     # Code signing as in the build job (docs/CODE_SIGNING.md): the Windows Presenter on the "certum" runner when it is on.
     runs-on: ${{ (matrix.os == 'windows-latest' && vars.SLIDEMAGE_CODE_SIGNING == 'on') && fromJSON('["self-hosted", "Windows", "certum"]') || matrix.os }}
     env:
@@ -492,19 +519,15 @@ jobs:
         run: |
           mkdir -p out
           ditto -c -k --keepParent "dist/SlideMage Presenter.app" "out/${{ matrix.asset_name }}.zip"
-      - name: Presenter changed since the previous release?
-        id: changed
-        shell: bash
-        run: echo "changed=$(python packaging/presenter_changed.py | tr -d '\r')" | tee -a "$GITHUB_OUTPUT"
       # No body: the release notes are the build job's. A run by hand (workflow_dispatch) attaches nothing.
       - name: Sign
-        if: startsWith(github.ref, 'refs/tags/') && steps.changed.outputs.changed == 'true'
+        if: startsWith(github.ref, 'refs/tags/') && needs.presenter-check.outputs.attach == 'true'
         shell: bash
         env:
           SLIDEMAGE_RELEASE_SIGNING_KEY: ${{ secrets.SLIDEMAGE_RELEASE_SIGNING_KEY }}
         run: python packaging/sign_release.py "out/${{ matrix.asset_name }}.zip"
       - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/') && steps.changed.outputs.changed == 'true'
+        if: startsWith(github.ref, 'refs/tags/') && needs.presenter-check.outputs.attach == 'true'
         uses: softprops/action-gh-release@v2
         with:
           files: |
