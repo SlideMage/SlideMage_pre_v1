@@ -221,6 +221,14 @@ class GeneralTab(Page):
         self.update_note = caption(UPDATE_NOTES[updater.get_update_mode()])
         layout.addWidget(Field("Updates", self.update_mode))
         layout.addWidget(self.update_note)
+        self.beta_updates = QCheckBox("Offer beta versions")
+        self.beta_updates.setChecked(updater.get_beta_updates())
+        self.beta_updates.toggled.connect(self._on_beta_updates)
+        layout.addWidget(self.beta_updates)
+        layout.addWidget(caption(
+            "Betas are test versions of the next release (for example v1.1.0-beta.1): new features earlier, but they "
+            "may still have faults. With this off, SlideMage offers only releases. Switching it off does not go back "
+            "from a beta: the release that follows it is offered as usual. SlideMage Presenter follows this setting."))
 
         self.token_edit = QLineEdit(updater.saved_token())
         self.token_edit.setEchoMode(QLineEdit.EchoMode.Password)
@@ -349,6 +357,17 @@ class GeneralTab(Page):
             return
         self.update_note.setText(UPDATE_NOTES[mode])
         self.app.log(f"Update mode set to {mode!r}")
+
+    def _on_beta_updates(self, on: bool) -> None:
+        try:
+            updater.set_beta_updates(on)
+        except OSError as exc:
+            QMessageBox.warning(self, "Updates", f"Couldn't save the beta setting: {exc}")
+            self.beta_updates.blockSignals(True)
+            self.beta_updates.setChecked(not on)
+            self.beta_updates.blockSignals(False)
+            return
+        self.app.log(f"Beta versions {'offered' if on else 'not offered'}")
 
     def _on_token(self) -> None:
         token = self.token_edit.text().strip()

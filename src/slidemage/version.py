@@ -25,11 +25,46 @@ def to_zero_x(parts: tuple[int, ...]) -> tuple[int, ...]:
     return (0, *parts) if parts and parts[0] >= LEGACY_FIRST_MAJOR else parts
 
 
+# Betas (user, 2026-11-28): "vX.Y.Z-beta.N", a test version of the coming vX.Y.Z, published on GitHub as a
+# pre-release; only installations with "Offer beta versions" on (updater.get_beta_updates) are offered one.
+# vX.Y.Z-beta.1 < vX.Y.Z-beta.2 < vX.Y.Z. Everything that only asks "which features does this build have"
+# (plugin requirements, project files, compat) reads a beta as its vX.Y.Z (base_version).
+BETA_SUFFIX = "-beta."
+_BETA_RE = re.compile(r"^(v?\d+(?:\.\d+)*)-beta\.(\d+)$")
+
+
+def split_beta(tag: str) -> tuple[str, int | None]:
+    """("v1.1.0", 2) for "v1.1.0-beta.2"; (tag, None) for anything without a beta suffix."""
+    match = _BETA_RE.match(tag.strip())
+    return (match.group(1), int(match.group(2))) if match else (tag.strip(), None)
+
+
+def base_version(tag: str) -> str:
+    """The release a version belongs to: "v1.1.0" for "v1.1.0-beta.2", any other version unchanged."""
+    return split_beta(tag)[0]
+
+
+def is_beta(tag: str) -> bool:
+    return split_beta(tag)[1] is not None
+
+
+def release_key(tag: str) -> tuple[int, ...] | None:
+    """A sort key that orders releases including betas: the numbers (old scheme read as 0.x, padded to four parts),
+    then (0, N) for beta N and (1, 0) for the release itself. None for anything that is not a version."""
+    base, beta = split_beta(tag)
+    parts = base.lstrip("vV").split(".")
+    if not parts or not all(part.isdigit() for part in parts):
+        return None
+    numbers = to_zero_x(tuple(int(part) for part in parts))
+    numbers = numbers + (0,) * (4 - len(numbers))
+    return numbers + ((0, beta) if beta is not None else (1, 0))
+
+
 # Matches each "vX.Y.Z (...): description..." entry in CHANGELOG.md (four parts up to v0.10.19.0),
 # skipping the introduction.
 _HISTORY_ENTRY_RE = re.compile(
-    r"^(v\d+(?:\.\d+){2,3}) \(([^)]*)\):\s*(.*?)"
-    r"(?=\n\nv\d+(?:\.\d+){2,3} \(|\n\nThe displayed string|\Z)",
+    r"^(v\d+(?:\.\d+){2,3}(?:-beta\.\d+)?) \(([^)]*)\):\s*(.*?)"
+    r"(?=\n\nv\d+(?:\.\d+){2,3}(?:-beta\.\d+)? \(|\n\nThe displayed string|\Z)",
     re.MULTILINE | re.DOTALL,
 )
 

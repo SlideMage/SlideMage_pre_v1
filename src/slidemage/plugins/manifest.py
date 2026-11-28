@@ -12,7 +12,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from ..version import to_zero_x
+from ..version import base_version, to_zero_x
 
 MANIFEST_NAME = "plugin.toml"
 
@@ -69,8 +69,9 @@ def parse_version(text: str) -> tuple[int, int, int]:
 
 def parse_app_version(text: str) -> tuple[int, ...]:
     """SlideMage's own version ("v0.11.0", or "v0.10.19.0" from the history) as numbers; an old-scheme one
-    ("v10.19.0", ">=10.17" in a requirement) reads as 0.<old>. ValueError for anything else."""
-    m = re.fullmatch(r"v?(\d+(?:\.\d+){0,3})", text.strip())
+    ("v10.19.0", ">=10.17" in a requirement) reads as 0.<old>, a beta ("v1.1.0-beta.2") as the release it belongs to,
+    so ">=1.1" admits the betas of 1.1. ValueError for anything else."""
+    m = re.fullmatch(r"v?(\d+(?:\.\d+){0,3})", base_version(text))
     if not m:
         raise ValueError(f"not a version: {text!r}")
     parts = tuple(int(g) for g in m.group(1).split("."))

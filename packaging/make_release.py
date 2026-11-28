@@ -6,9 +6,18 @@
     python packaging/make_release.py                    # write them into the working tree, nothing else
     python packaging/make_release.py --publish          # and branch, commit, PR, merge, tag, push
     ... --summary "One sentence for the whole release."
+    ... --beta                                          # a beta of the coming version: vX.Y.Z-beta.N
+    ... --version v1.0.0                                # this version instead of the computed one (must be higher)
 
 The version is the last release (VERSION_NUMBER) raised by the biggest change among the fragments
-(change_fragments.next_version). The script then
+(change_fragments.next_version), or the one --version names. Betas (version.BETA_SUFFIX, user 2026-11-28):
+--beta makes vX.Y.Z-beta.1 of the version a release would get, or the next beta (-beta.2, ...) when VERSION_NUMBER
+is a beta already; the Release workflow publishes a beta as a GitHub pre-release, which only installations with
+"Offer beta versions" are offered. A release after betas keeps their number (v1.1.0-beta.2 -> v1.1.0). Each beta
+uses up the fragments it was made from, like a release; so a release after betas may have no fragments left: its
+entry then gathers the betas' NEW: bullets, and its notes cover every entry since the previous release.
+
+The script then
 
 1. appends one entry to src/slidemage/CHANGELOG.md: a single fragment gives an entry just like the per-PR entries
    before it (``vX.Y.Z (date, reason): text``); several give ``vX.Y.Z (date, release of N changes): summary``, then
@@ -155,19 +164,69 @@ def apply(root: Path, number: str, entry: str, fragments: list[cf.Fragment]) -> 
     return touched
 
 
-def prepare(root: Path = ROOT, summary: str = "", date: str = "", when=None
-            ) -> tuple[str, str, str, list[cf.Fragment]]:
+def choose_number(previous: str, kinds, *, beta: bool = False, explicit: str = "") -> str:
+    """The new version: `explicit` (--version; with `beta` its first beta unless it names one), else the next one
+    after `previous` for changes of `kinds`, as a beta with `beta`. After a beta of vX.Y.Z: its next beta, or vX.Y.Z
+    itself. ReleaseError unless the result comes after `previous`."""
+    if explicit:
+        number = explicit.strip()
+        if not number.startswith("v"):
+            number = "v" + number
+        if beta and not version.is_beta(number):
+            number += f"{version.BETA_SUFFIX}1"
+        try:
+            cf._parts(version.base_version(number))
+        except ValueError as error:
+            raise ReleaseError(f"--version: {error}") from None
+    else:
+        base, beta_number = version.split_beta(previous)
+        if beta_number is not None:
+            number = f"{base}{version.BETA_SUFFIX}{beta_number + 1}" if beta else base
+        else:
+            number = cf.next_version(previous, kinds)
+            if beta:
+                number += f"{version.BETA_SUFFIX}1"
+    new, old = version.release_key(number), version.release_key(previous)
+    if new is None or old is None or new <= old:
+        raise ReleaseError(f"{number} does not come after the current version {previous}")
+    return number
+
+
+def betas_entry(number: str, date: str, summary: str, history: str) -> str:
+    """The CHANGELOG entry of a release made of its betas only (no fragments left): the summary and every NEW:
+    bullet of the betas of `number`, oldest first."""
+    history = history.replace("\r\n", "\n")       # _read keeps the file's line ends; the parser wants LF
+    betas = [e for e in version.parse_history(history)
+             if version.is_beta(e.version) and version.base_version(e.version) == number]
+    if not betas:
+        raise ReleaseError("changes/ has no fragments: nothing to release")
+    betas.sort(key=lambda e: version.release_key(e.version))
+    names = ", ".join(e.version for e in betas)
+    news = "\n".join(f"- {bullet}" for e in betas for bullet in e.news)
+    summary = summary or f"SlideMage {number}: the changes tested in {names}."
+    return (f"{number} ({date}, release of the betas {names}): {summary}\n\n"
+            f"{version.NEW_PREFIX} {summary}\n{news}")
+
+
+def prepare(root: Path = ROOT, summary: str = "", date: str = "", when=None, *, beta: bool = False,
+            explicit: str = "") -> tuple[str, str, str, list[cf.Fragment]]:
     """(previous release, new version, CHANGELOG entry, fragments), after checking every fragment."""
     fragments = cf.read_all(root / "changes")
+    previous = current_version(root)
+    date = date or _dt.date.today().isoformat()
     if not fragments:
-        raise ReleaseError("changes/ has no fragments: nothing to release")
+        if beta or not version.is_beta(previous):
+            raise ReleaseError("changes/ has no fragments: nothing to release")
+        number = choose_number(previous, [], explicit=explicit)
+        entry = betas_entry(number, date, summary, _read(root / "src" / "slidemage" / "CHANGELOG.md"))
+        history_entry(entry)
+        return previous, number, entry, []
     bad = [f"{f.path.name}: {p}" for f in fragments for p in cf.problems(f)]
     if bad:
         raise ReleaseError("fragments with problems:\n  " + "\n  ".join(bad))
-    previous = current_version(root)
-    number = cf.next_version(previous, (f.kind for f in fragments))
+    number = choose_number(previous, [f.kind for f in fragments], beta=beta, explicit=explicit)
     fragments = ordered(fragments, when)
-    entry = entry_text(number, date or _dt.date.today().isoformat(), fragments, summary)
+    entry = entry_text(number, date, fragments, summary)
     history_entry(entry)
     return previous, number, entry, fragments
 
@@ -234,10 +293,13 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--publish", action="store_true", help="branch, commit, PR, merge, tag and push")
     parser.add_argument("--summary", default="", help="one sentence for the whole release (the NEW: summary)")
     parser.add_argument("--date", default="", help="the entry's date (default: today)")
+    parser.add_argument("--beta", action="store_true", help="a beta of the coming version (vX.Y.Z-beta.N)")
+    parser.add_argument("--version", default="", help="this version instead of the computed one, e.g. v1.0.0")
     args = parser.parse_args(argv)
     sys.stdout.reconfigure(encoding="utf-8")
     try:
-        previous, number, entry, fragments = prepare(ROOT, args.summary, args.date)
+        previous, number, entry, fragments = prepare(ROOT, args.summary, args.date, beta=args.beta,
+                                                     explicit=args.version)
         body = notes(number, previous, entry)
         if args.dry_run:
             print(f"{previous} -> {number} ({len(fragments)} fragment(s))\n\n--- CHANGELOG.md entry\n\n{entry}\n\n"

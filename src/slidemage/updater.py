@@ -61,7 +61,7 @@ from typing import Callable, Optional
 
 from . import diagnostics, fileio, release_signing, tls_trust
 from .project import MARKER, config_dir
-from .version import to_zero_x
+from .version import base_version, is_beta, release_key, to_zero_x
 
 REPO = "SlideMage/SlideMage"
 RELEASES_URL = f"https://api.github.com/repos/{REPO}/releases"
@@ -102,6 +102,9 @@ UPDATE_MODE_AUTO = "auto"
 UPDATE_MODES = (UPDATE_MODE_OFF, UPDATE_MODE_ASK, UPDATE_MODE_AUTO)
 DEFAULT_UPDATE_MODE = UPDATE_MODE_ASK
 UPDATE_MODE_FILENAME = "update_mode"
+# "yes" in this file of the config folder: beta versions (GitHub pre-releases, version.BETA_SUFFIX) are offered
+# too. Missing or anything else: only releases. Settings -> General, "Offer beta versions".
+BETA_UPDATES_FILENAME = "beta_updates"
 
 BREAKING_PREFIX = "BREAKING:"
 BREAKING_HEADING = "## breaking changes"
@@ -133,11 +136,24 @@ class UpdatePlan:
 
 def parse_version(tag: str) -> Optional[tuple[int, ...]]:
     """(0, 11, 2) for "v0.11.2" or "0.11.2"; None for anything else. An old-scheme version reads as 0.<old>:
-    "v10.19.0" is (0, 10, 19, 0), below (0, 11, 0) (version.to_zero_x)."""
-    parts = tag.strip().lstrip("vV").split(".")
+    "v10.19.0" is (0, 10, 19, 0), below (0, 11, 0) (version.to_zero_x). A beta reads as the release it belongs to
+    ("v1.1.0-beta.2" is (1, 1, 0)); is_newer() and plan_update() order betas with version.release_key."""
+    parts = base_version(tag).lstrip("vV").split(".")
     if not parts or not all(part.isdigit() for part in parts):
         return None
     return to_zero_x(tuple(int(part) for part in parts))
+
+
+# v1.0.0 is the stable continuation of the 0.x line, not a break with it: going from 0.x to exactly 1.0.0 (or a
+# beta of it) does not count as a major step by its number (raises_major). A BREAKING: paragraph still marks one.
+FIRST_STABLE = (1, 0, 0)
+
+
+def raises_major(new: tuple[int, ...], current: tuple[int, ...]) -> bool:
+    """Whether `new` has a higher major version than `current` (major_key), not counting 0.x -> 1.0.0."""
+    if current[:1] == (0,) and new[:3] == FIRST_STABLE and not any(new[3:]):
+        return False
+    return major_key(new) > major_key(current)
 
 
 def major_key(number: tuple[int, ...]) -> tuple[int, ...]:
@@ -146,7 +162,8 @@ def major_key(number: tuple[int, ...]) -> tuple[int, ...]:
 
 
 def is_newer(latest_tag: str, current_tag: str) -> bool:
-    latest, current = parse_version(latest_tag), parse_version(current_tag)
+    """Whether `latest_tag` comes after `current_tag`, betas included: v1.1.0-beta.1 < v1.1.0-beta.2 < v1.1.0."""
+    latest, current = release_key(latest_tag), release_key(current_tag)
     return latest is not None and current is not None and latest > current
 
 
@@ -205,6 +222,32 @@ def set_update_mode(mode: str) -> None:
     path.write_text(mode + "\n", encoding="utf-8")
 
 
+def _beta_updates_file() -> Path:
+    return config_dir() / BETA_UPDATES_FILENAME
+
+
+def get_beta_updates() -> bool:
+    """Whether beta versions are offered (Settings -> General). Off unless the user switched it on."""
+    try:
+        return _beta_updates_file().read_text(encoding="utf-8").strip() == "yes"
+    except OSError:
+        return False
+
+
+def set_beta_updates(on: bool) -> None:
+    path = _beta_updates_file()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(("yes" if on else "no") + "\n", encoding="utf-8")
+
+
+def offered(release_tag: str, prerelease: bool, *, betas: bool) -> bool:
+    """Whether a published release may be offered: a release always; a beta (a GitHub pre-release, or a tag with the
+    beta suffix) only with `betas`. A pre-release whose tag is not a beta's is never offered."""
+    if prerelease or is_beta(release_tag):
+        return betas and is_beta(release_tag)
+    return True
+
+
 def breaking_notes(release: Release) -> list[str]:
     """The paragraphs of `release`'s notes that describe a break with the
     past: each paragraph starting "BREAKING:", and everything under a
@@ -244,7 +287,7 @@ def is_breaking(release: Release, current_tag: str) -> bool:
            for line in release.body.splitlines()):
         return True
     new, current = parse_version(release.tag), parse_version(current_tag)
-    return new is not None and current is not None and major_key(new) > major_key(current)
+    return new is not None and current is not None and raises_major(new, current)
 
 
 def plan_update(releases: list[Release], current_tag: str, *, need_asset: bool = False) -> UpdatePlan:
@@ -259,7 +302,7 @@ def plan_update(releases: list[Release], current_tag: str, *, need_asset: bool =
     download for this platform". The next check finds it."""
     newer = sorted(
         (r for r in releases if is_newer(r.tag, current_tag)),
-        key=lambda r: parse_version(r.tag),
+        key=lambda r: release_key(r.tag),
     )
     if need_asset:
         while newer and newer[-1].asset_url is None:
@@ -376,16 +419,19 @@ def _release_from(data: dict, flavour: Optional[str] = None) -> Release:
     )
 
 
-def fetch_releases(limit: int = 30, timeout: float = 10, flavour: Optional[str] = None) -> list[Release]:
-    """The newest `limit` published releases (drafts and prereleases
-    skipped), in GitHub's order -- plan_update() sorts them itself.
+def fetch_releases(limit: int = 30, timeout: float = 10, flavour: Optional[str] = None,
+                   betas: Optional[bool] = None) -> list[Release]:
+    """The newest `limit` published releases (drafts skipped; betas only with `betas`, by default the setting
+    get_beta_updates()), in GitHub's order -- plan_update() sorts them itself.
     `flavour` picks the asset each Release carries (PRESENTER from a source checkout)."""
+    betas = get_beta_updates() if betas is None else betas
     data = _get_json(f"{RELEASES_URL}?per_page={limit}", timeout)
     if not isinstance(data, list):
         raise UpdateError("GitHub sent an unexpected answer for the release list.")
     return [
         _release_from(item, flavour) for item in data
-        if isinstance(item, dict) and not item.get("draft") and not item.get("prerelease")
+        if isinstance(item, dict) and not item.get("draft")
+        and offered(str(item.get("tag_name", "")), bool(item.get("prerelease")), betas=betas)
     ]
 
 
