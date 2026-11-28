@@ -58,9 +58,10 @@ def move_file(src: Path, dest: Path, project_root: Path) -> None:
     """Move a file inside the project. `git mv` for a tracked one, so history follows; it refuses a file
     that was never committed, and a project outside git has no history, so those get a plain move."""
     if is_git_repo(project_root) and is_git_tracked(src, project_root):
+        # stderr kept: git's own reason ("Permission denied") goes into the message when the move fails.
         subprocess.run(["git", "mv", str(src.relative_to(project_root)), str(dest.relative_to(project_root))],
-                       cwd=project_root, stdin=subprocess.DEVNULL, check=True, timeout=GIT_TIMEOUT_S,
-                       **no_console_kwargs())
+                       cwd=project_root, stdin=subprocess.DEVNULL, stderr=subprocess.PIPE, check=True,
+                       timeout=GIT_TIMEOUT_S, **no_console_kwargs())
     else:
         shutil.move(str(src), str(dest))
 

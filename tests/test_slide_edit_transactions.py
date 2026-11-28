@@ -249,3 +249,20 @@ def test_tracked_files_follow_a_rename_and_a_failed_delete_preserves_the_index(c
     slide_rename.delete_slide_id(ctx, "2du-EN-New")
     assert "2du-EN-New" not in git("ls-files", "slides")
     assert not list(ctx.slides_dir.glob("2du-*")) and not list((ctx.settings_dir / "trash").glob("*"))
+
+
+# -- the message of a failed step (2026-11-28: a locked file showed the raw git command) ------------------------
+
+def test_a_locked_file_reads_as_in_use_not_as_a_command_line():
+    import subprocess as sp
+    from slidemage.slide_edit import describe_failure
+
+    locked = sp.CalledProcessError(128, ["git", "mv", "a", "b"],
+                                   stderr=b"fatal: renaming 'slides/a.tex' failed: Permission denied\n")
+    text = describe_failure(locked)
+    assert "open in another program" in text and "Permission denied" in text
+    assert "git', 'mv'" not in text and "exit status" not in text
+    assert "open in another program" in describe_failure(sp.CalledProcessError(128, ["git", "mv"], stderr=b""))
+    assert describe_failure(sp.CalledProcessError(128, ["git", "mv"], stderr=b"fatal: bad source\n")) \
+        == "Git refused it (bad source)."
+    assert "open in another program" in describe_failure(PermissionError(13, "Permission denied"))
