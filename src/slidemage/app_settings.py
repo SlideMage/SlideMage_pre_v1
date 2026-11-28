@@ -7,7 +7,7 @@ direct instruction, replacing an earlier QSettings-based design used for
 one day: "I want everything pertaining to SlideMage to be saved in its
 proper folder, and for the app to work as long as that folder is
 synched"). This project's entire folder already lives in a synced
-location (D:\\uniCLOUD\\...); a registry entry is tied to one specific
+location (D:\\Cloud\\...); a registry entry is tied to one specific
 PC's own registry and would NOT travel with the folder to another machine
 the way a plain file inside it does.
 

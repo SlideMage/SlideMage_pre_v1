@@ -129,8 +129,8 @@ def test_first_difference_names_the_line():
 
 @pytest.mark.skipif(os.name != "nt", reason="Windows paths compare case-insensitively")
 def test_is_within_ignores_drive_letter_case():
-    assert deck_snapshot.is_within(r"d:\uniCLOUD\Proj\media\a.png", r"D:\uniCLOUD\Proj")
-    assert not deck_snapshot.is_within(r"D:\uniCLOUD\Proj2\a.png", r"D:\uniCLOUD\Proj")
+    assert deck_snapshot.is_within(r"d:\Cloud\Proj\media\a.png", r"D:\Cloud\Proj")
+    assert not deck_snapshot.is_within(r"D:\Cloud\Proj2\a.png", r"D:\Cloud\Proj")
 
 
 def test_framework_relpath(tmp_path):

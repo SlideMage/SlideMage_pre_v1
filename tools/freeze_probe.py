@@ -3,9 +3,9 @@
 """Saves a deck's source in a window over a COPY of a project and prints what the save triggered, with the debug
 log's timing lines (spans, rebuild callers, header sync, thumbnail pass, stalls of the GUI thread) in time order.
 
-    python tools/freeze_probe.py D:/uniCLOUD/Slidemaster --deck "#workdeck" --scenario edit
-    python tools/freeze_probe.py D:/uniCLOUD/Slidemaster --scenario edit --burners 6      # with the CPUs busy
-    python tools/freeze_probe.py D:/uniCLOUD/Slidemaster --scenario remove --seconds 12
+    python tools/freeze_probe.py D:/Courses/MyProject --deck "#workdeck" --scenario edit
+    python tools/freeze_probe.py D:/Courses/MyProject --scenario edit --burners 6      # with the CPUs busy
+    python tools/freeze_probe.py D:/Courses/MyProject --scenario remove --seconds 12
 
 Scenarios: `noop` (save with no change to the text), `edit` (a comment line is added), `remove` (the first
 \slide line goes). The project is copied to a temporary folder first (the header sync rewrites slide files);

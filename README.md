@@ -1097,7 +1097,7 @@ too):
   PDF's own folder/filename with no way to tell them apart. Falls back to
   `[instructor]`, then the bare form, if not declared on its own.
 - A relative path resolves against the project root
-  (`D:\uniCLOUD\Slidemaster`), the same base every relative
+  (`D:\Cloud\Slides`), the same base every relative
   `\includegraphics` path in this project already resolves against.
 - When configured, the compiled PDF goes **only** to that folder, not
   also to `pdf/` — auto-open and the compile log both follow the real
