@@ -5149,3 +5149,42 @@ NEW: New: an uncover entry in the Insert menu, reverting GitHub themes to their 
 - Two works of the same authors in one year are marked 2025a and 2025b in the references too, when the PDF cites both.
 - The form has no save button; each change is written to the theme file a moment after you make it.
 - The Source pane's minimum width no longer depends on the widest tab you have open.
+
+v0.18.6 (2026-11-28, release of 3 changes): Installers for Windows and Linux, signed Windows programs, and beta versions.
+
+New (direct request: review item C3, the plugin API versioning policy for 1.0): Plugin API 1 is declared to be what SlideMage 1.0 ships. plugin_api.py loses the "added in v0.x / check with getattr"
+notes (including the "Added in v10.12.2" one on TABLE_ENVIRONMENT) and gains a Versioning paragraph; docs/PLUGIN_GUIDE.md
+has a new "Versioning" section (what is an addition, what is breaking, the "Since SlideMage 1.x." marker, how a too-old
+SlideMage refuses a plugin) and README.md uses ">=1.0" in its plugin.toml example. No behaviour changes. New tests:
+tests/test_plugin_api_versioning.py.
+
+New (direct request: installers for Windows and Linux that install SlideMage with its dependencies, handover task installers): Installers. `packaging/install-slidemage.sh` (Linux, apt and dnf; x86_64, glibc 2.39 or newer) installs the missing system libraries and TeX packages with sudo, downloads `SlideMage-linux-folder.zip` of the latest release and checks its Ed25519 signature with openssl against the keys of `release_signing.TRUSTED_PUBLIC_KEYS`, unpacks it to `~/.local/share/SlideMage`, links `~/.local/bin/slidemage`, writes the menu entry and the icon outside the app folder (the folder updater replaces that folder as a whole), and runs the self-tests; `--uninstall`, `--from-zip` (`--unsigned`), `--no-packages`, `--no-self-test`. An upstream TeX Live (tlmgr) is never mixed with the distribution's TeX: the missing tlmgr packages are printed. `packaging/slidemage.iss` (Inno Setup, `SlideMage-Setup.exe`): per user to `%LOCALAPPDATA%\Programs\SlideMage`, the uninstaller in `SlideMage-setup` beside it; MiKTeX through winget when no TeX is found (automatic package installation on), `miktex packages require` for SlideMage's packages, portable Strawberry Perl (SHA-256 checked) when no Perl is found, then the compile self-test. `release.yml` builds and smoke-tests the setup on Windows and attaches it and the script under fixed names; the Linux builds run on `ubuntu-24.04` instead of `ubuntu-latest`, so the minimum glibc does not move by itself: v0.18.5, built on `ubuntu-latest`, needs glibc 2.43 (its bundled glib) and does not start on Ubuntu 24.04 (found by `tests/installer/run.py --release`).
+
+One list of SlideMage's TeX needs, `packaging/tex-requirements.toml` (a file per package, found with kpsewhich, and its CTAN, Debian and Fedora names); `packaging/tex_requirements.py` writes it and the release keys into both installers, `tests/test_tex_requirements.py` fails while they differ.
+
+`slidemage --self-test --compile` (`compile_selftest.py`): a temporary project from the bundled example, one deck per bundled layout profile and template plus one with the bundled Fira, each with a citation, compiled through `compiler.run_job` against the framework the app brings ($SLIDEMAGE_LATEX is set aside); fails when a citation is unresolved or the PDF lacks the layout's font. Exit 2 without latexmk.
+
+`tex_paths.extend_path()` (called first in `cli.main`): on Windows the folders of the registry's PATH this process lacks and the usual MiKTeX, TeX Live and Strawberry Perl folders (perl\bin only); on Linux an upstream TeX Live when no lualatex is on PATH. Appended only. SlideMage started by the setup, or by an Explorer that has not seen the new PATH, then finds TeX and Perl.
+
+The "fira" layout profile falls back to the framework's own copy of the seven Fira files (`latex/fonts/fira/`, OFL-1.1) through fontspec's `Path=` when the TeX distribution has no Fira Sans (`\SMBundledFiraOverride` forces it, for the self-test), so Debian's and Ubuntu's TeX Live need no texlive-fonts-extra. The manual's copy deck loads fontawesome5 only when it exists. `updater.sync_setup_version()` keeps the setup's "Installed apps" entry at the running version after a self-update.
+
+Fixed on the way (found by the installer test in an Ubuntu 24.04 container): the frame footer tested an empty `\SMFooterRightEdge` with `\ifx ... \empty`, which is never true for a `\newcommand` macro (`\long`), so an empty value reached `\setlength`: "Missing number" on every frame with TeX Live 2023. It now tests an `\edef` copy (`\SMFooterRightEdgeNow`). pifont's Zapf Dingbats (`pzdr.tfm`, texlive-fonts-recommended) is in the TeX list; the script installs libxfixes3 and libgssapi-krb5-2 (libXfixes, krb5-libs), which QtWebEngine needs. release.yml fails a Linux build without Qt's xcb plugin, which PyInstaller leaves out when PySide6 cannot start on the build machine.
+
+New (direct request: beta versions with a setting that decides whether a user gets them, and make_release.py able to produce v1.0.0): Beta versions. A beta is `vX.Y.Z-beta.N` (`version.BETA_SUFFIX`, `split_beta`, `base_version`, `is_beta`), ordered by `version.release_key` before its release and after the one before (`v1.1.0-beta.1 < v1.1.0-beta.2 < v1.1.0`). `updater.is_newer` and `plan_update` order with it; `parse_version`, `manifest.parse_app_version` (plugin requirements: `>=1.1` admits the betas of 1.1), compat and project files read a beta as its release. The update check (`fetch_releases`) offers GitHub pre-releases only with the new setting `updater.get_beta_updates` (file `beta_updates` in the config folder, Settings -> General, "Offer beta versions", off by default; SlideMage Presenter follows it) and only when their tag is a beta's (`updater.offered`). `release.yml` publishes a tag containing `-beta.` as a pre-release, so `releases/latest`, the installers and the website keep pointing to the last release. The CHANGELOG parser and the PR check read beta entries.
+
+`packaging/make_release.py`: `--beta` makes `vX.Y.Z-beta.1` of the version a release would get, or the next beta after a beta; a release after betas keeps their number, and with no fragments left its entry gathers the betas' NEW: bullets (`betas_entry`). `--version v1.0.0` names the version (refused unless it comes after VERSION_NUMBER); `choose_number` decides. `release_notes.py`: a release's notes cover every entry since the previous release, betas included (`previous_tag` skips beta tags for a release; `history_since` orders with `release_key`).
+
+The step from 0.x to exactly 1.0.0 is no longer a major step by its number (`updater.raises_major`, `FIRST_STABLE`): neither the release check nor the update check asks for a BREAKING: paragraph or a confirmation for 1.0.0 itself; a BREAKING: paragraph still marks one. Tests: tests/test_beta_versions.py.
+
+NEW: Installers for Windows and Linux, signed Windows programs, and beta versions.
+- Plugin authors can rely on everything in the plugin interface when they require SlideMage 1.0 or newer.
+- Windows: SlideMage-Setup.exe installs SlideMage for you, and MiKTeX and Perl when they are missing.
+- Linux: one command installs SlideMage, its system libraries and the TeX packages (Ubuntu 24.04, Debian 13, Fedora 40 and later).
+- Both check the installation at the end by compiling a test deck per layout.
+- `slidemage --self-test --compile` runs that check any time.
+- SlideMage finds a freshly installed MiKTeX or Perl without signing out and in again.
+- The Fira layout typesets in Fira even where the TeX installation has no Fira fonts.
+- The Linux build starts on Ubuntu 24.04 again (v0.18.5 needed a newer system).
+- Decks compile again with TeX Live 2023 (Ubuntu 24.04), which stopped at every slide's footer.
+- Settings -> General has "Offer beta versions": test versions of the next release, offered only when you switch this on.
+- With it off, nothing changes: SlideMage offers only releases.
