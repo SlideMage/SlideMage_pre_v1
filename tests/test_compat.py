@@ -70,7 +70,7 @@ def test_an_open_does_not_acknowledge_changes_or_show_future_migrations(tmp_path
     assert not compat.evaluate(root, "v5.29.0", [BREAKING]).everything
     project.record_project_open(root, "v5.30.0")
     assert compat.evaluate(root, "v5.30.0", [BREAKING]).loud
-    assert compat.checked_version(root) == "v5.28.1"
+    assert compat.checked_version(root) == "v0.5.28.1"     # the open rewrote the old-scheme v5.28.1
     compat.acknowledge(root, "v5.30.0")
     assert not compat.evaluate(root, "v5.30.0", [BREAKING, MANUAL_FIX]).everything
 
