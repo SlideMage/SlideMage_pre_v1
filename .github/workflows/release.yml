@@ -58,6 +58,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # release_notes.py needs the previous tag
+      # First on the signing runner: every later `shell: bash` step needs Git Bash, and on a person's Windows the first
+      # bash on PATH is often WSL's (System32\bash.exe), which cannot run them. GitHub's runners have Git Bash first.
+      # (v0.18.6's first run failed here: the tag-only bash checks ran before Git Bash was put in front.)
+      - name: Git Bash first (signing runner)
+        if: env.CODE_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          # Git for Windows' bin\bash.exe sits in an ancestor of whichever git.exe is on PATH (Git\cmd or Git\mingw64\bin).
+          $folder = Split-Path (Get-Command git.exe).Source
+          while ($folder -and -not (Test-Path (Join-Path $folder 'bin\bash.exe'))) { $folder = Split-Path $folder }
+          if (-not $folder) { throw 'No Git Bash (bin\bash.exe) above git.exe: install Git for Windows' }
+          Join-Path $folder 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       # Every zip is signed (packaging/sign_release.py, src/slidemage/release_signing.py): installations refuse a
       # release without a valid signature. Fail now, before the long build, when the secret is missing.
       - name: Signing key present
@@ -108,7 +120,7 @@ jobs:
       # On the signing runner (a person's computer) actions/setup-python's installer does not run (2026-11-28: blocked
       # script policy, then an installer it could not find), so the job uses the Python 3.12 installed there for the
       # user (docs/CODE_SIGNING.md, "Tools"), in a fresh virtual environment of its own: nothing it installs stays.
-      - name: Python 3.12 and Git Bash (signing runner)
+      - name: Python 3.12 (signing runner)
         if: env.CODE_SIGNING == 'true'
         shell: pwsh
         run: |
@@ -119,13 +131,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "python -m venv failed" }
           Join-Path $venv 'Scripts' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & (Join-Path $venv 'Scripts\python.exe') --version
-          # `shell: bash` steps: on a person's Windows the first bash on PATH is often WSL's (System32\bash.exe), which
-          # cannot run them (2026-11-28); GitHub's runners have Git Bash first. Put Git's bash in front for this job.
-          # Git for Windows' bin\bash.exe sits in an ancestor of whichever git.exe is on PATH (Git\cmd or Git\mingw64\bin).
-          $folder = Split-Path (Get-Command git.exe).Source
-          while ($folder -and -not (Test-Path (Join-Path $folder 'bin\bash.exe'))) { $folder = Split-Path $folder }
-          if (-not $folder) { throw 'No Git Bash (bin\bash.exe) above git.exe: install Git for Windows' }
-          Join-Path $folder 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Qt runtime libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1
@@ -429,6 +434,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0  # presenter_changed.py needs the previous tag
+      # First on the signing runner: every later `shell: bash` step needs Git Bash, and on a person's Windows the first
+      # bash on PATH is often WSL's (System32\bash.exe), which cannot run them. GitHub's runners have Git Bash first.
+      # (v0.18.6's first run failed here: the tag-only bash checks ran before Git Bash was put in front.)
+      - name: Git Bash first (signing runner)
+        if: env.CODE_SIGNING == 'true'
+        shell: pwsh
+        run: |
+          # Git for Windows' bin\bash.exe sits in an ancestor of whichever git.exe is on PATH (Git\cmd or Git\mingw64\bin).
+          $folder = Split-Path (Get-Command git.exe).Source
+          while ($folder -and -not (Test-Path (Join-Path $folder 'bin\bash.exe'))) { $folder = Split-Path $folder }
+          if (-not $folder) { throw 'No Git Bash (bin\bash.exe) above git.exe: install Git for Windows' }
+          Join-Path $folder 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       # Every zip is signed (packaging/sign_release.py, src/slidemage/release_signing.py): installations refuse a
       # release without a valid signature. Fail now, before the long build, when the secret is missing.
       - name: Signing key present
@@ -458,7 +475,7 @@ jobs:
       # On the signing runner (a person's computer) actions/setup-python's installer does not run (2026-11-28: blocked
       # script policy, then an installer it could not find), so the job uses the Python 3.12 installed there for the
       # user (docs/CODE_SIGNING.md, "Tools"), in a fresh virtual environment of its own: nothing it installs stays.
-      - name: Python 3.12 and Git Bash (signing runner)
+      - name: Python 3.12 (signing runner)
         if: env.CODE_SIGNING == 'true'
         shell: pwsh
         run: |
@@ -469,13 +486,6 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "python -m venv failed" }
           Join-Path $venv 'Scripts' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           & (Join-Path $venv 'Scripts\python.exe') --version
-          # `shell: bash` steps: on a person's Windows the first bash on PATH is often WSL's (System32\bash.exe), which
-          # cannot run them (2026-11-28); GitHub's runners have Git Bash first. Put Git's bash in front for this job.
-          # Git for Windows' bin\bash.exe sits in an ancestor of whichever git.exe is on PATH (Git\cmd or Git\mingw64\bin).
-          $folder = Split-Path (Get-Command git.exe).Source
-          while ($folder -and -not (Test-Path (Join-Path $folder 'bin\bash.exe'))) { $folder = Split-Path $folder }
-          if (-not $folder) { throw 'No Git Bash (bin\bash.exe) above git.exe: install Git for Windows' }
-          Join-Path $folder 'bin' | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
       - name: Qt runtime libraries
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 xvfb libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-image0 libxcb-keysyms1 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0
