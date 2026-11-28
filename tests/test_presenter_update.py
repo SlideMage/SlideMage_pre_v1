@@ -16,7 +16,7 @@ from slidemage.presentation import keep_awake, presenter_update
 from slidemage.ui.presentation import presenter_window
 from slidemage.ui.presentation.presenter_window import PresenterStartWindow
 
-NEWER = "v99.0.0"
+NEWER = "v1.99.0"
 
 
 def release(tag=NEWER, asset="https://api.example/asset"):
@@ -58,9 +58,9 @@ def test_a_release_is_read_for_the_presenters_asset(monkeypatch):
 
 
 def test_a_release_without_the_presenter_asset_is_not_offered():
-    plan = updater.plan_update([release("v99.0.0", asset=None), release("v98.0.0")], "v0.13.5", need_asset=True)
-    assert plan.latest.tag == "v98.0.0"
-    assert updater.plan_update([release("v99.0.0", asset=None)], "v0.13.5", need_asset=True).latest is None
+    plan = updater.plan_update([release("v1.99.0", asset=None), release("v1.98.0")], "v0.13.5", need_asset=True)
+    assert plan.latest.tag == "v1.98.0"
+    assert updater.plan_update([release("v1.99.0", asset=None)], "v0.13.5", need_asset=True).latest is None
 
 
 def test_the_updater_stays_light():

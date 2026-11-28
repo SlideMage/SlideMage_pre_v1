@@ -35,7 +35,7 @@ def build(tmp_path: Path, version: str, requires: str = ">=10.16", toml_version:
     text = text.replace('version = "1.0.0"', f'version = "{toml_version or version}"')
     text = text.replace('requires_slidemage = ">=10.16"', f'requires_slidemage = "{requires}"')
     path.write_text(text, encoding="utf-8")
-    return make_theme_package.pack(folder, folder.parent / "dist", app_version="99.0.0").read_bytes()
+    return make_theme_package.pack(folder, folder.parent / "dist", app_version="1.999.0").read_bytes()
 
 
 class FakeGitHub:
@@ -119,7 +119,7 @@ def test_a_release_failing_a_check_is_passed_over_for_the_next_older_one(github,
     github.release("1.0.0", data)
     github.release("2.0.0", data, draft=True)
     github.release("2.1.0", data, prerelease=True)
-    github.release("1.1.0", build(tmp_path, "1.1.0", requires=">=99"))
+    github.release("1.1.0", build(tmp_path, "1.1.0", requires=">=1.99"))
     github.release("1.2.0", build(tmp_path, "1.2.0", toml_version="1.2.1"))
     github.release("1.3.0", build(tmp_path, "1.3.0"), sha="0" * 64)
     manifest, passed = install_newest()
@@ -131,7 +131,7 @@ def test_a_release_failing_a_check_is_passed_over_for_the_next_older_one(github,
     assert [p.split(":")[0] for p in passed] == ["v1.3.0", "v1.2.0", "v1.1.0"]
     assert "does not match its .sha256" in passed[0]
     assert "says version 1.2.1" in passed[1]
-    assert "needs SlideMage >=99" in passed[2]
+    assert "needs SlideMage >=1.99" in passed[2]
 
 
 @pytest.mark.parametrize("code, token, words", [

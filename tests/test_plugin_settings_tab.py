@@ -315,7 +315,7 @@ def test_download_checks_size_and_cap(tmp_path, file_server):
 def test_available_list_from_the_cache(app, monkeypatch):
     load_dev(monkeypatch, "hello")
     write_cache(entry("hello"), entry("zeta", "Zeta"), entry("alpha", "Alpha", recommended=True, network=("x.org",)),
-                entry("future", "Future", requires=">=99"))
+                entry("future", "Future", requires=">=1.99"))
     tab = PluginsTab(app)
     assert list(tab.available) == ["alpha", "future", "zeta"]           # hello is installed; recommended first, then by name
     assert "Recommended" in all_text(tab.available["alpha"]) and "Contacts: x.org" in all_text(tab.available["alpha"])
