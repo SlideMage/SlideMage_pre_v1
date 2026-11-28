@@ -244,7 +244,7 @@ including what to do before pushing the tag):
    A PR leaves `VERSION_NUMBER` and `CHANGELOG.md` alone, so PRs open at the
    same time do not conflict (issue #247). The PR check
    (`.github/workflows/changelog-check.yml`) enforces both.
-2. On an up-to-date `develop`: `python packaging/make_release.py --dry-run`
+2. On an up-to-date default branch (`develop`; `main` from 1.0 on): `python packaging/make_release.py --dry-run`
    shows the version (the last release raised by the biggest kind among the
    fragments), the CHANGELOG entry and the release notes. Add
    `--summary "..."` for a one-sentence summary of a release of several

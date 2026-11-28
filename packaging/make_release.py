@@ -28,7 +28,8 @@ The script then
 4. deletes the fragments (not changes/README.md);
 5. builds the release notes (packaging/release_notes.py) as the last check.
 
---publish then runs on a clean, up-to-date develop: branch release/vX.Y.Z, commit "Release vX.Y.Z", push, open the
+--publish then runs on a clean, up-to-date default branch (origin/HEAD: develop in SlideMage_pre_v1, main in the
+repository of 1.0 on; ``git remote set-head origin --auto`` refreshes it): branch release/vX.Y.Z, commit "Release vX.Y.Z", push, open the
 PR, merge it with --admin, tag the merge commit and push the tag, which starts the Release workflow.
 """
 from __future__ import annotations
@@ -246,15 +247,25 @@ def notes(number: str, previous: str, entry: str) -> str:
     return release_notes.render(number, previous, [parsed])
 
 
+DEFAULT_BRANCH = "develop"
+
+
+def default_branch(root: Path = ROOT) -> str:
+    """The branch releases start from and merge into: origin's default branch, DEFAULT_BRANCH if git cannot say."""
+    ref = _git("symbolic-ref", "--short", "refs/remotes/origin/HEAD", root=root, check=False)
+    return ref.split("/", 1)[1] if ref.startswith("origin/") else DEFAULT_BRANCH
+
+
 def _publish(number: str, previous: str, entry: str, fragments: list[cf.Fragment], body: str) -> None:
     if _git("status", "--porcelain"):
         raise ReleaseError("the working tree has uncommitted changes")
+    base = default_branch()
     branch = _git("rev-parse", "--abbrev-ref", "HEAD")
-    if branch != "develop":
-        raise ReleaseError(f"on {branch}, not develop")
-    _git("fetch", "origin", "develop", "--tags")
-    if _git("rev-parse", "HEAD") != _git("rev-parse", "origin/develop"):
-        raise ReleaseError("develop is not origin/develop: pull first")
+    if branch != base:
+        raise ReleaseError(f"on {branch}, not {base}")
+    _git("fetch", "origin", base, "--tags")
+    if _git("rev-parse", "HEAD") != _git("rev-parse", f"origin/{base}"):
+        raise ReleaseError(f"{base} is not origin/{base}: pull first")
     if _git("tag", "-l", number):
         raise ReleaseError(f"the tag {number} exists already")
     release_branch = f"release/{number}"
@@ -269,16 +280,16 @@ def _publish(number: str, previous: str, entry: str, fragments: list[cf.Fragment
     _git("push", "-u", "origin", release_branch)
     title = f"Release {number}"
     pr_body = f"{body}\n\nMade by `packaging/make_release.py` from {len(fragments)} fragment(s) in `changes/`."
-    url = subprocess.run(["gh", "pr", "create", "--base", "develop", "--head", release_branch, "--title", title,
+    url = subprocess.run(["gh", "pr", "create", "--base", base, "--head", release_branch, "--title", title,
                           "--body", pr_body], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
     number_of_pr = url.rstrip("/").rsplit("/", 1)[-1]
     subprocess.run(["gh", "pr", "merge", number_of_pr, "--admin", "--merge"], cwd=ROOT, check=True)
     merged = json.loads(subprocess.run(["gh", "pr", "view", number_of_pr, "--json", "mergeCommit"], cwd=ROOT,
                                        capture_output=True, text=True, check=True).stdout)
     sha = merged["mergeCommit"]["oid"]
-    _git("fetch", "origin", "develop")
-    _git("switch", "develop")
-    _git("merge", "--ff-only", "origin/develop")
+    _git("fetch", "origin", base)
+    _git("switch", base)
+    _git("merge", "--ff-only", f"origin/{base}")
     _git("tag", number, sha)
     _git("push", "origin", number)
     _git("branch", "-d", release_branch, check=False)
