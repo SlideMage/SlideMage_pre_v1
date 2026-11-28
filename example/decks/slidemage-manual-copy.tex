@@ -19,7 +19,9 @@
 \graphicspath{{../}}
 
 \input{SlideMage_template_slidemage}
-\usepackage{fontawesome5}          % operating-system icons on the "Installing LaTeX" slides
+% Operating-system icons on the "Installing LaTeX" slides, where the TeX distribution has fontawesome5 (the slides
+% leave the icon out without it; Debian's and Ubuntu's TeX Live have it only in texlive-fonts-extra).
+\IfFileExists{fontawesome5.sty}{\usepackage{fontawesome5}}{}
 
 % Bibliography (biblatex + biber, opt-in per deck): the .bib lookup and the house
 % citation format come from the institution template (\SMUseBibliography,

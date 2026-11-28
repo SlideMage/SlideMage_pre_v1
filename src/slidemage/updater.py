@@ -673,6 +673,38 @@ def start_helper(script: Path) -> subprocess.Popen:
     return subprocess.Popen(["/bin/sh", str(script)], start_new_session=True, **quiet)
 
 
+# The uninstall entry SlideMage-Setup.exe writes (packaging/slidemage.iss, AppId; Inno Setup appends "_is1").
+SETUP_UNINSTALL_KEY = r"Software\Microsoft\Windows\CurrentVersion\Uninstall\{6F2B8C41-3D7A-4E59-9B1C-5A0E7D2F4C83}_is1"
+
+
+def sync_setup_version(install_dir: Path, version: str) -> bool:
+    """Windows, a folder installed by SlideMage-Setup.exe: write `version` (VERSION_NUMBER, without its "v") as the
+    version "Installed apps" shows, which the setup wrote for the version it installed and a self-update would
+    otherwise leave behind. Only for the entry whose InstallLocation is `install_dir`. True when it was changed."""
+    if sys.platform != "win32":
+        return False
+    import winreg
+
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, SETUP_UNINSTALL_KEY, 0,
+                            winreg.KEY_QUERY_VALUE | winreg.KEY_SET_VALUE) as key:
+            location, _kind = winreg.QueryValueEx(key, "InstallLocation")
+            if Path(str(location)).resolve() != Path(install_dir).resolve():
+                return False
+            shown = version.removeprefix("v")
+            try:
+                current, _kind = winreg.QueryValueEx(key, "DisplayVersion")
+            except OSError:
+                current = None
+            if current == shown:
+                return False
+            winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, shown)
+            winreg.SetValueEx(key, "DisplayName", 0, winreg.REG_SZ, "SlideMage")
+            return True
+    except OSError:
+        return False
+
+
 def remove_leftover_folder(install_dir: Path) -> list[Path]:
     """Delete the "<folder>.old" a previous folder update left behind, unless it holds projects (an update by a
     SlideMage without the check in stage_folder_update moved them there, issue #85): then it is kept, and the

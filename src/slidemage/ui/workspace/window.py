@@ -145,6 +145,8 @@ class WorkspaceWindow(QMainWindow):
             updater.remove_leftover_binary(Path(sys.executable))
             if updater.install_flavour() == updater.FOLDER:
                 kept = updater.remove_leftover_folder(Path(sys.executable).parent)
+                # Installed by SlideMage-Setup.exe: "Installed apps" shows this version, not the one the setup put in.
+                updater.sync_setup_version(Path(sys.executable).parent, version_mod.VERSION_NUMBER)
                 if kept:
                     QTimer.singleShot(0, lambda: QMessageBox.warning(
                         self, "Projects found in the old program folder",

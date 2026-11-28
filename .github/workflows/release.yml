@@ -37,7 +37,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
+          # Ubuntu 24.04, not ubuntu-latest: the build needs the build machine's glibc (2.39) or newer, so the runner
+          # sets SlideMage's minimum Linux (packaging/install-slidemage.sh, MIN_GLIBC). Change both together.
+          - os: ubuntu-24.04
             asset_name: SlideMage-linux
             binary_path: dist/SlideMage
           - os: windows-latest
@@ -125,6 +127,12 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: dist/SlideMage-folder/SlideMage --self-test
+      # The self-test runs offscreen, so it passes without the plugin that opens the window on a Linux desktop.
+      # PyInstaller's Qt hook leaves every Qt plugin out when PySide6 cannot start on the build machine (a missing
+      # system library; found in a bare Docker build, 2026-11-27).
+      - name: The folder has Qt's xcb plugin (Linux)
+        if: runner.os == 'Linux'
+        run: test -n "$(find dist/SlideMage-folder -name libqxcb.so)" || { echo "::error::no platforms/libqxcb.so in the build"; exit 1; }
       - name: Self-test the folder (Windows)
         if: runner.os == 'Windows'
         timeout-minutes: 5
@@ -174,6 +182,54 @@ jobs:
           # release_notes.py writes the changelog link itself, under a
           # heading of its own -- GitHub's appended "Full Changelog" line
           # would otherwise sit inside a "## Breaking changes" section
+          generate_release_notes: false
+
+      # The installers (packaging/slidemage.iss, packaging/install-slidemage.sh), attached under fixed names so
+      # releases/latest/download/<name> always works; slidemage.org/download links them first.
+      - name: Build the setup program (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          $version = (Select-String -Path src/slidemage/version.py -Pattern '^VERSION_NUMBER = "v([^"]+)"').Matches[0].Groups[1].Value
+          & $iscc "/DAppVersion=$version" "/DSourceDir=..\dist\SlideMage-folder" packaging\slidemage.iss
+          if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }
+      # Installs without the TeX and Perl tasks (the runner has neither; their downloads are not tested here), then
+      # checks the program, the uninstall entry's location outside the app folder, and a clean uninstall.
+      - name: Smoke-test the setup program (Windows)
+        if: runner.os == 'Windows'
+        timeout-minutes: 15
+        shell: pwsh
+        run: |
+          $setup = Start-Process -FilePath out\SlideMage-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS=""', '/LOG=setup.log' -Wait -PassThru
+          if ($setup.ExitCode -ne 0) { Get-Content setup.log -Tail 40; throw "the setup exited with $($setup.ExitCode)" }
+          $app = "$env:LOCALAPPDATA\Programs\SlideMage"
+          if (-not (Test-Path "$app\SlideMage.exe")) { throw "no SlideMage.exe in $app" }
+          if (Test-Path "$app\unins000.exe") { throw "the uninstaller is inside the app folder, which self-update replaces" }
+          $run = Start-Process -FilePath "$app\SlideMage.exe" -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow -RedirectStandardOutput installed-out.txt
+          Get-Content installed-out.txt
+          if ($run.ExitCode -ne 0) { throw "the installed SlideMage --self-test exited with $($run.ExitCode)" }
+          $uninstaller = Get-ChildItem "$env:LOCALAPPDATA\Programs\SlideMage-setup\unins*.exe" | Select-Object -First 1
+          Start-Process -FilePath $uninstaller.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait
+          Start-Sleep -Seconds 5      # the uninstaller finishes in a copy of itself
+          if (Test-Path $app) { throw "$app is still there after the uninstall" }
+      - name: Attach the setup program (Windows)
+        if: runner.os == 'Windows' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: out/SlideMage-Setup.exe
+          fail_on_unmatched_files: true
+          body_path: release_notes.md
+          generate_release_notes: false
+      - name: Attach the install script (Linux)
+        if: runner.os == 'Linux' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packaging/install-slidemage.sh
+          fail_on_unmatched_files: true
+          body_path: release_notes.md
           generate_release_notes: false
 
       - name: Build the single file
@@ -263,7 +319,7 @@ jobs:
           # stray import that brings QtWebEngine, the compiler or the workspace back (several hundred MiB more), not
           # a target to fill. Measured: Windows 105, macOS 142 (v0.13.10), Linux 172 MiB (v0.13.12). The step lists
           # the largest files, and the symbolic links on Linux: zipping would expand each into a full copy.
-          - os: ubuntu-latest
+          - os: ubuntu-24.04     # as the build job: the minimum Linux follows the runner's glibc
             asset_name: SlideMagePresenter-linux
             bundle_path: dist/SlideMagePresenter
             max_mib: 200

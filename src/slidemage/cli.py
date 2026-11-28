@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 
-from . import diagnostics, project, splash, tls_trust
+from . import diagnostics, project, splash, tex_paths, tls_trust
 
 CLAUDE_HOOK_FLAG = "--claude-hook"   # first argument: run Claude Code's hook instead of the app (ai/claude_launch.py)
 # First argument: import everything the window needs, then exit 0, with no window. The release workflow runs
@@ -18,6 +18,9 @@ CLAUDE_HOOK_FLAG = "--claude-hook"   # first argument: run Claude Code's hook in
 SELF_TEST_FLAG = "--self-test"
 PLUGIN_FLAG = "--plugin"     # first argument: <id>:<name> [args...], a plugin's entry point as a program (plugins/entry.py)
 PLUGINS_FLAG = "--plugins"   # after SELF_TEST_FLAG: the plugin host's self-test instead (plugins/selftest.py)
+# After SELF_TEST_FLAG: compile a deck per bundled layout and template with this computer's TeX (compile_selftest.py),
+# the installers' last step. Optional after it: -v (the compile log) and --keep (keep the temporary project).
+COMPILE_FLAG = "--compile"
 
 
 def _prepare_gui(project_root: Path | None) -> None:
@@ -92,6 +95,9 @@ def main(argv: list[str] | None = None) -> None:
     given = sys.argv[1:] if argv is None else argv
     diagnostics.setup(_role(given[:1]), debug=True if diagnostics.DEBUG_FLAG in given else None)
     tls_trust.inject()  # before any network code, plugin processes and the self-tests included
+    # TeX and Perl folders a fresh installation left off this process's PATH (tex_paths.py), before anything looks
+    # for lualatex, latexmk or perl. Child processes (compiles, plugins, the terminal) inherit it.
+    tex_paths.extend_path()
     if (sys.argv[1:] if argv is None else argv)[:1] == ['--preview-raster']:
         # A frozen executable has no python -m; dispatch before project/GUI setup.
         from .preview_raster import serve
@@ -120,6 +126,12 @@ def main(argv: list[str] | None = None) -> None:
         from .plugins import selftest
 
         sys.exit(selftest.run())
+    if (sys.argv[1:] if argv is None else argv)[:2] == [SELF_TEST_FLAG, COMPILE_FLAG]:
+        splash.close()
+        from . import compile_selftest
+
+        rest = (sys.argv[1:] if argv is None else argv)[2:]
+        sys.exit(compile_selftest.run(verbose="-v" in rest, keep="--keep" in rest))
     if (sys.argv[1:] if argv is None else argv)[:1] == [SELF_TEST_FLAG]:
         splash.close()
         try:

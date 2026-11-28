@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Folder updates select an asset, stage it and protect projects during the swap."""
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -177,3 +178,36 @@ def test_the_asset_digest_and_signature_follow_the_installation_flavour(monkeypa
     assert release.asset_name == f"SlideMage-windows{suffix}.zip"
     assert (release.asset_url, release.signature_url) == (flavour, f"{flavour}-sig")
     assert release.asset_digest == "sha256:" + ("2" if suffix else "1") * 64
+
+
+# -- the setup's uninstall entry (packaging/slidemage.iss) --------------------------------------------------------
+
+@pytest.mark.skipif(sys.platform != "win32", reason="the Windows registry")
+def test_sync_setup_version_updates_only_its_own_entry(tmp_path, monkeypatch):
+    import winreg
+
+    key_path = r"Software\SlideMageTests\SetupEntry"
+    monkeypatch.setattr(updater, "SETUP_UNINSTALL_KEY", key_path)
+    with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+        winreg.SetValueEx(key, "InstallLocation", 0, winreg.REG_SZ, str(tmp_path) + "\\")
+        winreg.SetValueEx(key, "DisplayVersion", 0, winreg.REG_SZ, "0.18.5")
+    try:
+        assert updater.sync_setup_version(tmp_path, "v0.19.0")
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path) as key:
+            assert winreg.QueryValueEx(key, "DisplayVersion")[0] == "0.19.0"
+        assert not updater.sync_setup_version(tmp_path, "v0.19.0")            # already right
+        assert not updater.sync_setup_version(tmp_path / "other", "v0.20.0")  # another folder's SlideMage
+    finally:
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key_path)
+        winreg.DeleteKey(winreg.HKEY_CURRENT_USER, r"Software\SlideMageTests")
+
+
+def test_sync_setup_version_without_an_entry_does_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "SETUP_UNINSTALL_KEY", r"Software\SlideMageTests\NoSuchEntry")
+    assert not updater.sync_setup_version(tmp_path, "v1.0.0")
+
+
+def test_setup_key_matches_the_setup_scripts_app_id():
+    iss = (Path(__file__).resolve().parents[1] / "packaging" / "slidemage.iss").read_text(encoding="utf-8")
+    app_id = re.search(r"^AppId=\{(\{[0-9A-F-]+\})", iss, re.MULTILINE).group(1)
+    assert updater.SETUP_UNINSTALL_KEY.endswith("\\" + app_id + "_is1")
