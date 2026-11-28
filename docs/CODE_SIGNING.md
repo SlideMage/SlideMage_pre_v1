@@ -53,7 +53,9 @@ The SimplySign Desktop licence covers one computer and one portable device, not 
    "Windows SDK Signing Tools for Desktop Apps"; `winget install Microsoft.WindowsSDK.10.0.26100` installs the whole
    SDK). Python comes from the workflow (`actions/setup-python`, which installs it into the runner's tool cache;
    should that step fail on the first run for lack of rights, install Python 3.12 from python.org for the current
-   user and run it again).
+   user and run it again). `actions/setup-python` runs an installer script through Windows PowerShell, whose default
+   policy forbids scripts ("Die Ausführung von Skripts ist auf diesem System deaktiviert"); allow them for your user
+   once: `powershell -Command "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned"` (done on the laptop 2026-11-28).
 4. **Runner**: on GitHub, SlideMage/SlideMage → Settings → Actions → Runners → **New self-hosted runner**, Windows,
    x64. Follow the shown commands into a folder of its own (e.g. `C:\actions-runner`) and give it the label
    `certum` when `config.cmd` asks for additional labels. Answer **no** to "run as service": a service runs as another
