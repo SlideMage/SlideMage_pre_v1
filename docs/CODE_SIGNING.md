@@ -76,7 +76,9 @@ $env:SLIDEMAGE_SIGNING_CERT_SHA1 = '<thumbprint>'; .\packaging\sign_windows.ps1 
 
 1. Log in to SimplySign Desktop (a code from the app).
 2. Start the runners: `pwsh packaging/start_signing_runners.ps1` in a SlideMage checkout opens a window per runner
-   folder (`C:\actions-runner*`); each says "Listening for Jobs".
+   folder (`C:\actions-runner*`); each says "Listening for Jobs". Use the script rather than `run.cmd` from a
+   PowerShell 7 window: it starts the runners with Windows' own module path (inherited from PowerShell 7, that path
+   makes the Windows PowerShell that installs Python fail with "Expand-Archive ... MethodCountCouldNotFindBest").
 3. Push the tag as usual (`packaging/make_release.py`). The Windows jobs wait for the runners; the Linux and macOS
    jobs run on GitHub meanwhile. The Presenter is built only when it (or release.yml) changed since the previous
    release, so often only the Windows build comes to the laptop. Expect about a quarter of an hour; the first run on
