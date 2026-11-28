@@ -47,12 +47,19 @@ if (-not $certificate) {
 # modules, and the Windows PowerShell 5.1 that actions/setup-python unpacks with then loads PowerShell 7's
 # Microsoft.PowerShell.Archive and fails ("Expand-Archive ... MethodCountCouldNotFindBest", found 2026-11-28). So the
 # runners get the computer's and the user's own module path, as a fresh login has it.
+# Only for the runners: this script's own waiting loop needs PowerShell 7's modules (ConvertFrom-Json), so the path is
+# put back right after (v0.18.8's release: the loop failed silently and the runners never closed).
+$ownModulePath = $env:PSModulePath
 $env:PSModulePath = @([Environment]::GetEnvironmentVariable('PSModulePath', 'User'),
                       [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine')) -ne $null -join ';'
 $started = (Get-Date).ToUniversalTime()
-foreach ($folder in $folders) {
-    Start-Process -FilePath (Join-Path $folder.FullName 'run.cmd') -WorkingDirectory $folder.FullName
-    Write-Host "started $($folder.Name)"
+try {
+    foreach ($folder in $folders) {
+        Start-Process -FilePath (Join-Path $folder.FullName 'run.cmd') -WorkingDirectory $folder.FullName
+        Write-Host "started $($folder.Name)"
+    }
+} finally {
+    $env:PSModulePath = $ownModulePath
 }
 if ($KeepOpen) { return }
 if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
@@ -63,14 +70,23 @@ if (-not (Get-Command gh -ErrorAction SilentlyContinue)) {
 Write-Host "Waiting for a Release run of $Repository; the runners close when it is done (Ctrl+C: leave them open)."
 $deadline = $started.AddMinutes($WaitForReleaseMinutes)
 $seen = $false
+$failures = 0
 while ($true) {
     Start-Sleep -Seconds 30
     try {
         $runs = gh run list -R $Repository --workflow release.yml --limit 10 --json databaseId,status,createdAt |
             ConvertFrom-Json
         $busy = gh api "repos/$Repository/actions/runners" --jq '[.runners[] | select(.busy)] | length'
+        $failures = 0
     } catch {
-        continue                                     # GitHub unreachable for a moment: ask again
+        # GitHub unreachable for a moment: ask again, but say so, and give up waiting after ten tries in a row.
+        $failures++
+        Write-Warning "Could not read the Release runs ($failures): $_"
+        if ($failures -ge 10) {
+            Write-Warning 'Giving up waiting: the runners stay open; close them with -StopOnly after the release.'
+            return
+        }
+        continue
     }
     $ours = @($runs | Where-Object { ([datetime]$_.createdAt).ToUniversalTime() -ge $started.AddMinutes(-1) })
     if ($ours) { $seen = $true }
