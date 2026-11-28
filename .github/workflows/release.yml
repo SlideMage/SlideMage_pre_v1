@@ -208,14 +208,16 @@ jobs:
         shell: pwsh
         run: |
           $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
-          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
-          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          # Program Files (GitHub's runner, choco) or the user's own programs (winget's install on the signing runner).
+          if (-not $iscc) { $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1 }
+          if (-not $iscc) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
           $version = (Select-String -Path src/slidemage/version.py -Pattern '^VERSION_NUMBER = "v([^"]+)"').Matches[0].Groups[1].Value
           $arguments = @("/DAppVersion=$version", "/DSourceDir=..\dist\SlideMage-folder")
           if ($env:CODE_SIGNING -eq 'true') {
-            # Inno Setup signs the setup and its uninstaller through this command; it puts the quoted file for $f.
+            # Inno Setup signs the setup and its uninstaller through this command; it puts the quoted file for $f and a
+            # quote for $q (a literal " would reach ISCC mangled by PowerShell's argument passing).
             $script = Join-Path (Get-Location) 'packaging\sign_windows.ps1'
-            $arguments += '/DSignToolName=certum', "/Scertum=pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `"$script`" `$f"
+            $arguments += '/DSignToolName=certum', "/Scertum=pwsh.exe -NoProfile -ExecutionPolicy Bypass -File `$q$script`$q `$f"
           }
           & $iscc @arguments packaging\slidemage.iss
           if ($LASTEXITCODE -ne 0) { throw "ISCC exited with $LASTEXITCODE" }

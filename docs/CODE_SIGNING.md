@@ -48,7 +48,8 @@ The SimplySign Desktop licence covers one computer and one portable device, not 
    ```
 
 3. **Tools**: Git, PowerShell 7 (`winget install Microsoft.PowerShell`), Inno Setup 6
-   (`winget install JRSoftware.InnoSetup`), and `signtool.exe` from the Windows SDK (the installer's feature
+   (`winget install JRSoftware.InnoSetup`; it installs for the current user, `%LOCALAPPDATA%ProgramsInno Setup 6`,
+   which the workflow finds), and `signtool.exe` from the Windows SDK (the installer's feature
    "Windows SDK Signing Tools for Desktop Apps"; `winget install Microsoft.WindowsSDK.10.0.26100` installs the whole
    SDK). Python comes from the workflow (`actions/setup-python`, which installs it into the runner's tool cache;
    should that step fail on the first run for lack of rights, install Python 3.12 from python.org for the current
