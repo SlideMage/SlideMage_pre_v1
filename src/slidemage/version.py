@@ -25,6 +25,20 @@ def to_zero_x(parts: tuple[int, ...]) -> tuple[int, ...]:
     return (0, *parts) if parts and parts[0] >= LEGACY_FIRST_MAJOR else parts
 
 
+def zero_x_string(text: str) -> str:
+    """A stored old-scheme version string in its 0.x form ("v10.19.0" -> "v0.10.19.0"); anything else unchanged.
+    record_project_open rewrites project.json with it, so to_zero_x can retire before 2.0 (v1.0 plan, step 3)."""
+    if not isinstance(text, str):
+        return text
+    base, beta = split_beta(text)
+    digits = base[1:] if base[:1] in ("v", "V") else base
+    parts = digits.split(".")
+    if not all(part.isdigit() for part in parts) or int(parts[0]) < LEGACY_FIRST_MAJOR:
+        return text
+    suffix = f"{BETA_SUFFIX}{beta}" if beta is not None else ""
+    return f"{base[:len(base) - len(digits)]}0.{digits}{suffix}"
+
+
 # Betas (user, 2026-11-28): "vX.Y.Z-beta.N", a test version of the coming vX.Y.Z, published on GitHub as a
 # pre-release; only installations with "Offer beta versions" on (updater.get_beta_updates) are offered one.
 # vX.Y.Z-beta.1 < vX.Y.Z-beta.2 < vX.Y.Z. Everything that only asks "which features does this build have"

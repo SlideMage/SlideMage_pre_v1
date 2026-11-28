@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .fileio import atomic_write, read_json
+from .version import zero_x_string
 
 MARKER = "slide_ids.csv"
 ENV_VAR = "SLIDEMAGE_PROJECT"
@@ -450,6 +451,24 @@ def _newer_version(a: str, b: str) -> str:
     return a if pa >= pb else b
 
 
+# project.json's version strings: top-level keys and those in its "compat" entry (compat.py).
+_STORED_VERSIONS = ("last_app_version", "highest_app_version")
+_STORED_COMPAT_VERSIONS = ("checked_version", "ignore_newer")
+
+
+def _zero_x_versions(data: dict) -> dict:
+    """`data` with every stored old-scheme version in its 0.x form."""
+    for key in _STORED_VERSIONS:
+        if key in data:
+            data[key] = zero_x_string(data[key])
+    compat = data.get("compat")
+    if isinstance(compat, dict):
+        for key in _STORED_COMPAT_VERSIONS:
+            if key in compat:
+                compat[key] = zero_x_string(compat[key])
+    return data
+
+
 def record_project_open(root: Path, app_version: str) -> None:
     """Remove legacy flat snapshots once and record this open in project.json.
     A project newer than this app keeps its format and last version, so
@@ -459,18 +478,19 @@ def record_project_open(root: Path, app_version: str) -> None:
     doesn't erase that a newer one has used it. "compat.checked_version" --
     the version whose changes the user has dealt with (compat.py) -- starts
     at the version the project was last opened with, so an existing project
-    isn't told about changes made before this feature."""
+    isn't told about changes made before this feature. Versions stored under the old numbering (before v0.11.0)
+    are rewritten to their 0.x form ("v10.19.0" -> "v0.10.19.0"; version.zero_x_string)."""
     info = read_project_info(root)
     if info["format"] > PROJECT_FORMAT:
         return
-    data = read_project_json(root)
+    data = _zero_x_versions(read_project_json(root))
     if not data.get("flat_snapshots_removed"):
         folders = (root / ".previews" / "slide_previews", previews_cache_dir(root) / "slide_previews")
         # A sync client may hold a file open (Windows, Nextcloud): never fail the open; try again next start.
         for folder in folders:
             shutil.rmtree(folder, ignore_errors=True)
         data["flat_snapshots_removed"] = not any(folder.exists() for folder in folders)
-    previous = info["last_app_version"]
+    previous = zero_x_string(info["last_app_version"])
     data["format"] = PROJECT_FORMAT
     data["last_app_version"] = app_version
     data["highest_app_version"] = _newer_version(
