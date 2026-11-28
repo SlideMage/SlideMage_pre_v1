@@ -5194,3 +5194,14 @@ v0.18.7 (2026-11-28, v0.18.6 went out without its Windows downloads: the signing
 NEW: v0.18.6 for Windows: the installers, beta versions and signed updates, with signed Windows programs.
 - Windows: SlideMage-Setup.exe, SlideMage.exe and SlideMage Presenter now show "Open Source Developer Stefan Palan" as their publisher.
 - Everything new in v0.18.6 (installers, beta versions, signed updates) now reaches Windows too.
+
+v0.18.8 (2026-11-28, release of 2 changes): Fixes: no full re-render when a cache could not be moved, and plainer messages when a slide file is in use.
+
+Fixed (found checking B6 on the real project: a cache move refused with Access denied made SlideMage render the whole project again): The move of a project's three cache folders into `project_cache_dir()` (B6, `project.migrate_cache_root`) could fail, for example with "Access denied" when another SlideMage or a raster child held a file; the folder stayed where it was, but `preview_cache_dir`, `previews_cache_dir` and `render_store_cache_dir` handed out the new place anyway, so the app started an empty cache there and rendered everything again (the real project: 8.7 GB anew, the old 5.4 GB store orphaned, the move never tried again because the new folder now existed). Now `project._cache_folder` keeps a folder whose move failed in use where it is until a later start moves it (every start tries again until the marker is written), and an old folder found beside a new one that is in use, the leftover of such a failure, is removed. Tests: tests/test_cache_root.py.
+
+Fixed (found in the A4 click test: a rename that failed on a locked file showed the raw git command): A rename, delete or move of a slide that fails at one of its steps now says why in words a user can act on: `slide_edit.describe_failure` turns a failed `git mv` (whose error output `processes.move_file` now keeps) or a PermissionError into "the file is open in another program, or Windows did not allow the change (Git: renaming '...' failed: Permission denied)", and any other git refusal into "Git refused it (...)". Before, the message quoted the command line and its exit status ("Command ['git', 'mv', ...] returned non-zero exit status 128"). The rest of the message ("Nothing was changed." or the undo report) is unchanged. Tests: tests/test_slide_edit_transactions.py.
+
+NEW: Fixes: no full re-render when a cache could not be moved, and plainer messages when a slide file is in use.
+- A cache folder that could not be moved stays in use where it is, and SlideMage moves it at a later start.
+- The unused copy that earlier versions could leave behind is removed, which frees its disk space.
+- The message names the likely cause instead of quoting a Git command.
