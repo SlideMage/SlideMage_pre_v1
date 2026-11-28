@@ -6,6 +6,11 @@ A plugin imports this module (and nothing else from SlideMage), so it is standar
 import, and no other SlideMage module at runtime. The concrete host lives in slidemage.plugins; this file is
 the contract, versioned by API_VERSION (a plugin's manifest names the version it was written for).
 
+Versioning. API 1 is what SlideMage 1.0 ships: a plugin with requires_slidemage = ">=1.0" can rely on everything
+here. Additions after 1.0 (new names, new optional parameters) keep API 1; their docstring ends with "Since
+SlideMage 1.x." and a plugin that needs one sets requires_slidemage = ">=1.x" (no probing for names at run time). A breaking
+change raises API_VERSION. docs/PLUGIN_GUIDE.md, section "Versioning", has the rules.
+
 Conventions of all calls:
 
 - Threads. Every call is made on the UI thread, and every callback the plugin hands over (run, enabled, when,
@@ -87,8 +92,7 @@ COURSE_GROUP = "course"
 """The tag of the deck group "Course deck" in Deck.groups. The group belongs to SlideMage; a plugin only reads it."""
 
 TABLE_ENVIRONMENT = "SMTable"
-"""The framework's table environment (booktabs rules, optional [gap=<n>pt]) for slide text a plugin writes. Added in
-v10.12.2; a SlideMage without it has gothamtable, so read it as getattr(plugin_api, "TABLE_ENVIRONMENT", "gothamtable")."""
+"""The framework's table environment (booktabs rules, optional [gap=<n>pt]) for slide text a plugin writes."""
 
 
 class StaleFileError(Exception):
@@ -206,11 +210,10 @@ class SlideRef:
     """The language requested from deck_slides ("de" or "en"), used for picture descriptions, including multilingual
     files. None for a ref without a requested language: slide_source falls back to the file's language."""
     title_text: str = ""
-    """The title as plain text to show (SlideMage v0.13.21): no LaTeX markup, so "VO Grundlagen \\\\ Digitalisierung"
+    """The title as plain text to show: no LaTeX markup, so "VO Grundlagen \\\\ Digitalisierung"
     reads "VO Grundlagen Digitalisierung". title keeps the markup."""
     section: str = ""
-    """The title of the \\section the slide call stands under, as plain text, or "" before the first section
-    (SlideMage v0.13.21)."""
+    """The title of the \\section the slide call stands under, as plain text, or "" before the first section."""
 
     block: str | None = None
     """The linked topic block key, or None for a call written in the deck."""
@@ -218,7 +221,7 @@ class SlideRef:
 
 @dataclass(frozen=True)
 class ThemeTokens:
-    """SlideMage's colors, radii, fonts and spacing in the current theme, from Host.theme() (SlideMage v0.13.21). Only the host
+    """SlideMage's colors, radii, fonts and spacing in the current theme, from Host.theme(). Only the host
     makes these; later versions may add fields (with defaults), so read the fields you need by name. Colors are
     strings QSS and QColor take: hex, except hover, which is translucent and in rgba() form."""
 
@@ -252,8 +255,8 @@ class ThemeTokens:
     font_sans: str
     font_mono: str
 
-    # Added in SlideMage v0.14.36: the type scale (font_*), the spacing scale (space_*), radius_xs, the categorical
-    # colors by hue name (accents["teal"]), link, selection and the source editor's syntax colors.
+    # The type scale (font_*), the spacing scale (space_*), radius_xs, the categorical colors by hue name
+    # (accents["teal"]), link, selection and the source editor's syntax colors.
     font_micro: int = 11
     font_small: int = 12
     font_body: int = 13
@@ -280,7 +283,7 @@ class ThemeTokens:
     syntax_todo: str = "#cc0000"
 
     def pill(self, height: int) -> float:
-        """Half the widget height in px for round shapes (SlideMage v0.14.36)."""
+        """Half the widget height in px for round shapes."""
         return height / 2
 
 
@@ -880,13 +883,11 @@ class Host(Protocol):
 
     def log(self, message: str, level: Literal["debug", "info", "warning", "error"] = "info") -> None:
         """Write a line to SlideMage's log, marked with the plugin's id (area plugins.<id>). Warnings and errors
-        always reach the error log; debug and info lines only the debug log, while it is on. The level argument
-        came with SlideMage v0.13.5: a plugin that passes it says requires_slidemage = ">=0.13.5"."""
+        always reach the error log; debug and info lines only the debug log, while it is on."""
         ...
 
     def debug_enabled(self) -> bool:
-        """Whether SlideMage writes its debug log now: check it before building an expensive debug line
-        (SlideMage v0.13.5)."""
+        """Whether SlideMage writes its debug log now: check it before building an expensive debug line."""
         ...
 
     def show_message(self, text: str, error: bool = False) -> None:
@@ -922,36 +923,33 @@ class Host(Protocol):
     ) -> Widget:
         """A status chip with set_text, set_tone and set_icon; it emits clicked. tone is "neutral", "muted", "info",
         "warning", "error" or "ok". icon is a Material icon's name; an elide chip shortens its text with "…" rather
-        than widen its column; a pressable chip is a button for the keyboard too, named by its tooltip (the keyword
-        arguments came with SlideMage v0.13.21). mono uses the micro monospace font (SlideMage v0.14.36)."""
+        than widen its column; a pressable chip is a button for the keyboard too, named by its tooltip. mono uses the micro monospace font."""
         ...
 
     def Window(self, title: str) -> Widget:
         """A top-level, non-modal window in SlideMage's look: window.body is the layout to fill. Keep a reference to
         it, and show() it yourself; it stays yours to open and close. It is not restored at the next start. When
         SlideMage closes (a project switch restarts it) it asks this window to close first: ignoring the closeEvent,
-        for unsaved work, keeps SlideMage open (SlideMage v0.13.21)."""
+        for unsaved work, keeps SlideMage open."""
         ...
 
     def Card(self, raised: bool = False) -> Widget:
         """A rounded panel on the window's background: fill card.layout(), a vertical layout. raised adds a shadow; leave
-        it off for big panels (SlideMage v0.13.21)."""
+        it off for big panels."""
         ...
 
     def SegmentedControl(self, items: list[tuple[str, str]], current: str | None = None) -> Widget:
         """A switch of (key, label) segments, the first current unless current says otherwise. It emits changed(key)
-        when the user picks one, not for set_current(key); current() is the key, and clear_current() leaves none current
-        (SlideMage v0.13.21)."""
+        when the user picks one, not for set_current(key); current() is the key, and clear_current() leaves none current."""
         ...
 
     def Badge(self, text: str, tone: str = "neutral") -> Widget:
-        """A small round count. tone is "neutral", "info" or "error". It has set_text and set_tone (SlideMage
-        v0.13.21)."""
+        """A small round count. tone is "neutral", "info" or "error". It has set_text and set_tone."""
         ...
 
     def ElidedLabel(self, text: str) -> Widget:
         """One line of text, cut with "…" to the width it gets, with the whole text as its tooltip. set_full_text
-        changes it and full_text() reads it (SlideMage v0.13.21)."""
+        changes it and full_text() reads it."""
         ...
 
     def RowButton(
@@ -960,49 +958,47 @@ class Host(Protocol):
     ) -> Widget:
         """A clickable row with a title, shortened with "…" when narrow, a second line, and an optional Material icon
         and (text, tone) chip; row.layout() takes more at its right end (a Badge). It emits clicked. A selectable row
-        becomes selected when clicked; set_selected(False) clears the others of your list, and selected() reads it
-        (SlideMage v0.13.21)."""
+        becomes selected when clicked; set_selected(False) clears the others of your list, and selected() reads it."""
         ...
 
     def PlainList(self) -> Widget:
         """A QListWidget that shows what is behind it, on a Card say, for rows that bring their own hover and selection
         (RowButton): fill it with setItemWidget. Do not give a list of such rows a stylesheet of its own: Qt then drops
-        the rows' styling when they are rebuilt (SlideMage v0.13.21)."""
+        the rows' styling when they are rebuilt."""
         ...
 
     def Label(self, text: str, role: str = "body") -> Widget:
         """Text in SlideMage's type scale. role is "title", "heading", "body", "secondary", "caption" or "mono"; any
-        other raises ValueError (SlideMage v0.13.21)."""
+        other raises ValueError."""
         ...
 
     def ModalSheet(self, title: str, parent: Widget | None = None) -> Widget:
         """A modal dialog in SlideMage's look, over parent: add_tab(label, widget) fills it, add_button(text, kind=...,
-        role="accept" or "reject") adds a footer button, exec() runs it (SlideMage v0.13.21)."""
+        role="accept" or "reject") adds a footer button, exec() runs it."""
         ...
 
     def toast(self, parent: Widget, text: str) -> None:
         """Show text for a moment at the bottom of parent, a window of yours. To tell the user something in the main
-        window use show_message (SlideMage v0.13.21)."""
+        window use show_message."""
         ...
 
     def theme(self) -> ThemeTokens:
-        """The current theme. May be called before the main window exists (SlideMage v0.13.21)."""
+        """The current theme. May be called before the main window exists."""
         ...
 
     def on_theme_changed(self, callback: Callable[[ThemeTokens], None]) -> Callable[[], None]:
         """Call callback(tokens) on the UI thread after the user switched between light and dark and SlideMage's styles
         are applied. Host widgets follow by themselves: use it only for what you draw yourself. Returns the function
-        that unsubscribes: call it when the widget you update closes. What callback raises is logged and shown
-        (SlideMage v0.13.21)."""
+        that unsubscribes: call it when the widget you update closes. What callback raises is logged and shown."""
         ...
 
     def IconButton(self, icon: str, tooltip: str, *, faint: bool = False) -> Widget:
         """A themed icon button. faint dims the glyph; set_faint(bool) switches it for row hover/focus feedback
-        controlled by the plugin (SlideMage v0.14.36)."""
+        controlled by the plugin."""
         ...
 
     def icon(self, name: str, color: str, px: int = 16) -> QIcon:
-        """A Material Icons ligature name as a QIcon with 1x and 2x pixmaps (SlideMage v0.14.36)."""
+        """A Material Icons ligature name as a QIcon with 1x and 2x pixmaps."""
         ...
 
     def IconLabel(self, icon: str, size: int) -> Widget:
