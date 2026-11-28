@@ -253,8 +253,9 @@ including what to do before pushing the tag):
    `VERSION_NUMBER`, fills in `since="NEXT"` in `compat`, deletes the
    fragments, commits on `release/vX.Y.Z`, merges that PR with `--admin`,
    tags the merge commit and pushes the tag.
-4. A few minutes later the release has `SlideMage-windows.zip` and
-   `SlideMage-linux.zip`, and its release notes
+4. A few minutes later the release has `SlideMage-Setup.exe` and
+   `SlideMage-windows-folder.zip`, `install-slidemage.sh`, `SlideMage-linux.zip`
+   and `SlideMage-linux-folder.zip` (each zip with its `.sig`), and its release notes
    (`packaging/release_notes.py`) give the release's summary, its `NEW:`
    bullets, any breaking changes and a link to the full changelog. The
    workflow refuses a tag with fragments or `NEXT` left over.

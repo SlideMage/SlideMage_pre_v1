@@ -154,7 +154,7 @@ jobs:
           fi
           python packaging/release_notes.py "$tag" $presenter > release_notes.md
       # The folder first: it is what installations update to (the updater of a folder installation fetches
-      # SlideMage-<os>-folder.zip), so it is built, tested and published before the single file is built.
+      # SlideMage-<os>-folder.zip), so it is built, tested and published before the single file (Linux only) is built.
       - name: Build the folder
         env:
           SLIDEMAGE_BUILD: folder
@@ -294,72 +294,37 @@ jobs:
           body_path: release_notes.md
           generate_release_notes: false
 
+      # The single file only on Linux: Windows has the setup and the folder (user, 2026-11-28: the Windows single
+      # file took ~4.5 min of the release; copies of it keep their version and take the setup by hand).
       - name: Build the single file
+        if: runner.os != 'Windows'
         env:
           SLIDEMAGE_BUILD: onefile
         run: pyinstaller --noconfirm packaging/slidemage.spec
-      - name: Sign the single file (Windows)
-        if: env.CODE_SIGNING == 'true'
-        shell: pwsh
-        run: packaging/sign_windows.ps1 dist/SlideMage.exe
       - name: Self-test the single file (Linux)
         if: runner.os != 'Windows'
         timeout-minutes: 5
         env:
           QT_QPA_PLATFORM: offscreen
         run: dist/SlideMage --self-test
-      - name: Self-test the single file (Windows)
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $run = Start-Process -FilePath 'dist/SlideMage.exe' -ArgumentList '--self-test' -Wait -PassThru -NoNewWindow -RedirectStandardOutput selftest-out.txt -RedirectStandardError selftest-err.txt
-          Get-Content selftest-out.txt, selftest-err.txt -ErrorAction SilentlyContinue      # the program has no console of its own
-          if ($run.ExitCode -ne 0) { throw "SlideMage.exe --self-test exited with $($run.ExitCode)" }
       - name: Self-test the single file's plugin host (Linux)
         if: runner.os != 'Windows'
         timeout-minutes: 5
         env:
           QT_QPA_PLATFORM: offscreen
         run: dist/SlideMage --self-test --plugins
-      - name: Self-test the single file's plugin host (Windows)
-        if: runner.os == 'Windows'
-        timeout-minutes: 5
-        shell: pwsh
-        run: |
-          $run = Start-Process -FilePath 'dist/SlideMage.exe' -ArgumentList '--self-test', '--plugins' -Wait -PassThru -NoNewWindow -RedirectStandardOutput selftest-out.txt -RedirectStandardError selftest-err.txt
-          Get-Content selftest-out.txt, selftest-err.txt -ErrorAction SilentlyContinue      # the program has no console of its own
-          if ($run.ExitCode -ne 0) { throw "SlideMage.exe --self-test --plugins exited with $($run.ExitCode)" }
-
-      # PyInstaller produces one file (dist/SlideMage[.exe]) -- zipped so
-      # the executable bit survives the upload/download round trip, and
-      # so every platform's asset has the same shape. `zip` isn't
-      # reliably on PATH on windows-latest, so this branches by OS rather
-      # than assuming a shared shell tool.
-      #
-      # Linux only, also bundles icon.svg and the .desktop template: unlike
-      # Windows/macOS, PyInstaller doesn't embed an icon into a Linux ELF
-      # binary at all (a GNOME/KDE launcher icon instead comes from a
-      # .desktop file's own Icon= line) -- without these two alongside the
-      # binary, setting up a desktop entry from just the downloaded zip has
-      # no icon file to point at, only the source repo's own copy (which a
-      # user who only ever downloads releases may not have on disk at all).
       - name: Package the single file (Linux)
         if: runner.os != 'Windows'
         run: |
           zip -j "out/${{ matrix.asset_name }}.zip"             "${{ matrix.binary_path }}"             src/slidemage/assets/icon.svg             packaging/slidemage.desktop.template
-      - name: Package the single file (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: Compress-Archive -Path "${{ matrix.binary_path }}" -DestinationPath "out/${{ matrix.asset_name }}.zip"
       - name: Sign
-        if: startsWith(github.ref, 'refs/tags/')
+        if: runner.os != 'Windows' && startsWith(github.ref, 'refs/tags/')
         shell: bash
         env:
           SLIDEMAGE_RELEASE_SIGNING_KEY: ${{ secrets.SLIDEMAGE_RELEASE_SIGNING_KEY }}
         run: python packaging/sign_release.py "out/${{ matrix.asset_name }}.zip"
       - name: Attach the single file to the release
-        if: startsWith(github.ref, 'refs/tags/')
+        if: runner.os != 'Windows' && startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
