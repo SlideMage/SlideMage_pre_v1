@@ -78,7 +78,7 @@ def window_with_log():
 def test_nothing_offerable_shows_no_sheet_and_writes_no_flag(monkeypatch, qapp):
     shown = []
     monkeypatch.setattr(maintenance, "PluginOfferSheet", lambda *a, **k: shown.append(1))
-    for plugins in ((), (entry("future", requires=">=99"),)):
+    for plugins in ((), (entry("future", requires=">=1.99"),)):
         maintenance.on_plugin_offer_fetched(window_with_log(), catalogue.parse(catalogue_json(*plugins)))
     load_dev(monkeypatch, "hello")
     maintenance.on_plugin_offer_fetched(window_with_log(), catalogue.parse(catalogue_json(entry("hello"))))
@@ -187,7 +187,7 @@ def test_both_due_on_the_first_start_make_one_sheet(monkeypatch, qapp):
 # -- the list
 
 def test_the_list_orders_plugins_and_disables_incompatible_ones(qapp, monkeypatch):
-    serve(monkeypatch, entry("ok", "Ok"), entry("future", "Future", requires=">=99"),
+    serve(monkeypatch, entry("ok", "Ok"), entry("future", "Future", requires=">=1.99"),
           entry("alpha", "Alpha", recommended=True, network=("api.a.org",)))
     sheet = PluginOfferSheet()
     assert sheet.status.text() == plugin_offer.LOADING

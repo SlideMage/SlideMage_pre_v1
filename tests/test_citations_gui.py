@@ -148,6 +148,6 @@ def test_a_download_that_does_not_match_the_catalogues_hash_installs_nothing(tab
 
 
 def test_a_format_no_release_of_which_fits_cannot_be_installed_and_the_house_format_is_not_offered(tab, package):
-    _with_catalogue(tab, [_catalogue_entry(package, requires_slidemage=">=99.0.0"),
+    _with_catalogue(tab, [_catalogue_entry(package, requires_slidemage=">=1.99.0"),
                           {**_catalogue_entry(package), "id": "default"}])
     assert list(tab.available_citations) == ["sample"] and not tab.available_citations["sample"].installable

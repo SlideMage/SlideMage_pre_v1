@@ -73,10 +73,10 @@ def test_a_wrong_name_or_a_refusal_is_a_caption(tab, github):
 
 
 def test_a_repository_without_an_eligible_release_says_why(tab, github, tmp_path):
-    github.release("1.0.0", build(tmp_path, "1.0.0", requires=">=99"))
+    github.release("1.0.0", build(tmp_path, "1.0.0", requires=">=1.99"))
     tab.add_theme_from_github(GH)
     idle(tab)
-    assert "no release SlideMage can install" in tab.status.text() and "needs SlideMage >=99" in tab.status.text()
+    assert "no release SlideMage can install" in tab.status.text() and "needs SlideMage >=1.99" in tab.status.text()
 
 
 def test_a_file_installed_theme_has_no_update_button(tab):

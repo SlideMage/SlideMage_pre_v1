@@ -60,7 +60,7 @@ def test_a_personal_theme_exports_and_installs(project_dir, tmp_path):
     assert set(names) == {"theme.toml", "CHANGELOG.md", "LICENSE", "README.md", f"SlideMage_template_{KEY}.tex",
                           "schemes/scheme_my_look/logo.pdf"}
     assert manifest["id"] == KEY and manifest["name"] == "My Look" and manifest["layout"] == "fira"
-    assert manifest["summary"] == INFO.summary and manifest["requires_slidemage"].startswith(">=0.")
+    assert manifest["summary"] == INFO.summary and manifest["requires_slidemage"].startswith(">=1.")
     themes.install_file(asset)
     installed = {theme.key: theme for theme in themes.installed()}
     assert installed[KEY].manifest.version == "1.2.0" and not installed[KEY].problem

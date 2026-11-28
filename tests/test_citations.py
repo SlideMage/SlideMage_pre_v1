@@ -66,7 +66,7 @@ def test_plugin_and_theme_fields_are_refused(extra):
 
 
 def test_requires_slidemage_must_accept_this_slidemage(folder):
-    (folder / "citation.toml").write_text(manifest("requires_slidemage", ">=99.0.0"), encoding="utf-8")
+    (folder / "citation.toml").write_text(manifest("requires_slidemage", ">=1.99.0"), encoding="utf-8")
     with pytest.raises(citations.CitationError, match="needs SlideMage"):
         citations.check_folder(folder)
 
